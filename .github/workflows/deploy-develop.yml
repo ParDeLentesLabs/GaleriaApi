@@ -21,7 +21,18 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
             set -e
-            cd /apps/galeria-api/develop
+            APP_DIR=/apps/galeria-api/develop
+            REPO_URL=https://github.com/${{ github.repository }}.git
+
+            mkdir -p "$APP_DIR"
+
+            if [ ! -d "$APP_DIR/.git" ]; then
+              echo "Initial clone"
+              git clone --branch develop "$REPO_URL" "$APP_DIR"
+            fi
+
+            cd "$APP_DIR"
+            git remote set-url origin "$REPO_URL"
 
             echo "Pull latest code"
             git fetch origin develop
