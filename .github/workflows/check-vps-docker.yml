@@ -1,0 +1,28 @@
+name: Check VPS Docker State
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check Docker status on VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            echo "Docker version"
+            docker --version
+
+            echo "Docker daemon info"
+            docker info --format '{{.ServerVersion}} | CgroupDriver={{.CgroupDriver}} | StorageDriver={{.Driver}}'
+
+            echo "Containers galeriaapi"
+            docker ps -a --filter name=galeriaapi --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}\t{{.Image}}'
+
+            echo "Images galeriaapi"
+            docker images "galeriaapi*" --format 'table {{.Repository}}\t{{.Tag}}\t{{.CreatedSince}}\t{{.Size}}'

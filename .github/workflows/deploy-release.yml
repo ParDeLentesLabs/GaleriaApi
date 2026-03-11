@@ -1,0 +1,47 @@
+name: Deploy API RELEASE
+
+on:
+  push:
+    branches: [ release ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: RELEASE
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy to VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            cd /apps/galeria-api/release
+
+            echo "Pull latest code"
+            git fetch origin release
+            git reset --hard origin/release
+
+            echo "Build Docker image"
+            docker build -t galeriaapi:release-${{ github.sha }} .
+
+            echo "Stop old container"
+            docker stop galeriaapi-release || true
+            docker rm galeriaapi-release || true
+
+            echo "Run new container on port 5092"
+            docker run -d \
+              -p 5092:8080 \
+              --name galeriaapi-release \
+              --restart unless-stopped \
+              -e ASPNETCORE_ENVIRONMENT=Staging \
+              -e ConnectionStrings__DefaultConnection='${{ secrets.DB_CONNECTION_STRING_RELEASE }}' \
+              galeriaapi:release-${{ github.sha }}
+
+            echo "Clean old images"
+            docker image prune -f

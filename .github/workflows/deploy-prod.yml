@@ -1,0 +1,47 @@
+name: Deploy API PROD
+
+on:
+  push:
+    branches: [ master ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: PROD
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy to VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            cd /apps/galeria-api/prod
+
+            echo "Pull latest code"
+            git fetch origin master
+            git reset --hard origin/master
+
+            echo "Build Docker image"
+            docker build -t galeriaapi:prod-${{ github.sha }} .
+
+            echo "Stop old container"
+            docker stop galeriaapi-prod || true
+            docker rm galeriaapi-prod || true
+
+            echo "Run new container on port 5090"
+            docker run -d \
+              -p 5090:8080 \
+              --name galeriaapi-prod \
+              --restart unless-stopped \
+              -e ASPNETCORE_ENVIRONMENT=Production \
+              -e ConnectionStrings__DefaultConnection='${{ secrets.DB_CONNECTION_STRING_PROD }}' \
+              galeriaapi:prod-${{ github.sha }}
+
+            echo "Clean old images"
+            docker image prune -f
