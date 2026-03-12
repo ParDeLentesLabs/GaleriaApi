@@ -1,4 +1,6 @@
+using GaleriaApi.Application.Interfaces.Auth;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Application.Services.Auth;
 using GaleriaApi.Application.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -9,6 +11,7 @@ public static class DependencyInjection
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
         services.AddScoped<ITiendaService, TiendaService>();
+        services.AddScoped<IAuthService, AuthService>();
         return services;
     }
 }

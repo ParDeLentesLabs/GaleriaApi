@@ -1,0 +1,125 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+using GaleriaApi.Application.Interfaces.Security;
+using GaleriaApi.Domain.Entities.Auth;
+using Microsoft.IdentityModel.Tokens;
+
+namespace GaleriaApi.Infrastructure.Security;
+
+public sealed class JwtTokenGenerator : IJwtTokenGenerator
+{
+    private readonly string _secretKey;
+    private readonly string _issuer;
+    private readonly string _audience;
+    private readonly int _expirationMinutes;
+    private readonly int _preAuthExpirationMinutes;
+
+    public JwtTokenGenerator(string secretKey, string issuer, string audience, int expirationMinutes = 60, int preAuthExpirationMinutes = 5)
+    {
+        _secretKey = secretKey;
+        _issuer = issuer;
+        _audience = audience;
+        _expirationMinutes = expirationMinutes;
+        _preAuthExpirationMinutes = preAuthExpirationMinutes;
+    }
+
+    public (string token, DateTime expiration) GeneratePreAuthToken(Usuario usuario)
+    {
+        return BuildToken(usuario, [], null, null, _preAuthExpirationMinutes, "pre_auth");
+    }
+
+    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles)
+    {
+        return GenerateToken(usuario, roles, null, null);
+    }
+
+    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre)
+    {
+        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access");
+    }
+
+    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType)
+    {
+        var tokenHandler = new JwtSecurityTokenHandler();
+        var key = Encoding.UTF8.GetBytes(_secretKey);
+        var expiration = DateTime.UtcNow.AddMinutes(expirationMinutes);
+
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, usuario.UsuarioId.ToString()),
+            new(ClaimTypes.Name, usuario.Nombre),
+            new(ClaimTypes.Email, usuario.Email),
+            new("token_type", tokenType),
+            new(JwtRegisteredClaimNames.Sub, usuario.UsuarioId.ToString()),
+            new(JwtRegisteredClaimNames.Email, usuario.Email),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new(JwtRegisteredClaimNames.Iat, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64)
+        };
+
+        if (!string.IsNullOrWhiteSpace(usuario.NombreUsuario))
+        {
+            claims.Add(new Claim("username", usuario.NombreUsuario));
+        }
+
+        if (empresaId.HasValue)
+        {
+            claims.Add(new Claim("empresa_id", empresaId.Value.ToString()));
+            if (!string.IsNullOrWhiteSpace(empresaNombre))
+            {
+                claims.Add(new Claim("empresa_nombre", empresaNombre));
+            }
+        }
+
+        foreach (var role in roles)
+        {
+            claims.Add(new Claim(ClaimTypes.Role, role));
+        }
+
+        var tokenDescriptor = new SecurityTokenDescriptor
+        {
+            Subject = new ClaimsIdentity(claims),
+            Expires = expiration,
+            Issuer = _issuer,
+            Audience = _audience,
+            SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha512Signature)
+        };
+
+        var token = tokenHandler.CreateToken(tokenDescriptor);
+        return (tokenHandler.WriteToken(token), expiration);
+    }
+
+    public ClaimsPrincipal? ValidateToken(string token)
+    {
+        try
+        {
+            var tokenHandler = new JwtSecurityTokenHandler();
+            var key = Encoding.UTF8.GetBytes(_secretKey);
+
+            var validationParameters = new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(key),
+                ValidateIssuer = true,
+                ValidIssuer = _issuer,
+                ValidateAudience = true,
+                ValidAudience = _audience,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.Zero
+            };
+
+            var principal = tokenHandler.ValidateToken(token, validationParameters, out var validatedToken);
+            if (validatedToken is JwtSecurityToken jwtToken &&
+                jwtToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha512Signature, StringComparison.InvariantCultureIgnoreCase))
+            {
+                return principal;
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

@@ -1,0 +1,23 @@
+using GaleriaApi.Domain.Entities.Auth;
+
+namespace GaleriaApi.Domain.Interfaces.Repositories.Auth;
+
+public interface IUsuarioRepository
+{
+    Task<int> InsertarUsuarioAsync(
+        string nombre,
+        string? apellido,
+        string email,
+        string emailNormalizado,
+        string? nombreUsuario,
+        byte[] passwordHash,
+        byte[] passwordSalt,
+        string hashAlgorithm,
+        int iteraciones);
+
+    Task<Usuario?> ObtenerPorEmailONombreUsuarioAsync(string? emailNormalizado, string? nombreUsuario);
+    Task<bool> ExistePorEmailAsync(string email);
+    Task<Usuario?> ObtenerPorIdAsync(int usuarioId);
+    Task<int> ActualizarAsync(int usuarioId, string nombre, string? apellido, string email, string? nombreUsuario, string? telefono, string? estado);
+    Task<List<Usuario>> ListarAsync();
+}

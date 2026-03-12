@@ -1,24 +1,38 @@
 name: Deploy API DEVELOP
 
 on:
-  push:
+  workflow_run:
+    workflows: [ "CI Tests" ]
     branches: [ develop ]
+    types: [ completed ]
 
 jobs:
   deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     environment: DEVELOP
 
     steps:
+      - name: Notify test gate passed
+        run: |
+          echo "✅ CI Tests finalizo en estado SUCCESS para branch develop."
+          echo "🚀 Se habilita el despliegue a entorno DEVELOP."
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Deploy to VPS
         uses: appleboy/ssh-action@v1
+        env:
+          DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_DEVELOP }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_DEVELOP }}
+          JWT_ISSUER: ${{ secrets.JWT_ISSUER_DEVELOP }}
+          JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_DEVELOP }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE
           script: |
             set -e
             APP_DIR=/apps/galeria-api/develop
@@ -39,7 +53,7 @@ jobs:
             git reset --hard origin/develop
 
             echo "Build Docker image"
-            docker build -t galeriaapi:develop-${{ github.sha }} .
+            docker build -t galeriaapi:develop-${{ github.event.workflow_run.head_sha }} .
 
             echo "Stop old container"
             docker stop galeriaapi-dev || true
@@ -51,8 +65,11 @@ jobs:
               --name galeriaapi-dev \
               --restart unless-stopped \
               -e ASPNETCORE_ENVIRONMENT=Development \
-              -e ConnectionStrings__DefaultConnection='${{ secrets.DB_CONNECTION_STRING_DEVELOP }}' \
-              galeriaapi:develop-${{ github.sha }}
+              -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
+              -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
+              -e JwtSettings__Issuer="$JWT_ISSUER" \
+              -e JwtSettings__Audience="$JWT_AUDIENCE" \
+              galeriaapi:develop-${{ github.event.workflow_run.head_sha }}
 
             echo "Clean old images"
             docker image prune -f
