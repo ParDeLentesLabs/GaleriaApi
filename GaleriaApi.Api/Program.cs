@@ -11,6 +11,21 @@ builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 
+const string CorsPolicyName = "FrontendCors";
+var allowedOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>() ?? ["http://localhost:5173"];
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy(CorsPolicyName, policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
 var jwtSecret = jwtSettings["SecretKey"] ?? throw new InvalidOperationException("JWT SecretKey no configurado");
 var jwtKey = Encoding.UTF8.GetBytes(jwtSecret);
@@ -44,6 +59,10 @@ builder.Services.AddAuthorization(options =>
 
     options.AddPolicy("AccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireClaim("token_type", "access"));
+
+    options.AddPolicy("PreAuthOrAccessToken", policy =>
+        policy.RequireAuthenticatedUser().RequireAssertion(ctx =>
+            ctx.User.HasClaim("token_type", "pre_auth") || ctx.User.HasClaim("token_type", "access")));
 });
 
 var app = builder.Build();
@@ -55,6 +74,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseCors(CorsPolicyName);
 app.UseAuthentication();
 app.UseAuthorization();
 
