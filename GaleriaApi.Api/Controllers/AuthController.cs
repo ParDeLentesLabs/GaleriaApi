@@ -31,7 +31,7 @@ public sealed class AuthController : ControllerBase
     }
 
     [HttpPost("select-empresa")]
-    [Authorize(Policy = "PreAuthToken")]
+    [Authorize(Policy = "PreAuthOrAccessToken")]
     public async Task<ActionResult<LoginResponseDto>> SelectEmpresa()
     {
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -47,7 +47,7 @@ public sealed class AuthController : ControllerBase
     }
 
     [HttpPost("confirmar-empresa")]
-    [Authorize(Policy = "PreAuthToken")]
+    [Authorize(Policy = "PreAuthOrAccessToken")]
     public async Task<ActionResult<LoginResponseDto>> ConfirmarEmpresa([FromBody] ConfirmarEmpresaRequestDto request)
     {
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -96,7 +96,14 @@ public sealed class AuthController : ControllerBase
             return Unauthorized(ApiResponse<UsuarioDto>.ErrorResponse("Token invalido"));
         }
 
-        var response = await _authService.GetUserProfileAsync(usuarioId);
+        int? empresaIdSeleccionada = null;
+        var empresaIdClaim = User.FindFirst("empresa_id")?.Value;
+        if (!string.IsNullOrWhiteSpace(empresaIdClaim) && int.TryParse(empresaIdClaim, out var empresaId))
+        {
+            empresaIdSeleccionada = empresaId;
+        }
+
+        var response = await _authService.GetUserProfileAsync(usuarioId, empresaIdSeleccionada);
         return response.Success ? Ok(response) : NotFound(response);
     }
 

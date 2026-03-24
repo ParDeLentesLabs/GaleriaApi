@@ -210,7 +210,7 @@ public sealed class AuthService : IAuthService
         }
     }
 
-    public async Task<ApiResponse<UsuarioDto>> GetUserProfileAsync(int usuarioId)
+    public async Task<ApiResponse<UsuarioDto>> GetUserProfileAsync(int usuarioId, int? empresaIdSeleccionada = null)
     {
         try
         {
@@ -225,9 +225,20 @@ public sealed class AuthService : IAuthService
             var menuItems = ConstruirMenuJerarquico(modulos);
 
             Empresa? empresa = null;
-            if (usuario.EmpresaId.HasValue)
+            var empresaContextoId = empresaIdSeleccionada ?? usuario.EmpresaId;
+
+            if (empresaIdSeleccionada.HasValue)
             {
-                empresa = await _empresaRepository.ObtenerPorIdAsync(usuario.EmpresaId.Value);
+                var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaIdSeleccionada.Value);
+                if (!tieneAcceso)
+                {
+                    return ApiResponse<UsuarioDto>.ErrorResponse("Usuario sin acceso a la empresa seleccionada");
+                }
+            }
+
+            if (empresaContextoId.HasValue)
+            {
+                empresa = await _empresaRepository.ObtenerPorIdAsync(empresaContextoId.Value);
             }
 
             var usuarioDto = MapUsuario(usuario, roles, empresa);
