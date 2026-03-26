@@ -28,11 +28,12 @@ jobs:
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_PROD }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_PROD }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_PROD }}
+          FRONTEND_ORIGIN: http://38.250.161.89:3000
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE
+          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN
           script: |
             set -e
             APP_DIR=/apps/galeria-api/prod
@@ -69,6 +70,7 @@ jobs:
               -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
               -e JwtSettings__Issuer="$JWT_ISSUER" \
               -e JwtSettings__Audience="$JWT_AUDIENCE" \
+              -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
               galeriaapi:prod-${{ github.event.workflow_run.head_sha }}
 
             echo "Clean old images"
