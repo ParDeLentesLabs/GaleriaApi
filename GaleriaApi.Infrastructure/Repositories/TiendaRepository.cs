@@ -19,11 +19,11 @@ public sealed class TiendaRepository : ITiendaRepository
     {
         const string sql = """
             SELECT
-                Id,
+                EmpresaId AS Id,
                 NombreComercial,
-                Activa
-            FROM dbo.Tiendas
-            ORDER BY Id;
+                Activo AS Activa
+            FROM dbo.Empresa
+            ORDER BY EmpresaId;
             """;
 
         var tiendas = new List<Tienda>();

@@ -3,6 +3,7 @@ using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using System.Data;
 
 namespace GaleriaApi.Infrastructure.Repositories.Auth;
 
@@ -100,6 +101,27 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
         return Convert.ToInt32(result);
     }
 
+    public async Task<bool> ActualizarEstadoAsync(int usuarioId, string estado)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"UPDATE dbo.Usuario
+              SET Estado = @Estado,
+                  FechaModificacion = SYSUTCDATETIME()
+              WHERE UsuarioId = @UsuarioId;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.AddWithValue("@Estado", estado);
+
+        await connection.OpenAsync();
+        var rows = await command.ExecuteNonQueryAsync();
+        return rows > 0;
+    }
+
     public async Task<List<Usuario>> ListarAsync()
     {
         var usuarios = new List<Usuario>();
@@ -110,16 +132,79 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
         await connection.OpenAsync();
         using var reader = await command.ExecuteReaderAsync();
 
+        var hasIsSuperAdmin = HasColumn(reader, "IsSuperAdmin");
+        var hasIsProtectedSystemUser = HasColumn(reader, "IsProtectedSystemUser");
+
         while (await reader.ReadAsync())
         {
             usuarios.Add(MapUsuarioSimpleFromReader(reader));
         }
 
+        if (!hasIsSuperAdmin || !hasIsProtectedSystemUser)
+        {
+            await reader.CloseAsync();
+
+            var flagsByUser = await ObtenerFlagsUsuariosAsync(connection);
+            foreach (var usuario in usuarios)
+            {
+                if (!flagsByUser.TryGetValue(usuario.UsuarioId, out var flags))
+                {
+                    continue;
+                }
+
+                if (!hasIsSuperAdmin)
+                {
+                    usuario.IsSuperAdmin = flags.isSuperAdmin;
+                }
+
+                if (!hasIsProtectedSystemUser)
+                {
+                    usuario.IsProtectedSystemUser = flags.isProtectedSystemUser;
+                }
+            }
+        }
+
         return usuarios;
+    }
+
+    private static async Task<Dictionary<int, (bool isSuperAdmin, bool isProtectedSystemUser)>> ObtenerFlagsUsuariosAsync(SqlConnection connection)
+    {
+        var flagsByUser = new Dictionary<int, (bool isSuperAdmin, bool isProtectedSystemUser)>();
+
+        using var command = new SqlCommand(
+            @"SELECT UsuarioId, IsSuperAdmin, IsProtectedSystemUser
+              FROM dbo.Usuario;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var usuarioId = reader.GetInt32(reader.GetOrdinal("UsuarioId"));
+            var isSuperAdmin = !reader.IsDBNull(reader.GetOrdinal("IsSuperAdmin")) && reader.GetBoolean(reader.GetOrdinal("IsSuperAdmin"));
+            var isProtectedSystemUser = !reader.IsDBNull(reader.GetOrdinal("IsProtectedSystemUser")) && reader.GetBoolean(reader.GetOrdinal("IsProtectedSystemUser"));
+
+            flagsByUser[usuarioId] = (isSuperAdmin, isProtectedSystemUser);
+        }
+
+        return flagsByUser;
     }
 
     private static Usuario MapUsuarioFromReader(SqlDataReader reader)
     {
+        var hasIsSuperAdmin = HasColumn(reader, "IsSuperAdmin");
+        var hasIsProtectedSystemUser = HasColumn(reader, "IsProtectedSystemUser");
+        var hasEmpresaId = HasColumn(reader, "EmpresaId");
+        var hasRazonSocial = HasColumn(reader, "RazonSocial");
+        var hasNombreComercial = HasColumn(reader, "NombreComercial");
+        var hasRuc = HasColumn(reader, "Ruc");
+        var hasEmpresaDireccion = HasColumn(reader, "EmpresaDireccion");
+        var hasEmpresaTelefono = HasColumn(reader, "EmpresaTelefono");
+        var hasEmpresaEmail = HasColumn(reader, "EmpresaEmail");
+        var hasEmpresaLogo = HasColumn(reader, "EmpresaLogo");
+
         return new Usuario
         {
             UsuarioId = reader.GetInt32(reader.GetOrdinal("UsuarioId")),
@@ -135,20 +220,33 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
             ImagenPerfil = reader.IsDBNull(reader.GetOrdinal("ImagenPerfil")) ? null : reader.GetString(reader.GetOrdinal("ImagenPerfil")),
             Telefono = reader.IsDBNull(reader.GetOrdinal("Telefono")) ? null : reader.GetString(reader.GetOrdinal("Telefono")),
             Estado = reader.GetString(reader.GetOrdinal("Estado")),
+            IsSuperAdmin = hasIsSuperAdmin && !reader.IsDBNull(reader.GetOrdinal("IsSuperAdmin")) && reader.GetBoolean(reader.GetOrdinal("IsSuperAdmin")),
+            IsProtectedSystemUser = hasIsProtectedSystemUser && !reader.IsDBNull(reader.GetOrdinal("IsProtectedSystemUser")) && reader.GetBoolean(reader.GetOrdinal("IsProtectedSystemUser")),
             FechaCreacion = reader.GetDateTime(reader.GetOrdinal("FechaCreacion")),
-            EmpresaId = reader.IsDBNull(reader.GetOrdinal("EmpresaId")) ? null : reader.GetInt32(reader.GetOrdinal("EmpresaId")),
-            RazonSocial = reader.IsDBNull(reader.GetOrdinal("RazonSocial")) ? null : reader.GetString(reader.GetOrdinal("RazonSocial")),
-            NombreComercial = reader.IsDBNull(reader.GetOrdinal("NombreComercial")) ? null : reader.GetString(reader.GetOrdinal("NombreComercial")),
-            Ruc = reader.IsDBNull(reader.GetOrdinal("Ruc")) ? null : reader.GetString(reader.GetOrdinal("Ruc")),
-            EmpresaDireccion = reader.IsDBNull(reader.GetOrdinal("EmpresaDireccion")) ? null : reader.GetString(reader.GetOrdinal("EmpresaDireccion")),
-            EmpresaTelefono = reader.IsDBNull(reader.GetOrdinal("EmpresaTelefono")) ? null : reader.GetString(reader.GetOrdinal("EmpresaTelefono")),
-            EmpresaEmail = reader.IsDBNull(reader.GetOrdinal("EmpresaEmail")) ? null : reader.GetString(reader.GetOrdinal("EmpresaEmail")),
-            EmpresaLogo = reader.IsDBNull(reader.GetOrdinal("EmpresaLogo")) ? null : reader.GetString(reader.GetOrdinal("EmpresaLogo"))
+            EmpresaId = hasEmpresaId && !reader.IsDBNull(reader.GetOrdinal("EmpresaId")) ? reader.GetInt32(reader.GetOrdinal("EmpresaId")) : null,
+            RazonSocial = hasRazonSocial && !reader.IsDBNull(reader.GetOrdinal("RazonSocial")) ? reader.GetString(reader.GetOrdinal("RazonSocial")) : null,
+            NombreComercial = hasNombreComercial && !reader.IsDBNull(reader.GetOrdinal("NombreComercial")) ? reader.GetString(reader.GetOrdinal("NombreComercial")) : null,
+            Ruc = hasRuc && !reader.IsDBNull(reader.GetOrdinal("Ruc")) ? reader.GetString(reader.GetOrdinal("Ruc")) : null,
+            EmpresaDireccion = hasEmpresaDireccion && !reader.IsDBNull(reader.GetOrdinal("EmpresaDireccion")) ? reader.GetString(reader.GetOrdinal("EmpresaDireccion")) : null,
+            EmpresaTelefono = hasEmpresaTelefono && !reader.IsDBNull(reader.GetOrdinal("EmpresaTelefono")) ? reader.GetString(reader.GetOrdinal("EmpresaTelefono")) : null,
+            EmpresaEmail = hasEmpresaEmail && !reader.IsDBNull(reader.GetOrdinal("EmpresaEmail")) ? reader.GetString(reader.GetOrdinal("EmpresaEmail")) : null,
+            EmpresaLogo = hasEmpresaLogo && !reader.IsDBNull(reader.GetOrdinal("EmpresaLogo")) ? reader.GetString(reader.GetOrdinal("EmpresaLogo")) : null
         };
     }
 
     private static Usuario MapUsuarioSimpleFromReader(SqlDataReader reader)
     {
+        var hasIsSuperAdmin = HasColumn(reader, "IsSuperAdmin");
+        var hasIsProtectedSystemUser = HasColumn(reader, "IsProtectedSystemUser");
+        var hasEmpresaId = HasColumn(reader, "EmpresaId");
+        var hasRazonSocial = HasColumn(reader, "RazonSocial");
+        var hasNombreComercial = HasColumn(reader, "NombreComercial");
+        var hasRuc = HasColumn(reader, "Ruc");
+        var hasEmpresaDireccion = HasColumn(reader, "EmpresaDireccion");
+        var hasEmpresaTelefono = HasColumn(reader, "EmpresaTelefono");
+        var hasEmpresaEmail = HasColumn(reader, "EmpresaEmail");
+        var hasEmpresaLogo = HasColumn(reader, "EmpresaLogo");
+
         return new Usuario
         {
             UsuarioId = reader.GetInt32(reader.GetOrdinal("UsuarioId")),
@@ -159,15 +257,30 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
             ImagenPerfil = reader.IsDBNull(reader.GetOrdinal("ImagenPerfil")) ? null : reader.GetString(reader.GetOrdinal("ImagenPerfil")),
             Telefono = reader.IsDBNull(reader.GetOrdinal("Telefono")) ? null : reader.GetString(reader.GetOrdinal("Telefono")),
             Estado = reader.GetString(reader.GetOrdinal("Estado")),
+            IsSuperAdmin = hasIsSuperAdmin && !reader.IsDBNull(reader.GetOrdinal("IsSuperAdmin")) && reader.GetBoolean(reader.GetOrdinal("IsSuperAdmin")),
+            IsProtectedSystemUser = hasIsProtectedSystemUser && !reader.IsDBNull(reader.GetOrdinal("IsProtectedSystemUser")) && reader.GetBoolean(reader.GetOrdinal("IsProtectedSystemUser")),
             FechaCreacion = reader.GetDateTime(reader.GetOrdinal("FechaCreacion")),
-            EmpresaId = reader.IsDBNull(reader.GetOrdinal("EmpresaId")) ? null : reader.GetInt32(reader.GetOrdinal("EmpresaId")),
-            RazonSocial = reader.IsDBNull(reader.GetOrdinal("RazonSocial")) ? null : reader.GetString(reader.GetOrdinal("RazonSocial")),
-            NombreComercial = reader.IsDBNull(reader.GetOrdinal("NombreComercial")) ? null : reader.GetString(reader.GetOrdinal("NombreComercial")),
-            Ruc = reader.IsDBNull(reader.GetOrdinal("Ruc")) ? null : reader.GetString(reader.GetOrdinal("Ruc")),
-            EmpresaDireccion = reader.IsDBNull(reader.GetOrdinal("EmpresaDireccion")) ? null : reader.GetString(reader.GetOrdinal("EmpresaDireccion")),
-            EmpresaTelefono = reader.IsDBNull(reader.GetOrdinal("EmpresaTelefono")) ? null : reader.GetString(reader.GetOrdinal("EmpresaTelefono")),
-            EmpresaEmail = reader.IsDBNull(reader.GetOrdinal("EmpresaEmail")) ? null : reader.GetString(reader.GetOrdinal("EmpresaEmail")),
-            EmpresaLogo = reader.IsDBNull(reader.GetOrdinal("EmpresaLogo")) ? null : reader.GetString(reader.GetOrdinal("EmpresaLogo"))
+            EmpresaId = hasEmpresaId && !reader.IsDBNull(reader.GetOrdinal("EmpresaId")) ? reader.GetInt32(reader.GetOrdinal("EmpresaId")) : null,
+            RazonSocial = hasRazonSocial && !reader.IsDBNull(reader.GetOrdinal("RazonSocial")) ? reader.GetString(reader.GetOrdinal("RazonSocial")) : null,
+            NombreComercial = hasNombreComercial && !reader.IsDBNull(reader.GetOrdinal("NombreComercial")) ? reader.GetString(reader.GetOrdinal("NombreComercial")) : null,
+            Ruc = hasRuc && !reader.IsDBNull(reader.GetOrdinal("Ruc")) ? reader.GetString(reader.GetOrdinal("Ruc")) : null,
+            EmpresaDireccion = hasEmpresaDireccion && !reader.IsDBNull(reader.GetOrdinal("EmpresaDireccion")) ? reader.GetString(reader.GetOrdinal("EmpresaDireccion")) : null,
+            EmpresaTelefono = hasEmpresaTelefono && !reader.IsDBNull(reader.GetOrdinal("EmpresaTelefono")) ? reader.GetString(reader.GetOrdinal("EmpresaTelefono")) : null,
+            EmpresaEmail = hasEmpresaEmail && !reader.IsDBNull(reader.GetOrdinal("EmpresaEmail")) ? reader.GetString(reader.GetOrdinal("EmpresaEmail")) : null,
+            EmpresaLogo = hasEmpresaLogo && !reader.IsDBNull(reader.GetOrdinal("EmpresaLogo")) ? reader.GetString(reader.GetOrdinal("EmpresaLogo")) : null
         };
+    }
+
+    private static bool HasColumn(SqlDataReader reader, string columnName)
+    {
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (reader.GetName(i).Equals(columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

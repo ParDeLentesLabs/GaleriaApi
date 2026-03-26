@@ -10,6 +10,8 @@ public sealed class UsuarioDto
     public string? ImagenPerfil { get; set; }
     public string? Telefono { get; set; }
     public string Estado { get; set; } = string.Empty;
+    public bool IsSuperAdmin { get; set; }
+    public bool IsProtectedSystemUser { get; set; }
     public DateTime FechaCreacion { get; set; }
     public List<string> Roles { get; set; } = [];
     public List<ModuloMenuDto> Menu { get; set; } = [];
