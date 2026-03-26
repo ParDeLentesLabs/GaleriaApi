@@ -1,0 +1,17 @@
+using GaleriaApi.Application.Dtos.Auth;
+
+namespace GaleriaApi.Application.Interfaces.Auth;
+
+public interface IAccesosService
+{
+    Task<ApiResponse<List<RolAccesoDto>>> ListarRolesAsync();
+    Task<ApiResponse<List<UsuarioDto>>> ListarUsuariosAsync();
+    Task<ApiResponse<string>> AsignarRolAUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
+    Task<ApiResponse<string>> RevocarRolDeUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
+    Task<ApiResponse<string>> ActualizarEstadoUsuarioAsync(int usuarioId, string estado, int? actorUsuarioId = null);
+    Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId);
+    Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, int? actorUsuarioId = null);
+    Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null);
+    Task<ApiResponse<string>> RevocarGaleriaDeUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null);
+    Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarAuditoriaAsync(int? actorUsuarioId = null, string? accion = null, DateTime? desdeUtc = null, DateTime? hastaUtc = null, int take = 100);
+}

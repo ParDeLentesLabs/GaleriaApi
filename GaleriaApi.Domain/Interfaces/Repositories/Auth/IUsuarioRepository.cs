@@ -19,5 +19,6 @@ public interface IUsuarioRepository
     Task<bool> ExistePorEmailAsync(string email);
     Task<Usuario?> ObtenerPorIdAsync(int usuarioId);
     Task<int> ActualizarAsync(int usuarioId, string nombre, string? apellido, string email, string? nombreUsuario, string? telefono, string? estado);
+    Task<bool> ActualizarEstadoAsync(int usuarioId, string estado);
     Task<List<Usuario>> ListarAsync();
 }

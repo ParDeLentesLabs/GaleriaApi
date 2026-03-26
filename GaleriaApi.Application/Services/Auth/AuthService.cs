@@ -303,6 +303,8 @@ public sealed class AuthService : IAuthService
             ImagenPerfil = usuario.ImagenPerfil,
             Telefono = usuario.Telefono,
             Estado = usuario.Estado,
+            IsSuperAdmin = usuario.IsSuperAdmin,
+            IsProtectedSystemUser = usuario.IsProtectedSystemUser,
             FechaCreacion = usuario.FechaCreacion,
             Roles = roles.Select(x => x.Name).ToList(),
             Empresa = empresa is null ? null : MapEmpresa(empresa)

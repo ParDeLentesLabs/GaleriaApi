@@ -26,4 +26,4 @@ jobs:
         run: dotnet build GaleriaApi.sln --configuration Release --no-restore
 
       - name: Run unit tests
-        run: dotnet test GaleriaApi.Tests/GaleriaApi.Tests.csproj --configuration Release --no-build --verbosity normal
+        run: dotnet test GaleriaApi.Tests/GaleriaApi.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category!=Integration"

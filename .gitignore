@@ -24,3 +24,6 @@ TestResults/
 *.trx
 *.coverage
 *.coveragexml
+
+# Local database scripts (do not commit)
+Database/Scripts/

@@ -3,6 +3,7 @@ using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using System.Data;
 
 namespace GaleriaApi.Infrastructure.Repositories.Auth;
 
@@ -80,6 +81,98 @@ public sealed class EmpresaRepository : BaseRepository, IEmpresaRepository
         var result = await command.ExecuteScalarAsync();
 
         return result != null && Convert.ToBoolean(result);
+    }
+
+    public async Task<bool> AsignarUsuarioAEmpresaAsync(int usuarioId, int empresaId)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"IF EXISTS (
+                    SELECT 1 FROM dbo.UsuarioEmpresa
+                    WHERE UsuarioId = @UsuarioId AND EmpresaId = @EmpresaId
+                )
+                BEGIN
+                    UPDATE dbo.UsuarioEmpresa
+                    SET Activo = 1
+                    WHERE UsuarioId = @UsuarioId AND EmpresaId = @EmpresaId;
+                END
+                ELSE
+                BEGIN
+                    INSERT INTO dbo.UsuarioEmpresa (UsuarioId, EmpresaId, Activo, FechaCreacion)
+                    VALUES (@UsuarioId, @EmpresaId, 1, SYSUTCDATETIME());
+                END;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        await connection.OpenAsync();
+        var rows = await command.ExecuteNonQueryAsync();
+        return rows > 0;
+    }
+
+    public async Task<bool> RevocarUsuarioDeEmpresaAsync(int usuarioId, int empresaId)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"DELETE FROM dbo.UsuarioEmpresa
+              WHERE UsuarioId = @UsuarioId
+                AND EmpresaId = @EmpresaId;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        await connection.OpenAsync();
+        var rows = await command.ExecuteNonQueryAsync();
+        return rows > 0;
+    }
+
+    public async Task ReemplazarEmpresasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds)
+    {
+        using var connection = CreateConnection();
+        await connection.OpenAsync();
+
+        using var tx = await connection.BeginTransactionAsync();
+
+        try
+        {
+            using (var deleteCommand = new SqlCommand(
+                @"DELETE FROM dbo.UsuarioEmpresa WHERE UsuarioId = @UsuarioId;",
+                connection,
+                (SqlTransaction)tx))
+            {
+                deleteCommand.Parameters.AddWithValue("@UsuarioId", usuarioId);
+                await deleteCommand.ExecuteNonQueryAsync();
+            }
+
+            foreach (var empresaId in empresaIds.Distinct())
+            {
+                using var insertCommand = new SqlCommand(
+                    @"INSERT INTO dbo.UsuarioEmpresa (UsuarioId, EmpresaId, Activo, FechaCreacion)
+                      VALUES (@UsuarioId, @EmpresaId, 1, SYSUTCDATETIME());",
+                    connection,
+                    (SqlTransaction)tx);
+
+                insertCommand.Parameters.AddWithValue("@UsuarioId", usuarioId);
+                insertCommand.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+                await insertCommand.ExecuteNonQueryAsync();
+            }
+
+            await tx.CommitAsync();
+        }
+        catch
+        {
+            await tx.RollbackAsync();
+            throw;
+        }
     }
 
     private static Empresa MapEmpresaFromReader(SqlDataReader reader)
