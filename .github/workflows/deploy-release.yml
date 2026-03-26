@@ -29,11 +29,13 @@ jobs:
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_RELEASE }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_RELEASE }}
           FRONTEND_ORIGIN: http://38.250.161.89:3002
+          LOCAL_FRONTEND_ORIGIN_1: http://localhost:5173
+          LOCAL_FRONTEND_ORIGIN_2: http://localhost:5174
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN
+          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
           script: |
             set -e
             APP_DIR=/apps/galeria-api/release
@@ -71,6 +73,8 @@ jobs:
               -e JwtSettings__Issuer="$JWT_ISSUER" \
               -e JwtSettings__Audience="$JWT_AUDIENCE" \
               -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
+              -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
+              -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \
               galeriaapi:release-${{ github.event.workflow_run.head_sha }}
 
             echo "Clean old images"
