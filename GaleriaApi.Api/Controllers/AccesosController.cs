@@ -25,11 +25,54 @@ public sealed class AccesosController : ControllerBase
         return response.Success ? Ok(response) : BadRequest(response);
     }
 
+    [HttpGet("modulos/catalogo")]
+    public async Task<ActionResult<ApiResponse<List<ModuloAccesoDto>>>> ListarModulosCatalogo()
+    {
+        var response = await _accesosService.ListarModulosCatalogoAsync();
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
+    [HttpGet("roles/{rolId:int}/modulos")]
+    public async Task<ActionResult<ApiResponse<List<int>>>> ListarModulosPorRol(int rolId)
+    {
+        var response = await _accesosService.ListarModulosPorRolAsync(rolId);
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
+    [HttpPut("roles/{rolId:int}/modulos")]
+    public async Task<ActionResult<ApiResponse<string>>> ReemplazarModulosPorRol(int rolId, [FromBody] ActualizarModulosRolRequestDto request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var response = await _accesosService.ReemplazarModulosPorRolAsync(rolId, request.ModuloIds, GetActorUsuarioId());
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
     [HttpGet("usuarios")]
     public async Task<ActionResult<ApiResponse<List<UsuarioDto>>>> ListarUsuarios()
     {
         var response = await _accesosService.ListarUsuariosAsync();
         return response.Success ? Ok(response) : BadRequest(response);
+    }
+
+    [HttpPost("usuarios")]
+    public async Task<ActionResult<ApiResponse<UsuarioDto>>> CrearUsuario([FromBody] CrearUsuarioAccesoRequestDto request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var response = await _accesosService.CrearUsuarioAsync(request, GetActorUsuarioId());
+        if (!response.Success || response.Data is null)
+        {
+            return BadRequest(response);
+        }
+
+        return CreatedAtAction(nameof(ListarUsuarios), new { id = response.Data.UsuarioId }, response);
     }
 
     [HttpPost("usuarios/{usuarioId:int}/roles/{rolId:int}")]

@@ -5,7 +5,11 @@ namespace GaleriaApi.Application.Interfaces.Auth;
 public interface IAccesosService
 {
     Task<ApiResponse<List<RolAccesoDto>>> ListarRolesAsync();
+    Task<ApiResponse<List<ModuloAccesoDto>>> ListarModulosCatalogoAsync();
+    Task<ApiResponse<List<int>>> ListarModulosPorRolAsync(int rolId);
+    Task<ApiResponse<string>> ReemplazarModulosPorRolAsync(int rolId, IReadOnlyCollection<int> moduloIds, int? actorUsuarioId = null);
     Task<ApiResponse<List<UsuarioDto>>> ListarUsuariosAsync();
+    Task<ApiResponse<UsuarioDto>> CrearUsuarioAsync(CrearUsuarioAccesoRequestDto request, int? actorUsuarioId = null);
     Task<ApiResponse<string>> AsignarRolAUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
     Task<ApiResponse<string>> RevocarRolDeUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
     Task<ApiResponse<string>> ActualizarEstadoUsuarioAsync(int usuarioId, string estado, int? actorUsuarioId = null);

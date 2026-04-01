@@ -1,0 +1,9 @@
+using GaleriaApi.Application.Dtos;
+
+namespace GaleriaApi.Application.Interfaces;
+
+public interface ISituacionActualService
+{
+    Task<IReadOnlyList<SituacionActualDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SituacionActualDto>> ListarPorTiendaAsync(int usuarioId, int empresaId, string tienda, CancellationToken cancellationToken = default);
+}
