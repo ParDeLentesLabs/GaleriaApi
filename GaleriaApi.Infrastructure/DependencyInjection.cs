@@ -19,6 +19,9 @@ public static class DependencyInjection
             ?? throw new InvalidOperationException("JwtSettings:SecretKey no esta configurado.");
 
         services.AddScoped<ITiendaRepository, TiendaRepository>();
+        services.AddScoped<IPisoRepository, PisoRepository>();
+        services.AddScoped<ISituacionActualRepository, SituacionActualRepository>();
+        services.AddScoped<IPadronRepository, PadronRepository>();
         services.AddScoped<IUsuarioRepository, UsuarioRepository>();
         services.AddScoped<IRolRepository, RolRepository>();
         services.AddScoped<IModuloRepository, ModuloRepository>();

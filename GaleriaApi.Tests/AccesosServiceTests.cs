@@ -1,4 +1,5 @@
 using GaleriaApi.Application.Services.Auth;
+using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Domain.Entities.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -137,8 +138,23 @@ public sealed class AccesosServiceTests
             roles ?? new FakeRolRepository(),
             usuarios ?? new FakeUsuarioRepository(),
             empresas ?? new FakeEmpresaRepository(),
+            new FakeModuloRepository(),
             auditoria ?? new FakeAuditoriaRepository(),
+            new FakePasswordHasher(),
             NullLogger<AccesosService>.Instance);
+    }
+
+    private sealed class FakePasswordHasher : IPasswordHasher
+    {
+        public (byte[] hash, byte[] salt, string algorithm, int iterations) HashPassword(string password)
+        {
+            return ([1, 2, 3], [4, 5, 6], "PBKDF2", 10000);
+        }
+
+        public bool VerifyPassword(string password, byte[] storedHash, byte[] storedSalt, int iterations)
+        {
+            return true;
+        }
     }
 
     private sealed class FakeRolRepository : IRolRepository
@@ -257,6 +273,24 @@ public sealed class AccesosServiceTests
             UsuarioEmpresas[usuarioId] = empresaIds.Distinct().ToList();
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class FakeModuloRepository : IModuloRepository
+    {
+        public Task<List<Modulo>> ListarCatalogoAsync()
+            => Task.FromResult(new List<Modulo>());
+
+        public Task<List<Modulo>> ListarPorRoleAsync(int roleId)
+            => Task.FromResult(new List<Modulo>());
+
+        public Task<List<Modulo>> ListarPorUsuarioAsync(int usuarioId)
+            => Task.FromResult(new List<Modulo>());
+
+        public Task<List<int>> ListarModuloIdsPorRolAsync(int roleId)
+            => Task.FromResult(new List<int>());
+
+        public Task ReemplazarModulosPorRolAsync(int roleId, IReadOnlyCollection<int> moduloIds)
+            => Task.CompletedTask;
     }
 
     private sealed class FakeAuditoriaRepository : IAuditoriaSeguridadRepository

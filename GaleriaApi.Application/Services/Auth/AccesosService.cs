@@ -1,5 +1,6 @@
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces.Auth;
+using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using Microsoft.Extensions.Logging;
 
@@ -12,20 +13,26 @@ public sealed class AccesosService : IAccesosService
     private readonly IRolRepository _rolRepository;
     private readonly IUsuarioRepository _usuarioRepository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly IModuloRepository _moduloRepository;
     private readonly IAuditoriaSeguridadRepository _auditoriaSeguridadRepository;
+    private readonly IPasswordHasher _passwordHasher;
     private readonly ILogger<AccesosService> _logger;
 
     public AccesosService(
         IRolRepository rolRepository,
         IUsuarioRepository usuarioRepository,
         IEmpresaRepository empresaRepository,
+        IModuloRepository moduloRepository,
         IAuditoriaSeguridadRepository auditoriaSeguridadRepository,
+        IPasswordHasher passwordHasher,
         ILogger<AccesosService> logger)
     {
         _rolRepository = rolRepository;
         _usuarioRepository = usuarioRepository;
         _empresaRepository = empresaRepository;
+        _moduloRepository = moduloRepository;
         _auditoriaSeguridadRepository = auditoriaSeguridadRepository;
+        _passwordHasher = passwordHasher;
         _logger = logger;
     }
 
@@ -86,6 +93,216 @@ public sealed class AccesosService : IAccesosService
         {
             _logger.LogError(ex, "Error listando usuarios de accesos");
             return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<List<ModuloAccesoDto>>> ListarModulosCatalogoAsync()
+    {
+        try
+        {
+            var modulos = await _moduloRepository.ListarCatalogoAsync();
+            var data = modulos.Select(x => new ModuloAccesoDto
+            {
+                ModuloId = x.ModuloId,
+                Nombre = x.Nombre,
+                ParentModuloId = x.ParentModuloId,
+                Url = x.Url,
+                Icono = x.Icono,
+                Orden = x.Orden ?? 0,
+                IsClickable = x.IsClickable,
+                Habilitado = x.Habilitado
+            }).ToList();
+
+            return ApiResponse<List<ModuloAccesoDto>>.SuccessResponse(data);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando catalogo de modulos para accesos");
+            return ApiResponse<List<ModuloAccesoDto>>.ErrorResponse("Error listando modulos", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<List<int>>> ListarModulosPorRolAsync(int rolId)
+    {
+        try
+        {
+            var rol = await _rolRepository.ObtenerPorIdAsync(rolId);
+            if (rol is null)
+            {
+                return ApiResponse<List<int>>.ErrorResponse("Rol no encontrado");
+            }
+
+            if (string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
+            {
+                var catalogo = await _moduloRepository.ListarCatalogoAsync();
+                var todosLosModulos = catalogo.Select(x => x.ModuloId).Distinct().ToList();
+                return ApiResponse<List<int>>.SuccessResponse(todosLosModulos);
+            }
+
+            var moduloIds = await _moduloRepository.ListarModuloIdsPorRolAsync(rolId);
+            return ApiResponse<List<int>>.SuccessResponse(moduloIds.Distinct().ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando modulos por rol {RolId}", rolId);
+            return ApiResponse<List<int>>.ErrorResponse("Error listando modulos del rol", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<string>> ReemplazarModulosPorRolAsync(int rolId, IReadOnlyCollection<int> moduloIds, int? actorUsuarioId = null)
+    {
+        try
+        {
+            var rol = await _rolRepository.ObtenerPorIdAsync(rolId);
+            if (rol is null)
+            {
+                return ApiResponse<string>.ErrorResponse("Rol no encontrado");
+            }
+
+            if (string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
+            {
+                return ApiResponse<string>.ErrorResponse("SuperAdmin tiene acceso global a todos los modulos y no puede limitarse");
+            }
+
+            var ids = moduloIds
+                .Where(x => x > 0)
+                .Distinct()
+                .ToList();
+
+            var catalogo = await _moduloRepository.ListarCatalogoAsync();
+            var catalogoIds = catalogo.Select(x => x.ModuloId).ToHashSet();
+
+            foreach (var moduloId in ids)
+            {
+                if (!catalogoIds.Contains(moduloId))
+                {
+                    return ApiResponse<string>.ErrorResponse($"Modulo invalido: {moduloId}");
+                }
+            }
+
+            await _moduloRepository.ReemplazarModulosPorRolAsync(rolId, ids);
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actorUsuarioId,
+                "ACCESOS.ROL.MODULOS.REEMPLAZAR",
+                "Rol",
+                rolId.ToString(),
+                $"ModuloIds=[{string.Join(',', ids)}]");
+
+            return ApiResponse<string>.SuccessResponse("OK", "Visibilidad de modulos actualizada para el rol");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error reemplazando modulos para rol {RolId}", rolId);
+            return ApiResponse<string>.ErrorResponse("Error actualizando visibilidad de modulos", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<UsuarioDto>> CrearUsuarioAsync(CrearUsuarioAccesoRequestDto request, int? actorUsuarioId = null)
+    {
+        try
+        {
+            var email = request.Email.Trim();
+            var emailExiste = await _usuarioRepository.ExistePorEmailAsync(email);
+            if (emailExiste)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("El email ya esta registrado", ["Email ya existe en el sistema"]);
+            }
+
+            var rol = await _rolRepository.ObtenerPorIdAsync(request.RolId);
+            if (rol is null)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("Rol no encontrado");
+            }
+
+            var empresaIds = request.EmpresaIds
+                .Where(x => x > 0)
+                .Distinct()
+                .ToList();
+
+            var isSuperAdminRole = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+            if (!isSuperAdminRole)
+            {
+                if (empresaIds.Count == 0)
+                {
+                    return ApiResponse<UsuarioDto>.ErrorResponse("Debe asignar al menos una galeria para el usuario");
+                }
+
+                foreach (var empresaId in empresaIds)
+                {
+                    var empresa = await _empresaRepository.ObtenerPorIdAsync(empresaId);
+                    if (empresa is null || !empresa.Activo)
+                    {
+                        return ApiResponse<UsuarioDto>.ErrorResponse($"Empresa invalida o inactiva: {empresaId}");
+                    }
+                }
+            }
+
+            var (hash, salt, algorithm, iterations) = _passwordHasher.HashPassword(request.Password);
+            var emailNormalizado = email.ToUpperInvariant();
+
+            var usuarioId = await _usuarioRepository.InsertarUsuarioAsync(
+                nombre: request.Nombre.Trim(),
+                apellido: string.IsNullOrWhiteSpace(request.Apellido) ? null : request.Apellido.Trim(),
+                email: email,
+                emailNormalizado: emailNormalizado,
+                nombreUsuario: string.IsNullOrWhiteSpace(request.NombreUsuario) ? null : request.NombreUsuario.Trim(),
+                passwordHash: hash,
+                passwordSalt: salt,
+                hashAlgorithm: algorithm,
+                iteraciones: iterations);
+
+            if (!string.IsNullOrWhiteSpace(request.Telefono))
+            {
+                await _usuarioRepository.ActualizarAsync(
+                    usuarioId,
+                    request.Nombre.Trim(),
+                    string.IsNullOrWhiteSpace(request.Apellido) ? null : request.Apellido.Trim(),
+                    email,
+                    string.IsNullOrWhiteSpace(request.NombreUsuario) ? null : request.NombreUsuario.Trim(),
+                    request.Telefono.Trim(),
+                    "Activo");
+            }
+
+            await _rolRepository.AsignarRolAUsuarioAsync(usuarioId, request.RolId);
+
+            if (!isSuperAdminRole)
+            {
+                await _empresaRepository.ReemplazarEmpresasDeUsuarioAsync(usuarioId, empresaIds);
+            }
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actorUsuarioId,
+                "ACCESOS.USUARIO.CREAR",
+                "Usuario",
+                usuarioId.ToString(),
+                $"RolId={request.RolId}; EmpresaIds=[{string.Join(',', empresaIds)}]");
+
+            var usuarioCreado = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            var roles = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
+
+            var response = new UsuarioDto
+            {
+                UsuarioId = usuarioId,
+                Nombre = usuarioCreado?.Nombre ?? request.Nombre.Trim(),
+                Apellido = usuarioCreado?.Apellido,
+                Email = usuarioCreado?.Email ?? email,
+                NombreUsuario = usuarioCreado?.NombreUsuario,
+                ImagenPerfil = usuarioCreado?.ImagenPerfil,
+                Telefono = usuarioCreado?.Telefono,
+                Estado = usuarioCreado?.Estado ?? "Activo",
+                IsSuperAdmin = usuarioCreado?.IsSuperAdmin ?? isSuperAdminRole,
+                IsProtectedSystemUser = usuarioCreado?.IsProtectedSystemUser ?? false,
+                FechaCreacion = usuarioCreado?.FechaCreacion ?? DateTime.UtcNow,
+                Roles = roles.Select(r => r.Name).ToList()
+            };
+
+            return ApiResponse<UsuarioDto>.SuccessResponse(response, "Usuario creado correctamente");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creando usuario desde modulo de accesos");
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error creando usuario", [ex.Message]);
         }
     }
 
