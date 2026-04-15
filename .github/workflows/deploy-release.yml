@@ -28,13 +28,13 @@ jobs:
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_RELEASE }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_RELEASE }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_RELEASE }}
-          FRONTEND_ORIGIN: http://38.250.161.89:3002
+          FRONTEND_ORIGIN: http://149.34.48.63:3002
           LOCAL_FRONTEND_ORIGIN_1: http://localhost:5173
           LOCAL_FRONTEND_ORIGIN_2: http://localhost:5174
         with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          host: ${{ secrets.SSH_HOST_RELEASE }}
+          username: ${{ secrets.SSH_USER_RELEASE }}
+          key: ${{ secrets.SSH_PRIVATE_KEY_RELEASE }}
           envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
           script: |
             set -e
