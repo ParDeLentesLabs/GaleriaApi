@@ -25,6 +25,7 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_RELEASE }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_RELEASE }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_RELEASE }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_RELEASE }}
@@ -35,25 +36,28 @@ jobs:
           host: ${{ secrets.SSH_HOST_RELEASE }}
           username: ${{ secrets.SSH_USER_RELEASE }}
           key: ${{ secrets.SSH_PRIVATE_KEY_RELEASE }}
-          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
+          envs: DB_CONNECTION_STRING,GH_PAT,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
           script: |
             set -e
             APP_DIR=/apps/galeria-api/release
             REPO_URL=https://github.com/${{ github.repository }}.git
+            REPO_URL_AUTH=https://$GH_PAT@github.com/${{ github.repository }}.git
 
             mkdir -p "$APP_DIR"
 
             if [ ! -d "$APP_DIR/.git" ]; then
               echo "Initial clone"
-              git clone --branch release "$REPO_URL" "$APP_DIR"
+              git clone --branch release "$REPO_URL_AUTH" "$APP_DIR"
             fi
 
             cd "$APP_DIR"
-            git remote set-url origin "$REPO_URL"
+            git remote set-url origin "$REPO_URL_AUTH"
 
             echo "Pull latest code"
             git fetch origin release
             git reset --hard origin/release
+
+            git remote set-url origin "$REPO_URL"
 
             echo "Build Docker image"
             docker build -t galeriaapi:release-${{ github.event.workflow_run.head_sha }} .
