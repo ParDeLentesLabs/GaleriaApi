@@ -1,6 +1,11 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
+# Nota de despliegue:
+# No hardcodear secretos ni CORS en este Dockerfile.
+# Configuracion por entorno via variables de entorno del contenedor.
+# Ver guia: DEPLOY_DOCKER_ENV.md
+
 COPY ["GaleriaApi.sln", "./"]
 COPY ["GaleriaApi.Api/GaleriaApi.Api.csproj", "GaleriaApi.Api/"]
 COPY ["GaleriaApi.Application/GaleriaApi.Application.csproj", "GaleriaApi.Application/"]

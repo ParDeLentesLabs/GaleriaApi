@@ -1,5 +1,9 @@
+using GaleriaApi.Application.Interfaces.Security;
+using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Infrastructure.Repositories.Auth;
 using GaleriaApi.Infrastructure.Repositories;
+using GaleriaApi.Infrastructure.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -11,8 +15,27 @@ public static class DependencyInjection
     {
         _ = configuration.GetConnectionString("DefaultConnection")
             ?? throw new InvalidOperationException("La cadena de conexion 'DefaultConnection' no esta configurada.");
+        _ = configuration["JwtSettings:SecretKey"]
+            ?? throw new InvalidOperationException("JwtSettings:SecretKey no esta configurado.");
 
         services.AddScoped<ITiendaRepository, TiendaRepository>();
+        services.AddScoped<IPisoRepository, PisoRepository>();
+        services.AddScoped<ISituacionActualRepository, SituacionActualRepository>();
+        services.AddScoped<IPadronRepository, PadronRepository>();
+        services.AddScoped<IUsuarioRepository, UsuarioRepository>();
+        services.AddScoped<IRolRepository, RolRepository>();
+        services.AddScoped<IModuloRepository, ModuloRepository>();
+        services.AddScoped<IEmpresaRepository, EmpresaRepository>();
+        services.AddScoped<IAuditoriaSeguridadRepository, AuditoriaSeguridadRepository>();
+
+        services.AddSingleton<IPasswordHasher, PasswordHasher>();
+        services.AddSingleton<IJwtTokenGenerator>(sp => new JwtTokenGenerator(
+            secretKey: configuration["JwtSettings:SecretKey"]!,
+            issuer: configuration["JwtSettings:Issuer"] ?? "GaleriaApi",
+            audience: configuration["JwtSettings:Audience"] ?? "GaleriaApi.Client",
+            expirationMinutes: int.Parse(configuration["JwtSettings:ExpirationMinutes"] ?? "60"),
+            preAuthExpirationMinutes: int.Parse(configuration["JwtSettings:PreAuthExpirationMinutes"] ?? "5")));
+
         return services;
     }
 }

@@ -24,3 +24,12 @@ TestResults/
 *.trx
 *.coverage
 *.coveragexml
+
+# Local database scripts (do not commit)
+Database/Scripts/
+
+# Temporary data migration scratch files
+tmp_padron_tienda_batches/
+tmp_padron_updates_*.sql
+tmp_*.sql
+tmp_*.py

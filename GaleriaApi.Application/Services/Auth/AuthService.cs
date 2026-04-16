@@ -1,0 +1,313 @@
+using GaleriaApi.Application.Dtos.Auth;
+using GaleriaApi.Application.Interfaces.Auth;
+using GaleriaApi.Application.Interfaces.Security;
+using GaleriaApi.Domain.Entities.Auth;
+using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Microsoft.Extensions.Logging;
+
+namespace GaleriaApi.Application.Services.Auth;
+
+public sealed class AuthService : IAuthService
+{
+    private readonly IUsuarioRepository _usuarioRepository;
+    private readonly IRolRepository _rolRepository;
+    private readonly IModuloRepository _moduloRepository;
+    private readonly IEmpresaRepository _empresaRepository;
+    private readonly IPasswordHasher _passwordHasher;
+    private readonly IJwtTokenGenerator _tokenGenerator;
+    private readonly ILogger<AuthService> _logger;
+
+    public AuthService(
+        IUsuarioRepository usuarioRepository,
+        IRolRepository rolRepository,
+        IModuloRepository moduloRepository,
+        IEmpresaRepository empresaRepository,
+        IPasswordHasher passwordHasher,
+        IJwtTokenGenerator tokenGenerator,
+        ILogger<AuthService> logger)
+    {
+        _usuarioRepository = usuarioRepository;
+        _rolRepository = rolRepository;
+        _moduloRepository = moduloRepository;
+        _empresaRepository = empresaRepository;
+        _passwordHasher = passwordHasher;
+        _tokenGenerator = tokenGenerator;
+        _logger = logger;
+    }
+
+    public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request)
+    {
+        try
+        {
+            var emailNormalizado = request.EmailOrUsername.ToUpperInvariant();
+            var usuario = await _usuarioRepository.ObtenerPorEmailONombreUsuarioAsync(emailNormalizado, request.EmailOrUsername);
+
+            if (usuario is null)
+            {
+                _logger.LogWarning("Intento de login fallido: usuario no encontrado - {EmailOrUsername}", request.EmailOrUsername);
+                return new LoginResponseDto { Success = false };
+            }
+
+            if (usuario.PasswordHash is null || usuario.PasswordSalt is null)
+            {
+                _logger.LogWarning("Usuario {UsuarioId} sin credenciales configuradas", usuario.UsuarioId);
+                return new LoginResponseDto { Success = false };
+            }
+
+            var isPasswordValid = _passwordHasher.VerifyPassword(
+                request.Password,
+                usuario.PasswordHash,
+                usuario.PasswordSalt,
+                usuario.Iteraciones);
+
+            if (!isPasswordValid)
+            {
+                _logger.LogWarning("Intento de login fallido: contrasena incorrecta - {UsuarioId}", usuario.UsuarioId);
+                return new LoginResponseDto { Success = false };
+            }
+
+            var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+            if (empresas.Count == 0)
+            {
+                return new LoginResponseDto { Success = false };
+            }
+
+            var (preToken, preTokenExpiration) = _tokenGenerator.GeneratePreAuthToken(usuario);
+
+            return new LoginResponseDto
+            {
+                Success = true,
+                Token = preToken,
+                TokenExpiration = preTokenExpiration,
+                Email = usuario.Email
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error durante login");
+            return new LoginResponseDto { Success = false };
+        }
+    }
+
+    public async Task<LoginResponseDto> SelectEmpresaAsync(SelectEmpresaRequestDto request)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(request.UsuarioId);
+            if (usuario is null)
+            {
+                return new LoginResponseDto { Success = false };
+            }
+
+            var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+
+            return new LoginResponseDto
+            {
+                Success = true,
+                Email = usuario.Email,
+                ImagenPerfil = usuario.ImagenPerfil,
+                EmpresasDisponibles = empresas.Select(MapEmpresa).ToList()
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error durante seleccion de empresa");
+            return new LoginResponseDto { Success = false };
+        }
+    }
+
+    public async Task<LoginResponseDto> ConfirmarEmpresaAsync(ConfirmarEmpresaRequestDto request)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(request.UsuarioId);
+            if (usuario is null)
+            {
+                return new LoginResponseDto { Success = false };
+            }
+
+            var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(request.UsuarioId, request.EmpresaId);
+            if (!tieneAcceso)
+            {
+                return new LoginResponseDto { Success = false };
+            }
+
+            var empresa = await _empresaRepository.ObtenerPorIdAsync(request.EmpresaId);
+            if (empresa is null)
+            {
+                return new LoginResponseDto { Success = false };
+            }
+
+            var roles = await _rolRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+            var rolesNombres = roles.Select(x => x.Name).ToList();
+
+            var (token, expiration) = _tokenGenerator.GenerateToken(
+                usuario,
+                rolesNombres,
+                empresa.EmpresaId,
+                empresa.NombreComercial ?? empresa.RazonSocial);
+
+            return new LoginResponseDto
+            {
+                Success = true,
+                Token = token,
+                TokenExpiration = expiration,
+                Email = usuario.Email,
+                ImagenPerfil = usuario.ImagenPerfil
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error durante confirmacion de empresa");
+            return new LoginResponseDto { Success = false };
+        }
+    }
+
+    public async Task<ApiResponse<UsuarioDto>> RegisterAsync(RegisterRequestDto request)
+    {
+        try
+        {
+            var emailExiste = await _usuarioRepository.ExistePorEmailAsync(request.Email);
+            if (emailExiste)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse(
+                    "El email ya esta registrado",
+                    ["Email ya existe en el sistema"]);
+            }
+
+            var (hash, salt, algorithm, iterations) = _passwordHasher.HashPassword(request.Password);
+            var emailNormalizado = request.Email.ToUpperInvariant();
+
+            var usuarioId = await _usuarioRepository.InsertarUsuarioAsync(
+                nombre: request.Nombre,
+                apellido: request.Apellido,
+                email: request.Email,
+                emailNormalizado: emailNormalizado,
+                nombreUsuario: request.NombreUsuario,
+                passwordHash: hash,
+                passwordSalt: salt,
+                hashAlgorithm: algorithm,
+                iteraciones: iterations);
+
+            return ApiResponse<UsuarioDto>.SuccessResponse(
+                new UsuarioDto
+                {
+                    UsuarioId = usuarioId,
+                    Nombre = request.Nombre,
+                    Apellido = request.Apellido,
+                    Email = request.Email,
+                    NombreUsuario = request.NombreUsuario,
+                    Telefono = request.Telefono,
+                    Estado = "Activo",
+                    FechaCreacion = DateTime.UtcNow
+                },
+                "Usuario registrado exitosamente");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error durante el registro");
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error durante el registro", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<UsuarioDto>> GetUserProfileAsync(int usuarioId, int? empresaIdSeleccionada = null)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("Usuario no encontrado");
+            }
+
+            var roles = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
+            var modulos = await _moduloRepository.ListarPorUsuarioAsync(usuarioId);
+            var menuItems = ConstruirMenuJerarquico(modulos);
+
+            Empresa? empresa = null;
+            var empresaContextoId = empresaIdSeleccionada ?? usuario.EmpresaId;
+
+            if (empresaIdSeleccionada.HasValue)
+            {
+                var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaIdSeleccionada.Value);
+                if (!tieneAcceso)
+                {
+                    return ApiResponse<UsuarioDto>.ErrorResponse("Usuario sin acceso a la empresa seleccionada");
+                }
+            }
+
+            if (empresaContextoId.HasValue)
+            {
+                empresa = await _empresaRepository.ObtenerPorIdAsync(empresaContextoId.Value);
+            }
+
+            var usuarioDto = MapUsuario(usuario, roles, empresa);
+            usuarioDto.Menu = menuItems;
+
+            return ApiResponse<UsuarioDto>.SuccessResponse(usuarioDto);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error obteniendo perfil");
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error obteniendo perfil", [ex.Message]);
+        }
+    }
+
+    private static List<ModuloMenuDto> ConstruirMenuJerarquico(List<Modulo> modulos)
+    {
+        List<ModuloMenuDto> Build(int? parentId)
+        {
+            return modulos
+                .Where(x => x.ParentModuloId == parentId)
+                .OrderBy(x => x.Orden ?? 0)
+                .Select(x => new ModuloMenuDto
+                {
+                    ModuloId = x.ModuloId,
+                    Nombre = x.Nombre,
+                    Url = x.Url,
+                    Icono = x.Icono,
+                    Orden = x.Orden ?? 0,
+                    IsClickable = x.IsClickable,
+                    SubModulos = Build(x.ModuloId)
+                })
+                .ToList();
+        }
+
+        return Build(null);
+    }
+
+    private static EmpresaDto MapEmpresa(Empresa empresa)
+    {
+        return new EmpresaDto
+        {
+            EmpresaId = empresa.EmpresaId,
+            RazonSocial = empresa.RazonSocial,
+            NombreComercial = empresa.NombreComercial,
+            Ruc = empresa.Ruc,
+            Direccion = empresa.Direccion,
+            Telefono = empresa.Telefono,
+            Email = empresa.Email,
+            Logo = empresa.Logo
+        };
+    }
+
+    private static UsuarioDto MapUsuario(Usuario usuario, List<Rol> roles, Empresa? empresa)
+    {
+        return new UsuarioDto
+        {
+            UsuarioId = usuario.UsuarioId,
+            Nombre = usuario.Nombre,
+            Apellido = usuario.Apellido,
+            Email = usuario.Email,
+            NombreUsuario = usuario.NombreUsuario,
+            ImagenPerfil = usuario.ImagenPerfil,
+            Telefono = usuario.Telefono,
+            Estado = usuario.Estado,
+            IsSuperAdmin = usuario.IsSuperAdmin,
+            IsProtectedSystemUser = usuario.IsProtectedSystemUser,
+            FechaCreacion = usuario.FechaCreacion,
+            Roles = roles.Select(x => x.Name).ToList(),
+            Empresa = empresa is null ? null : MapEmpresa(empresa)
+        };
+    }
+}
