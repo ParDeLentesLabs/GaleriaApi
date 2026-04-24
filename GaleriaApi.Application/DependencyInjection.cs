@@ -16,6 +16,7 @@ public static class DependencyInjection
         services.AddScoped<IPisoService, PisoService>();
         services.AddScoped<ISituacionActualService, SituacionActualService>();
         services.AddScoped<IPadronService, PadronService>();
+        services.AddScoped<IMemorandumService, MemorandumService>();
         return services;
     }
 }

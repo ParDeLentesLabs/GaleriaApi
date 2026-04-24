@@ -30,6 +30,19 @@ public sealed class AuthController : ControllerBase
         return response.Success ? Ok(response) : Unauthorized(response);
     }
 
+    [HttpPost("google")]
+    [AllowAnonymous]
+    public async Task<ActionResult<LoginResponseDto>> GoogleLogin([FromBody] GoogleLoginRequestDto request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var response = await _authService.GoogleLoginAsync(request);
+        return response.Success ? Ok(response) : Unauthorized(response);
+    }
+
     [HttpPost("select-empresa")]
     [Authorize(Policy = "PreAuthOrAccessToken")]
     public async Task<ActionResult<LoginResponseDto>> SelectEmpresa()

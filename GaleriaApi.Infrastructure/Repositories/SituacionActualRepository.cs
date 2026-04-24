@@ -116,6 +116,63 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
         return items;
     }
 
+    public async Task<IReadOnlyList<SituacionActual>> ListarRelacionPadronAsync(int empresaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                COALESCE(s.SituacionActualId, 0) AS SituacionActualId,
+                p.EmpresaId,
+                p.Puesto AS Tienda,
+                COALESCE(p.Reg, 0) AS Reg,
+                COALESCE(s.Nombre, p.Nombre, '') AS Nombre,
+                COALESCE(s.Area, 0) AS Area,
+                s.Situacion,
+                s.FechaInicio,
+                s.FechaFin,
+                COALESCE(s.Meses, 0) AS Meses,
+                COALESCE(s.Mensual, 0) AS Mensual,
+                COALESCE(s.TotalSoles, 0) AS TotalSoles,
+                COALESCE(s.TotalDolares, 0) AS TotalDolares,
+                COALESCE(s.ACuenta, 0) AS ACuenta,
+                COALESCE(s.SaldoSoles, 0) AS SaldoSoles,
+                COALESCE(s.SaldoDolares, 0) AS SaldoDolares,
+                COALESCE(s.R1, 0) AS R1,
+                COALESCE(s.R2, 0) AS R2,
+                COALESCE(s.R3, 0) AS R3,
+                COALESCE(s.R3Soles, 0) AS R3Soles,
+                COALESCE(s.R3Dolares, 0) AS R3Dolares,
+                COALESCE(s.Periodo, 0) AS Periodo,
+                s.Vencimiento,
+                COALESCE(s.Estado, '') AS Estado,
+                COALESCE(s.CreatedAt, CAST('1900-01-01' AS datetime)) AS CreatedAt
+            FROM dbo.Padron p
+            LEFT JOIN dbo.SituacionActual s
+              ON s.EmpresaId = p.EmpresaId
+             AND s.Tienda = p.Puesto
+             AND (s.Reg = p.Reg OR (s.Reg IS NULL AND p.Reg IS NULL))
+            WHERE p.EmpresaId = @EmpresaId
+              AND (p.Activo IS NULL OR LTRIM(RTRIM(p.Activo)) = '' OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
+              AND UPPER(LTRIM(RTRIM(p.Nombre))) <> 'LIBRE'
+            ORDER BY p.Puesto, p.Reg;
+            """;
+
+        var items = new List<SituacionActual>();
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(Map(reader));
+        }
+
+        return items;
+    }
+
     private static SituacionActual Map(SqlDataReader reader)
     {
         return new SituacionActual

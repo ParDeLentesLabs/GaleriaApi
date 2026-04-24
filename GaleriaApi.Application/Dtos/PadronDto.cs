@@ -6,13 +6,28 @@ public sealed class PadronDto
     public int EmpresaId { get; init; }
     public string Puesto { get; init; } = string.Empty;
     public int? Reg { get; init; }
+    public int? PisoId { get; init; }
     public string? Piso { get; init; }
+    public string? PisoTexto { get; init; }
     public string Nombre { get; init; } = string.Empty;
     public string? Situacion { get; init; }
     public string? Ruc { get; init; }
     public string? Dni { get; init; }
     public string? RepresentanteLegal { get; init; }
     public string? Telefono { get; init; }
+    public string? Celular { get; init; }
+    public string? Fax { get; init; }
+    public string? Direccion { get; init; }
+    public string? NumeroPartida { get; init; }
+    public string? NumeroCarnet { get; init; }
+    public string? Observaciones { get; init; }
+    public decimal? Metraje { get; init; }
+    public DateTime? FechaInicio { get; init; }
+    public DateTime? FechaFin { get; init; }
+    public decimal? NumeroMeses { get; init; }
+    public int? Orden { get; init; }
+    public string? Moneda { get; init; }
+    public string? Libre { get; init; }
     public string? CancelaAlquiler { get; init; }
     public string? CancelaMantenimiento { get; init; }
     public string? Upe { get; init; }

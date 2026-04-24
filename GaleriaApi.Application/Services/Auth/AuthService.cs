@@ -3,6 +3,8 @@ using GaleriaApi.Application.Interfaces.Auth;
 using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Domain.Entities.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Google.Apis.Auth;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace GaleriaApi.Application.Services.Auth;
@@ -16,6 +18,7 @@ public sealed class AuthService : IAuthService
     private readonly IPasswordHasher _passwordHasher;
     private readonly IJwtTokenGenerator _tokenGenerator;
     private readonly ILogger<AuthService> _logger;
+    private readonly string? _googleClientId;
 
     public AuthService(
         IUsuarioRepository usuarioRepository,
@@ -24,7 +27,8 @@ public sealed class AuthService : IAuthService
         IEmpresaRepository empresaRepository,
         IPasswordHasher passwordHasher,
         IJwtTokenGenerator tokenGenerator,
-        ILogger<AuthService> logger)
+        ILogger<AuthService> logger,
+        IConfiguration configuration)
     {
         _usuarioRepository = usuarioRepository;
         _rolRepository = rolRepository;
@@ -33,6 +37,7 @@ public sealed class AuthService : IAuthService
         _passwordHasher = passwordHasher;
         _tokenGenerator = tokenGenerator;
         _logger = logger;
+        _googleClientId = configuration["GoogleAuth:ClientId"];
     }
 
     public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request)
@@ -87,6 +92,73 @@ public sealed class AuthService : IAuthService
             _logger.LogError(ex, "Error durante login");
             return new LoginResponseDto { Success = false };
         }
+    }
+
+    public async Task<LoginResponseDto> GoogleLoginAsync(GoogleLoginRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Credential))
+        {
+            return new LoginResponseDto { Success = false };
+        }
+
+        if (string.IsNullOrWhiteSpace(_googleClientId))
+        {
+            _logger.LogWarning("GoogleAuth ClientId no configurado");
+            return new LoginResponseDto { Success = false };
+        }
+
+        GoogleJsonWebSignature.Payload payload;
+        try
+        {
+            payload = await GoogleJsonWebSignature.ValidateAsync(
+                request.Credential,
+                new GoogleJsonWebSignature.ValidationSettings
+                {
+                    Audience = [_googleClientId]
+                });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Token de Google invalido");
+            return new LoginResponseDto { Success = false };
+        }
+
+        if (payload.EmailVerified != true)
+        {
+            _logger.LogWarning("Token de Google sin email verificado");
+            return new LoginResponseDto { Success = false };
+        }
+
+        var email = payload.Email?.Trim();
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return new LoginResponseDto { Success = false };
+        }
+
+        var emailNormalizado = email.ToUpperInvariant();
+        var usuario = await _usuarioRepository.ObtenerPorEmailONombreUsuarioAsync(emailNormalizado, email);
+
+        if (usuario is null)
+        {
+            _logger.LogWarning("Login Google sin usuario local: {Email}", email);
+            return new LoginResponseDto { Success = false };
+        }
+
+        var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+        if (empresas.Count == 0)
+        {
+            return new LoginResponseDto { Success = false };
+        }
+
+        var (preToken, preTokenExpiration) = _tokenGenerator.GeneratePreAuthToken(usuario);
+
+        return new LoginResponseDto
+        {
+            Success = true,
+            Token = preToken,
+            TokenExpiration = preTokenExpiration,
+            Email = usuario.Email ?? email
+        };
     }
 
     public async Task<LoginResponseDto> SelectEmpresaAsync(SelectEmpresaRequestDto request)
