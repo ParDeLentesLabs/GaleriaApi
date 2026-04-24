@@ -22,16 +22,30 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.Reg,
                 p.PisoId,
                 COALESCE(p.PisoTexto, piso.Nombre) AS PisoNombre,
+                p.PisoTexto,
                 p.Nombre,
                 p.Situacion,
                 p.Ruc,
                 p.Dni,
                 p.RepresentanteLegal,
                 p.Telefono,
+                p.Celular,
+                p.Fax,
+                p.Direccion,
+                p.NumeroPartida,
+                p.NumeroCarnet,
+                p.Observaciones,
+                p.Metraje,
+                p.FechaInicio,
+                p.FechaFin,
+                p.NumeroMeses,
+                p.Orden,
+                p.Moneda,
+                p.Libre,
                 p.CancelaAlquiler,
                 p.CancelaMantenimiento,
                 p.Upe,
-                p.Activo
+                p.Activo AS ActivoRaw
             FROM dbo.Padron p
             LEFT JOIN dbo.Piso piso ON piso.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
@@ -55,6 +69,357 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return items;
     }
 
+    public async Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO dbo.Padron (
+                Puesto,
+                PisoId,
+                Nombre,
+                DNI,
+                RUC,
+                Direccion,
+                Telefono,
+                Celular,
+                Email,
+                Observaciones,
+                MontoAlquiler,
+                Metraje,
+                FechaInicio,
+                FechaFin,
+                NumeroCarnet,
+                Situacion,
+                Estado,
+                EmpresaId,
+                FechaCreacion,
+                FechaModificacion,
+                Reg,
+                NumeroPartida,
+                RepresentanteLegal,
+                Fax,
+                Orden,
+                OrdenPuesto,
+                MontoTotal,
+                MontoBase,
+                MontoArbitrios,
+                PagoMensual,
+                Arbitrio,
+                Varios,
+                Diferencia,
+                NumeroMeses,
+                FechaInicioMes,
+                Mes,
+                Anno,
+                Luz,
+                LecturaAnterior,
+                LecturaActual,
+                Consumo,
+                MarcaLuz,
+                ReciboLuz,
+                LecturaAnterior1,
+                LecturaActual1,
+                ConsumoAgua,
+                CargoFijo,
+                Redondeo,
+                TotalFactura,
+                CancelaAlquiler,
+                CancelaMantenimiento,
+                Marca,
+                Activo,
+                Moneda,
+                Libre,
+                Upe,
+                Observaciones1,
+                PisoTexto
+            )
+            VALUES (
+                @Puesto,
+                @PisoId,
+                @Nombre,
+                @Dni,
+                @Ruc,
+                @Direccion,
+                @Telefono,
+                @Celular,
+                @Email,
+                @Observaciones,
+                @MontoAlquiler,
+                @Metraje,
+                @FechaInicio,
+                @FechaFin,
+                @NumeroCarnet,
+                @Situacion,
+                @Estado,
+                @EmpresaId,
+                @FechaCreacion,
+                @FechaModificacion,
+                @Reg,
+                @NumeroPartida,
+                @RepresentanteLegal,
+                @Fax,
+                @Orden,
+                @OrdenPuesto,
+                @MontoTotal,
+                @MontoBase,
+                @MontoArbitrios,
+                @PagoMensual,
+                @Arbitrio,
+                @Varios,
+                @Diferencia,
+                @NumeroMeses,
+                @FechaInicioMes,
+                @Mes,
+                @Anno,
+                @Luz,
+                @LecturaAnterior,
+                @LecturaActual,
+                @Consumo,
+                @MarcaLuz,
+                @ReciboLuz,
+                @LecturaAnterior1,
+                @LecturaActual1,
+                @ConsumoAgua,
+                @CargoFijo,
+                @Redondeo,
+                @TotalFactura,
+                @CancelaAlquiler,
+                @CancelaMantenimiento,
+                @Marca,
+                @Activo,
+                @Moneda,
+                @Libre,
+                @Upe,
+                @Observaciones1,
+                @PisoTexto
+            );
+            SELECT CAST(SCOPE_IDENTITY() AS int);
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        AddUpsertParameters(command, empresaId, model, isUpdate: false);
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is int id ? id : Convert.ToInt32(result);
+    }
+
+    public async Task<bool> ActualizarAsync(int empresaId, int padronId, PadronSaveModel model, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Padron
+            SET
+                Puesto = @Puesto,
+                PisoId = @PisoId,
+                PisoTexto = @PisoTexto,
+                Nombre = @Nombre,
+                DNI = @Dni,
+                RUC = @Ruc,
+                Direccion = @Direccion,
+                Telefono = @Telefono,
+                Celular = @Celular,
+                Email = @Email,
+                Observaciones = @Observaciones,
+                NumeroPartida = @NumeroPartida,
+                NumeroCarnet = @NumeroCarnet,
+                RepresentanteLegal = @RepresentanteLegal,
+                Fax = @Fax,
+                Reg = @Reg,
+                Orden = @Orden,
+                OrdenPuesto = @OrdenPuesto,
+                Metraje = @Metraje,
+                FechaInicio = @FechaInicio,
+                FechaFin = @FechaFin,
+                NumeroMeses = @NumeroMeses,
+                Moneda = @Moneda,
+                Libre = @Libre,
+                Situacion = @Situacion,
+                MontoAlquiler = @MontoAlquiler,
+                PagoMensual = @PagoMensual,
+                CancelaAlquiler = @CancelaAlquiler,
+                CancelaMantenimiento = @CancelaMantenimiento,
+                Upe = @Upe,
+                Activo = @Activo,
+                FechaModificacion = @FechaModificacion
+            WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        AddUpsertParameters(command, empresaId, model, isUpdate: true);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            DELETE FROM dbo.Padron
+            WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            DECLARE @NewReg int = (SELECT COUNT(*) + 21 FROM dbo.Padron WHERE EmpresaId = @EmpresaId);
+
+            INSERT INTO dbo.Padron (
+                Puesto,
+                PisoId,
+                Nombre,
+                DNI,
+                RUC,
+                Direccion,
+                Telefono,
+                Celular,
+                Email,
+                Observaciones,
+                MontoAlquiler,
+                Metraje,
+                FechaInicio,
+                FechaFin,
+                NumeroCarnet,
+                Situacion,
+                Estado,
+                EmpresaId,
+                FechaCreacion,
+                FechaModificacion,
+                Reg,
+                NumeroPartida,
+                RepresentanteLegal,
+                Fax,
+                Orden,
+                OrdenPuesto,
+                MontoTotal,
+                MontoBase,
+                MontoArbitrios,
+                PagoMensual,
+                Arbitrio,
+                Varios,
+                Diferencia,
+                NumeroMeses,
+                FechaInicioMes,
+                Mes,
+                Anno,
+                Luz,
+                LecturaAnterior,
+                LecturaActual,
+                Consumo,
+                MarcaLuz,
+                ReciboLuz,
+                LecturaAnterior1,
+                LecturaActual1,
+                ConsumoAgua,
+                CargoFijo,
+                Redondeo,
+                TotalFactura,
+                CancelaAlquiler,
+                CancelaMantenimiento,
+                Marca,
+                Activo,
+                Moneda,
+                Libre,
+                Upe,
+                Observaciones1,
+                PisoTexto
+            )
+            SELECT
+                p.Puesto,
+                p.PisoId,
+                p.Nombre,
+                p.DNI,
+                p.RUC,
+                p.Direccion,
+                p.Telefono,
+                p.Celular,
+                p.Email,
+                '' AS Observaciones,
+                0 AS MontoAlquiler,
+                p.Metraje,
+                p.FechaFin AS FechaInicio,
+                DATEADD(day, COALESCE(p.NumeroMeses, 0) * 30, p.FechaFin) AS FechaFin,
+                p.NumeroCarnet,
+                '' AS Situacion,
+                p.Estado,
+                p.EmpresaId,
+                SYSDATETIME() AS FechaCreacion,
+                NULL AS FechaModificacion,
+                @NewReg AS Reg,
+                p.NumeroPartida,
+                p.RepresentanteLegal,
+                p.Fax,
+                p.Orden,
+                p.OrdenPuesto,
+                p.MontoTotal,
+                p.MontoBase,
+                p.MontoArbitrios,
+                p.PagoMensual,
+                0 AS Arbitrio,
+                0 AS Varios,
+                0 AS Diferencia,
+                p.NumeroMeses,
+                p.FechaInicioMes,
+                '' AS Mes,
+                0 AS Anno,
+                0 AS Luz,
+                0 AS LecturaAnterior,
+                0 AS LecturaActual,
+                0 AS Consumo,
+                '' AS MarcaLuz,
+                '' AS ReciboLuz,
+                0 AS LecturaAnterior1,
+                0 AS LecturaActual1,
+                0 AS ConsumoAgua,
+                0 AS CargoFijo,
+                p.Redondeo,
+                p.TotalFactura,
+                'PENDIENTE' AS CancelaAlquiler,
+                'PENDIENTE' AS CancelaMantenimiento,
+                '' AS Marca,
+                '' AS Activo,
+                p.Moneda,
+                '' AS Libre,
+                p.Upe,
+                '' AS Observaciones1,
+                p.PisoTexto
+            FROM dbo.Padron p
+            WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
+
+            SELECT CAST(SCOPE_IDENTITY() AS int);
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        if (result is null || result == DBNull.Value)
+        {
+            return null;
+        }
+
+        return result is int id ? id : Convert.ToInt32(result);
+    }
+
     private static Padron Map(SqlDataReader reader)
     {
         return new Padron
@@ -65,16 +430,115 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             Reg = reader.IsDBNull(reader.GetOrdinal("Reg")) ? null : reader.GetInt32(reader.GetOrdinal("Reg")),
             PisoId = reader.IsDBNull(reader.GetOrdinal("PisoId")) ? null : reader.GetInt32(reader.GetOrdinal("PisoId")),
             PisoNombre = reader.IsDBNull(reader.GetOrdinal("PisoNombre")) ? null : reader.GetString(reader.GetOrdinal("PisoNombre")),
+            PisoTexto = reader.IsDBNull(reader.GetOrdinal("PisoTexto")) ? null : reader.GetString(reader.GetOrdinal("PisoTexto")),
             Nombre = reader.GetString(reader.GetOrdinal("Nombre")),
             Situacion = reader.IsDBNull(reader.GetOrdinal("Situacion")) ? null : reader.GetString(reader.GetOrdinal("Situacion")),
             Ruc = reader.IsDBNull(reader.GetOrdinal("Ruc")) ? null : reader.GetString(reader.GetOrdinal("Ruc")),
             Dni = reader.IsDBNull(reader.GetOrdinal("Dni")) ? null : reader.GetString(reader.GetOrdinal("Dni")),
             RepresentanteLegal = reader.IsDBNull(reader.GetOrdinal("RepresentanteLegal")) ? null : reader.GetString(reader.GetOrdinal("RepresentanteLegal")),
             Telefono = reader.IsDBNull(reader.GetOrdinal("Telefono")) ? null : reader.GetString(reader.GetOrdinal("Telefono")),
+            Celular = reader.IsDBNull(reader.GetOrdinal("Celular")) ? null : reader.GetString(reader.GetOrdinal("Celular")),
+            Fax = reader.IsDBNull(reader.GetOrdinal("Fax")) ? null : reader.GetString(reader.GetOrdinal("Fax")),
+            Direccion = reader.IsDBNull(reader.GetOrdinal("Direccion")) ? null : reader.GetString(reader.GetOrdinal("Direccion")),
+            NumeroPartida = reader.IsDBNull(reader.GetOrdinal("NumeroPartida")) ? null : reader.GetString(reader.GetOrdinal("NumeroPartida")),
+            NumeroCarnet = reader.IsDBNull(reader.GetOrdinal("NumeroCarnet")) ? null : reader.GetString(reader.GetOrdinal("NumeroCarnet")),
+            Observaciones = reader.IsDBNull(reader.GetOrdinal("Observaciones")) ? null : reader.GetString(reader.GetOrdinal("Observaciones")),
+            Metraje = reader.IsDBNull(reader.GetOrdinal("Metraje")) ? null : reader.GetDecimal(reader.GetOrdinal("Metraje")),
+            FechaInicio = reader.IsDBNull(reader.GetOrdinal("FechaInicio")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaInicio")),
+            FechaFin = reader.IsDBNull(reader.GetOrdinal("FechaFin")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaFin")),
+            NumeroMeses = reader.IsDBNull(reader.GetOrdinal("NumeroMeses")) ? null : reader.GetDecimal(reader.GetOrdinal("NumeroMeses")),
+            Orden = reader.IsDBNull(reader.GetOrdinal("Orden")) ? null : reader.GetInt32(reader.GetOrdinal("Orden")),
+            Moneda = reader.IsDBNull(reader.GetOrdinal("Moneda")) ? null : reader.GetString(reader.GetOrdinal("Moneda")),
+            Libre = reader.IsDBNull(reader.GetOrdinal("Libre")) ? null : reader.GetString(reader.GetOrdinal("Libre")),
             CancelaAlquiler = reader.IsDBNull(reader.GetOrdinal("CancelaAlquiler")) ? null : reader.GetString(reader.GetOrdinal("CancelaAlquiler")),
             CancelaMantenimiento = reader.IsDBNull(reader.GetOrdinal("CancelaMantenimiento")) ? null : reader.GetString(reader.GetOrdinal("CancelaMantenimiento")),
             Upe = reader.IsDBNull(reader.GetOrdinal("Upe")) ? null : reader.GetString(reader.GetOrdinal("Upe")),
-            Activo = reader.GetBoolean(reader.GetOrdinal("Activo"))
+            Activo = ParseActivo(reader)
         };
+    }
+
+    private static bool ParseActivo(SqlDataReader reader)
+    {
+        var ordinal = reader.GetOrdinal("ActivoRaw");
+        if (reader.IsDBNull(ordinal))
+        {
+            return true;
+        }
+
+        var raw = reader.GetString(ordinal).Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return true;
+        }
+
+        return !raw.Equals("N", StringComparison.OrdinalIgnoreCase)
+            && !raw.Equals("0", StringComparison.OrdinalIgnoreCase)
+            && !raw.Equals("FALSE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void AddUpsertParameters(SqlCommand command, int empresaId, PadronSaveModel model, bool isUpdate)
+    {
+        static object DbValueStruct<T>(T? value) where T : struct => value.HasValue ? value.Value : DBNull.Value;
+        static object DbValueString(string? value) => value is null ? DBNull.Value : value;
+
+        command.Parameters.AddWithValue("@Puesto", model.Puesto.Trim());
+        command.Parameters.AddWithValue("@Nombre", model.Nombre.Trim());
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Estado", true);
+        command.Parameters.AddWithValue("@FechaCreacion", DateTime.UtcNow);
+        command.Parameters.AddWithValue("@FechaModificacion", isUpdate ? DateTime.UtcNow : (object)DBNull.Value);
+
+        command.Parameters.AddWithValue("@PisoId", DbValueStruct(model.PisoId));
+        command.Parameters.AddWithValue("@PisoTexto", DbValueString(model.PisoTexto));
+        command.Parameters.AddWithValue("@Dni", DbValueString(model.Dni));
+        command.Parameters.AddWithValue("@Ruc", DbValueString(model.Ruc));
+        command.Parameters.AddWithValue("@Direccion", DbValueString(model.Direccion));
+        command.Parameters.AddWithValue("@Telefono", DbValueString(model.Telefono));
+        command.Parameters.AddWithValue("@Celular", DbValueString(model.Celular));
+        command.Parameters.AddWithValue("@Email", DbValueString(model.Email));
+        command.Parameters.AddWithValue("@Observaciones", DbValueString(model.Observaciones));
+        command.Parameters.AddWithValue("@Observaciones1", DbValueString(model.Observaciones1));
+        command.Parameters.AddWithValue("@MontoAlquiler", model.MontoAlquiler ?? 0m);
+        command.Parameters.AddWithValue("@Metraje", DbValueStruct(model.Metraje));
+        command.Parameters.AddWithValue("@FechaInicio", DbValueStruct(model.FechaInicio));
+        command.Parameters.AddWithValue("@FechaFin", DbValueStruct(model.FechaFin));
+        command.Parameters.AddWithValue("@NumeroCarnet", DbValueString(model.NumeroCarnet));
+        command.Parameters.AddWithValue("@Situacion", DbValueString(model.Situacion));
+        command.Parameters.AddWithValue("@Reg", DbValueStruct(model.Reg));
+        command.Parameters.AddWithValue("@NumeroPartida", DbValueString(model.NumeroPartida));
+        command.Parameters.AddWithValue("@RepresentanteLegal", DbValueString(model.RepresentanteLegal));
+        command.Parameters.AddWithValue("@Fax", DbValueString(model.Fax));
+        command.Parameters.AddWithValue("@Orden", DbValueStruct(model.Orden));
+        command.Parameters.AddWithValue("@OrdenPuesto", DbValueString(model.OrdenPuesto));
+        command.Parameters.AddWithValue("@MontoTotal", DbValueStruct(model.MontoTotal));
+        command.Parameters.AddWithValue("@MontoBase", DbValueStruct(model.MontoBase));
+        command.Parameters.AddWithValue("@MontoArbitrios", DbValueStruct(model.MontoArbitrios));
+        command.Parameters.AddWithValue("@PagoMensual", DbValueStruct(model.PagoMensual));
+        command.Parameters.AddWithValue("@Arbitrio", DbValueStruct(model.Arbitrio));
+        command.Parameters.AddWithValue("@Varios", DbValueStruct(model.Varios));
+        command.Parameters.AddWithValue("@Diferencia", DbValueStruct(model.Diferencia));
+        command.Parameters.AddWithValue("@NumeroMeses", DbValueStruct(model.NumeroMeses));
+        command.Parameters.AddWithValue("@FechaInicioMes", DbValueStruct(model.FechaInicioMes));
+        command.Parameters.AddWithValue("@Mes", DbValueString(model.Mes));
+        command.Parameters.AddWithValue("@Anno", DbValueStruct(model.Anno));
+        command.Parameters.AddWithValue("@Luz", DbValueStruct(model.Luz));
+        command.Parameters.AddWithValue("@LecturaAnterior", DbValueStruct(model.LecturaAnterior));
+        command.Parameters.AddWithValue("@LecturaActual", DbValueStruct(model.LecturaActual));
+        command.Parameters.AddWithValue("@Consumo", DbValueStruct(model.Consumo));
+        command.Parameters.AddWithValue("@MarcaLuz", DbValueString(model.MarcaLuz));
+        command.Parameters.AddWithValue("@ReciboLuz", DbValueString(model.ReciboLuz));
+        command.Parameters.AddWithValue("@LecturaAnterior1", DbValueStruct(model.LecturaAnterior1));
+        command.Parameters.AddWithValue("@LecturaActual1", DbValueStruct(model.LecturaActual1));
+        command.Parameters.AddWithValue("@ConsumoAgua", DbValueStruct(model.ConsumoAgua));
+        command.Parameters.AddWithValue("@CargoFijo", DbValueStruct(model.CargoFijo));
+        command.Parameters.AddWithValue("@Redondeo", DbValueStruct(model.Redondeo));
+        command.Parameters.AddWithValue("@TotalFactura", DbValueStruct(model.TotalFactura));
+        command.Parameters.AddWithValue("@CancelaAlquiler", DbValueString(model.CancelaAlquiler));
+        command.Parameters.AddWithValue("@CancelaMantenimiento", DbValueString(model.CancelaMantenimiento));
+        command.Parameters.AddWithValue("@Marca", DbValueString(model.Marca));
+        command.Parameters.AddWithValue("@Activo", model.Activo ?? string.Empty);
+        command.Parameters.AddWithValue("@Moneda", DbValueString(model.Moneda));
+        command.Parameters.AddWithValue("@Libre", DbValueString(model.Libre));
+        command.Parameters.AddWithValue("@Upe", DbValueString(model.Upe));
     }
 }

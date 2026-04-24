@@ -61,6 +61,25 @@ public sealed class SituacionActualController : ControllerBase
         }
     }
 
+    [HttpGet("padron")]
+    public async Task<ActionResult<IReadOnlyList<SituacionActualDto>>> GetByPadron(CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var items = await _situacionService.ListarRelacionPadronAsync(usuarioId, empresaId, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

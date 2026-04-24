@@ -31,6 +31,13 @@ public sealed class SituacionActualService : ISituacionActualService
         return items.Select(MapToDto).ToList();
     }
 
+    public async Task<IReadOnlyList<SituacionActualDto>> ListarRelacionPadronAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var items = await _situacionRepository.ListarRelacionPadronAsync(empresaId, cancellationToken);
+        return items.Select(MapToDto).ToList();
+    }
+
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
     {
         var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaId);

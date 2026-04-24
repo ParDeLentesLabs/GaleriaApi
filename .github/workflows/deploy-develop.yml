@@ -25,6 +25,7 @@ jobs:
         uses: appleboy/ssh-action@v1
         env:
           DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_DEVELOP }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID_DEVELOP }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_DEVELOP }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_DEVELOP }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_DEVELOP }}
@@ -35,7 +36,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: DB_CONNECTION_STRING,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
+          envs: DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
           script: |
             set -e
             APP_DIR=/apps/galeria-api/develop
@@ -69,6 +70,7 @@ jobs:
               --restart unless-stopped \
               -e ASPNETCORE_ENVIRONMENT=Development \
               -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
+              -e GoogleAuth__ClientId="$GOOGLE_CLIENT_ID" \
               -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
               -e JwtSettings__Issuer="$JWT_ISSUER" \
               -e JwtSettings__Audience="$JWT_AUDIENCE" \
