@@ -29,7 +29,7 @@ jobs:
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_DEVELOP }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_DEVELOP }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_DEVELOP }}
-          FRONTEND_ORIGIN: http://38.250.161.89:3001
+          FRONTEND_ORIGIN: http://38.250.161.89:3006
           LOCAL_FRONTEND_ORIGIN_1: http://localhost:5173
           LOCAL_FRONTEND_ORIGIN_2: http://localhost:5174
         with:
