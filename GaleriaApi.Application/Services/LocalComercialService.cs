@@ -1,0 +1,149 @@
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+
+namespace GaleriaApi.Application.Services;
+
+public sealed class LocalComercialService : ILocalComercialService
+{
+    private readonly ILocalComercialRepository _localRepository;
+    private readonly IEmpresaRepository _empresaRepository;
+
+    public LocalComercialService(ILocalComercialRepository localRepository, IEmpresaRepository empresaRepository)
+    {
+        _localRepository = localRepository;
+        _empresaRepository = empresaRepository;
+    }
+
+    public async Task<IReadOnlyList<LocalComercialDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        var items = await _localRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
+        return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<IReadOnlyList<LocalComercialDto>> ListarPorPisoAsync(int usuarioId, int empresaId, int pisoId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        var items = await _localRepository.ListarPorPisoAsync(empresaId, pisoId, cancellationToken);
+        return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<LocalComercialDto?> ObtenerPorIdAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        var local = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
+        if (local is null || local.EmpresaId != empresaId) return null;
+        return MapToDto(local);
+    }
+
+    public async Task<LocalComercialDto> CrearAsync(int usuarioId, int empresaId, LocalComercialSaveDto dto, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+
+        if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, null, cancellationToken))
+            throw new InvalidOperationException($"Ya existe un local con el código '{dto.Codigo}' en esta galería.");
+
+        var local = MapToEntity(dto, empresaId);
+        var id = await _localRepository.CrearAsync(empresaId, local, cancellationToken);
+
+        var created = await _localRepository.ObtenerPorIdAsync(id, cancellationToken);
+        return MapToDto(created!);
+    }
+
+    public async Task<LocalComercialDto?> ActualizarAsync(int usuarioId, int empresaId, int tiendaId, LocalComercialSaveDto dto, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+
+        var existing = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
+        if (existing is null || existing.EmpresaId != empresaId) return null;
+
+        if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, tiendaId, cancellationToken))
+            throw new InvalidOperationException($"Ya existe otro local con el código '{dto.Codigo}' en esta galería.");
+
+        var local = MapToEntity(dto, empresaId);
+        var updated = await _localRepository.ActualizarAsync(empresaId, tiendaId, local, cancellationToken);
+        if (!updated) return null;
+
+        var result = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
+        return result is null ? null : MapToDto(result);
+    }
+
+    public async Task<bool> EliminarAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        var existing = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
+        if (existing is null || existing.EmpresaId != empresaId) return false;
+        return await _localRepository.EliminarAsync(empresaId, tiendaId, cancellationToken);
+    }
+
+    private async Task ValidarAccesoAsync(int usuarioId, int empresaId)
+    {
+        var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaId);
+        if (!tieneAcceso)
+            throw new UnauthorizedAccessException("Usuario sin acceso a la galería seleccionada.");
+    }
+
+    private static LocalComercial MapToEntity(LocalComercialSaveDto dto, int empresaId) => new()
+    {
+        EmpresaId = empresaId,
+        Codigo = dto.Codigo.Trim(),
+        Reg = dto.Reg,
+        PisoId = dto.PisoId,
+        PisoTexto = dto.PisoTexto?.Trim(),
+        Nombre = dto.Nombre?.Trim(),
+        Ruc = dto.Ruc?.Trim(),
+        Dni = dto.Dni?.Trim(),
+        RepresentanteLegal = dto.RepresentanteLegal?.Trim(),
+        Telefono = dto.Telefono?.Trim(),
+        Celular = dto.Celular?.Trim(),
+        Direccion = dto.Direccion?.Trim(),
+        Metraje = dto.Metraje,
+        FechaInicio = dto.FechaInicio,
+        FechaFin = dto.FechaFin,
+        PagoMensual = dto.PagoMensual,
+        Moneda = dto.Moneda?.Trim(),
+        Situacion = dto.Situacion?.Trim(),
+        Activo = dto.Activo,
+        TiendaLibre = dto.TiendaLibre,
+        Upe = dto.Upe?.Trim(),
+        CancelaAl = dto.CancelaAl?.Trim(),
+        CancelaMa = dto.CancelaMa?.Trim(),
+        Orden = dto.Orden,
+        OrdenP = dto.OrdenP?.Trim(),
+        CreatedAt = DateTime.UtcNow,
+    };
+
+    private static LocalComercialDto MapToDto(LocalComercial l) => new()
+    {
+        TiendaId = l.TiendaId,
+        EmpresaId = l.EmpresaId,
+        PisoId = l.PisoId,
+        PisoTexto = l.PisoTexto,
+        Codigo = l.Codigo,
+        Reg = l.Reg,
+        Nombre = l.Nombre,
+        Ruc = l.Ruc,
+        Dni = l.Dni,
+        RepresentanteLegal = l.RepresentanteLegal,
+        Telefono = l.Telefono,
+        Celular = l.Celular,
+        Direccion = l.Direccion,
+        Metraje = l.Metraje,
+        FechaInicio = l.FechaInicio,
+        FechaFin = l.FechaFin,
+        PagoMensual = l.PagoMensual,
+        Moneda = l.Moneda,
+        Situacion = l.Situacion,
+        Activo = l.Activo,
+        TiendaLibre = l.TiendaLibre,
+        Upe = l.Upe,
+        CancelaAl = l.CancelaAl,
+        CancelaMa = l.CancelaMa,
+        Orden = l.Orden,
+        OrdenP = l.OrdenP,
+        CreatedAt = l.CreatedAt,
+    };
+}
