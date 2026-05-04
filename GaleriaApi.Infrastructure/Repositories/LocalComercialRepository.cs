@@ -1,0 +1,229 @@
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Interfaces.Repositories;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
+
+namespace GaleriaApi.Infrastructure.Repositories;
+
+public sealed class LocalComercialRepository : ILocalComercialRepository
+{
+    private readonly string _connectionString;
+
+    public LocalComercialRepository(IConfiguration configuration)
+    {
+        _connectionString = configuration.GetConnectionString("DefaultConnection")
+            ?? throw new InvalidOperationException("La cadena de conexion 'DefaultConnection' no esta configurada.");
+    }
+
+    public async Task<IReadOnlyList<LocalComercial>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
+                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
+                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
+                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Orden, OrdenP, CreatedAt
+            FROM dbo.Tienda
+            WHERE EmpresaId = @EmpresaId
+            ORDER BY ISNULL(Orden, 9999), Codigo;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        return await ReadListAsync(command, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<LocalComercial>> ListarPorPisoAsync(int empresaId, int pisoId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
+                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
+                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
+                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Orden, OrdenP, CreatedAt
+            FROM dbo.Tienda
+            WHERE EmpresaId = @EmpresaId AND PisoId = @PisoId
+            ORDER BY ISNULL(Orden, 9999), Codigo;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@PisoId", pisoId);
+        return await ReadListAsync(command, cancellationToken);
+    }
+
+    public async Task<LocalComercial?> ObtenerPorIdAsync(int tiendaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
+                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
+                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
+                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Orden, OrdenP, CreatedAt
+            FROM dbo.Tienda
+            WHERE TiendaId = @TiendaId;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (await reader.ReadAsync(cancellationToken))
+            return MapRow(reader);
+
+        return null;
+    }
+
+    public async Task<int> CrearAsync(int empresaId, LocalComercial local, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO dbo.Tienda
+                (EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre, Ruc, Dni,
+                 RepresentanteLegal, Telefono, Celular, Direccion, Metraje,
+                 FechaInicio, FechaFin, PagoMensual, Moneda, Situacion, Activo,
+                 TiendaLibre, Upe, CancelaAl, CancelaMa, Orden, OrdenP, CreatedAt)
+            OUTPUT INSERTED.TiendaId
+            VALUES
+                (@EmpresaId, @PisoId, @PisoTexto, @Codigo, @Reg, @Nombre, @Ruc, @Dni,
+                 @RepresentanteLegal, @Telefono, @Celular, @Direccion, @Metraje,
+                 @FechaInicio, @FechaFin, @PagoMensual, @Moneda, @Situacion, @Activo,
+                 @TiendaLibre, @Upe, @CancelaAl, @CancelaMa, @Orden, @OrdenP, @CreatedAt);
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        AddParameters(command, local);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return Convert.ToInt32(result);
+    }
+
+    public async Task<bool> ActualizarAsync(int empresaId, int tiendaId, LocalComercial local, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Tienda
+            SET PisoId = @PisoId, PisoTexto = @PisoTexto, Codigo = @Codigo, Reg = @Reg,
+                Nombre = @Nombre, Ruc = @Ruc, Dni = @Dni, RepresentanteLegal = @RepresentanteLegal,
+                Telefono = @Telefono, Celular = @Celular, Direccion = @Direccion,
+                Metraje = @Metraje, FechaInicio = @FechaInicio, FechaFin = @FechaFin,
+                PagoMensual = @PagoMensual, Moneda = @Moneda, Situacion = @Situacion,
+                Activo = @Activo, TiendaLibre = @TiendaLibre, Upe = @Upe,
+                CancelaAl = @CancelaAl, CancelaMa = @CancelaMa, Orden = @Orden, OrdenP = @OrdenP
+            WHERE TiendaId = @TiendaId AND EmpresaId = @EmpresaId;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        AddParameters(command, local);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> EliminarAsync(int empresaId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = "DELETE FROM dbo.Tienda WHERE TiendaId = @TiendaId AND EmpresaId = @EmpresaId;";
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> ExisteCodigoAsync(int empresaId, string codigo, int? excludeId, CancellationToken cancellationToken = default)
+    {
+        const string sqlBase = "SELECT COUNT(1) FROM dbo.Tienda WHERE EmpresaId = @EmpresaId AND Codigo = @Codigo";
+        var sql = excludeId.HasValue ? sqlBase + " AND TiendaId <> @ExcludeId;" : sqlBase + ";";
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Codigo", codigo);
+        if (excludeId.HasValue)
+            command.Parameters.AddWithValue("@ExcludeId", excludeId.Value);
+
+        var count = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        return count > 0;
+    }
+
+    private static async Task<IReadOnlyList<LocalComercial>> ReadListAsync(SqlCommand command, CancellationToken cancellationToken)
+    {
+        var list = new List<LocalComercial>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            list.Add(MapRow(reader));
+        return list;
+    }
+
+    private static LocalComercial MapRow(SqlDataReader r) => new()
+    {
+        TiendaId = r.GetInt32(r.GetOrdinal("TiendaId")),
+        EmpresaId = r.GetInt32(r.GetOrdinal("EmpresaId")),
+        PisoId = r.IsDBNull(r.GetOrdinal("PisoId")) ? null : r.GetInt32(r.GetOrdinal("PisoId")),
+        PisoTexto = r.IsDBNull(r.GetOrdinal("PisoTexto")) ? null : r.GetString(r.GetOrdinal("PisoTexto")),
+        Codigo = r.GetString(r.GetOrdinal("Codigo")),
+        Reg = r.IsDBNull(r.GetOrdinal("Reg")) ? null : r.GetInt32(r.GetOrdinal("Reg")),
+        Nombre = r.IsDBNull(r.GetOrdinal("Nombre")) ? null : r.GetString(r.GetOrdinal("Nombre")),
+        Ruc = r.IsDBNull(r.GetOrdinal("Ruc")) ? null : r.GetString(r.GetOrdinal("Ruc")),
+        Dni = r.IsDBNull(r.GetOrdinal("Dni")) ? null : r.GetString(r.GetOrdinal("Dni")),
+        RepresentanteLegal = r.IsDBNull(r.GetOrdinal("RepresentanteLegal")) ? null : r.GetString(r.GetOrdinal("RepresentanteLegal")),
+        Telefono = r.IsDBNull(r.GetOrdinal("Telefono")) ? null : r.GetString(r.GetOrdinal("Telefono")),
+        Celular = r.IsDBNull(r.GetOrdinal("Celular")) ? null : r.GetString(r.GetOrdinal("Celular")),
+        Direccion = r.IsDBNull(r.GetOrdinal("Direccion")) ? null : r.GetString(r.GetOrdinal("Direccion")),
+        Metraje = r.IsDBNull(r.GetOrdinal("Metraje")) ? null : r.GetDecimal(r.GetOrdinal("Metraje")),
+        FechaInicio = r.IsDBNull(r.GetOrdinal("FechaInicio")) ? null : r.GetDateTime(r.GetOrdinal("FechaInicio")),
+        FechaFin = r.IsDBNull(r.GetOrdinal("FechaFin")) ? null : r.GetDateTime(r.GetOrdinal("FechaFin")),
+        PagoMensual = r.IsDBNull(r.GetOrdinal("PagoMensual")) ? null : r.GetDecimal(r.GetOrdinal("PagoMensual")),
+        Moneda = r.IsDBNull(r.GetOrdinal("Moneda")) ? null : r.GetString(r.GetOrdinal("Moneda")),
+        Situacion = r.IsDBNull(r.GetOrdinal("Situacion")) ? null : r.GetString(r.GetOrdinal("Situacion")),
+        Activo = r.IsDBNull(r.GetOrdinal("Activo")) ? null : r.GetString(r.GetOrdinal("Activo")),
+        TiendaLibre = r.IsDBNull(r.GetOrdinal("TiendaLibre")) ? null : r.GetString(r.GetOrdinal("TiendaLibre")),
+        Upe = r.IsDBNull(r.GetOrdinal("Upe")) ? null : r.GetString(r.GetOrdinal("Upe")),
+        CancelaAl = r.IsDBNull(r.GetOrdinal("CancelaAl")) ? null : r.GetString(r.GetOrdinal("CancelaAl")),
+        CancelaMa = r.IsDBNull(r.GetOrdinal("CancelaMa")) ? null : r.GetString(r.GetOrdinal("CancelaMa")),
+        Orden = r.IsDBNull(r.GetOrdinal("Orden")) ? null : r.GetInt32(r.GetOrdinal("Orden")),
+        OrdenP = r.IsDBNull(r.GetOrdinal("OrdenP")) ? null : r.GetString(r.GetOrdinal("OrdenP")),
+        CreatedAt = r.GetDateTime(r.GetOrdinal("CreatedAt")),
+    };
+
+    private static void AddParameters(SqlCommand command, LocalComercial local)
+    {
+        command.Parameters.AddWithValue("@EmpresaId", local.EmpresaId);
+        command.Parameters.AddWithValue("@PisoId", (object?)local.PisoId ?? DBNull.Value);
+        command.Parameters.AddWithValue("@PisoTexto", (object?)local.PisoTexto ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Codigo", local.Codigo);
+        command.Parameters.AddWithValue("@Reg", (object?)local.Reg ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Nombre", (object?)local.Nombre ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Ruc", (object?)local.Ruc ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Dni", (object?)local.Dni ?? DBNull.Value);
+        command.Parameters.AddWithValue("@RepresentanteLegal", (object?)local.RepresentanteLegal ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Telefono", (object?)local.Telefono ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Celular", (object?)local.Celular ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Direccion", (object?)local.Direccion ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Metraje", (object?)local.Metraje ?? DBNull.Value);
+        command.Parameters.AddWithValue("@FechaInicio", (object?)local.FechaInicio ?? DBNull.Value);
+        command.Parameters.AddWithValue("@FechaFin", (object?)local.FechaFin ?? DBNull.Value);
+        command.Parameters.AddWithValue("@PagoMensual", (object?)local.PagoMensual ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Moneda", (object?)local.Moneda ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Situacion", (object?)local.Situacion ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Activo", (object?)local.Activo ?? DBNull.Value);
+        command.Parameters.AddWithValue("@TiendaLibre", (object?)local.TiendaLibre ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Upe", (object?)local.Upe ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CancelaAl", (object?)local.CancelaAl ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CancelaMa", (object?)local.CancelaMa ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Orden", (object?)local.Orden ?? DBNull.Value);
+        command.Parameters.AddWithValue("@OrdenP", (object?)local.OrdenP ?? DBNull.Value);
+        command.Parameters.AddWithValue("@CreatedAt", local.CreatedAt);
+    }
+}
