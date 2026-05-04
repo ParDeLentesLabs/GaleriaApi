@@ -30,6 +30,7 @@ public static class DependencyInjection
         services.AddScoped<IModuloRepository, ModuloRepository>();
         services.AddScoped<IEmpresaRepository, EmpresaRepository>();
         services.AddScoped<IAuditoriaSeguridadRepository, AuditoriaSeguridadRepository>();
+        services.AddScoped<IInquilinoRepository, InquilinoRepository>();
 
         services.AddSingleton<IPasswordHasher, PasswordHasher>();
         services.AddSingleton<IJwtTokenGenerator>(sp => new JwtTokenGenerator(
