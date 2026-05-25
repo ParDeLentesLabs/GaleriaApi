@@ -1,0 +1,72 @@
+using GaleriaApi.Application.Dtos;
+
+namespace GaleriaApi.Application.Interfaces;
+
+public interface ICobranzaService
+{
+    Task<CobranzaResultDto> RegistrarPagoAsync(
+        int usuarioId,
+        int empresaId,
+        RegistrarCobranzaDto dto,
+        string usuario,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<MovimientoDto>> ListarMovimientosAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        string? grupo,
+        CancellationToken cancellationToken = default);
+
+    Task<MovimientoDto?> ObtenerPorReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<EstadoCuentaLineaDto>> ObtenerEstadoCuentaAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Estado de cuenta filtrado por DNI (FoxPro: Ver Alquileres / Ver Deudas del Cliente).</summary>
+    Task<IReadOnlyList<EstadoCuentaLineaDto>> ObtenerEstadoCuentaPorDniAsync(
+        int usuarioId,
+        int empresaId,
+        string dni,
+        string tienda,
+        string grupo,
+        bool soloTienda,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DniTiendaDto>> ObtenerDnisTiendaAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Datos para Impresión de Sobre (FoxPro legacy).</summary>
+    Task<SobreDto> ObtenerSobreAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int reg,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Historial de cobros registrados con filtros opcionales.</summary>
+    Task<IReadOnlyList<HistorialCobranzaItemDto>> ObtenerHistorialAsync(
+        int usuarioId,
+        int empresaId,
+        string? tienda,
+        string? piso,
+        string? busqueda,
+        string? grupo,
+        DateTime? fechaDesde,
+        DateTime? fechaHasta,
+        CancellationToken cancellationToken = default);
+}
