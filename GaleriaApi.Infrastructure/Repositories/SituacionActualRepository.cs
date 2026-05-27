@@ -173,6 +173,59 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
         return items;
     }
 
+    public async Task<IReadOnlyList<SituacionActual>> ListarPorRegAsync(int empresaId, int reg, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                SituacionActualId,
+                EmpresaId,
+                Tienda,
+                Reg,
+                Nombre,
+                Area,
+                Situacion,
+                FechaInicio,
+                FechaFin,
+                Meses,
+                Mensual,
+                TotalSoles,
+                TotalDolares,
+                ACuenta,
+                SaldoSoles,
+                SaldoDolares,
+                R1,
+                R2,
+                R3,
+                R3Soles,
+                R3Dolares,
+                Periodo,
+                Vencimiento,
+                Estado,
+                CreatedAt
+            FROM dbo.SituacionActual
+            WHERE EmpresaId = @EmpresaId
+              AND Reg = @Reg
+            ORDER BY Tienda;
+            """;
+
+        var items = new List<SituacionActual>();
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Reg", reg);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(Map(reader));
+        }
+
+        return items;
+    }
+
     private static SituacionActual Map(SqlDataReader reader)
     {
         return new SituacionActual
