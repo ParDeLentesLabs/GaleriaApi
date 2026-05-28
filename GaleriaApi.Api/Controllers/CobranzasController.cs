@@ -246,6 +246,32 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Tiendas con saldo neto de deuda pendiente (FoxPro: botón DEUDORES).
+    /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
+    /// </summary>
+    [HttpGet("deudores")]
+    public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
+        [FromQuery] string? grupo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerDeudoresAsync(
+                usuarioId, empresaId,
+                string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim(),
+                cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

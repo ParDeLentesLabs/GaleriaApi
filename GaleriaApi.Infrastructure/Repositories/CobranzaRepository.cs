@@ -773,4 +773,90 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         }
         return items;
     }
+
+    /// <summary>
+    /// Equivalente al botón DEUDORES del FoxPro Cuenta Corriente.
+    /// Cargos: dbo.CtaCte WHERE FFinal &lt; hoy [AND grupo = @Grupo si no vacío].
+    /// Pagos:  dbo.Movimiento sin filtro de grupo (igual que FoxPro).
+    /// Solo incluye tiendas activas (Padron.Activo &lt;&gt; 'N').
+    /// </summary>
+    public async Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
+        int empresaId,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        bool filtrarGrupo = !string.IsNullOrWhiteSpace(grupo);
+        string grupoUp    = filtrarGrupo ? grupo.Trim().ToUpperInvariant() : string.Empty;
+
+        string sql = """
+            WITH Debts AS (
+                SELECT
+                    LTRIM(RTRIM(cc.Puesto))                                            AS Puesto,
+                    cc.Reg,
+                    LTRIM(RTRIM(cc.Piso))                                              AS Piso,
+                    MAX(LTRIM(RTRIM(cc.Nombre)))                                       AS Nombre,
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(cc.Moneda))) IN ('SOLES','MN')
+                             THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaSoles,
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(cc.Moneda))) IN ('DOLARES','ME','DOLAR')
+                             THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaDolares
+                FROM dbo.CtaCte cc
+                WHERE cc.EmpresaId = @EmpresaId
+                  AND cc.FFinal < CAST(GETDATE() AS date)
+            """ + (filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo\n" : "") + """
+                GROUP BY LTRIM(RTRIM(cc.Puesto)), cc.Reg, LTRIM(RTRIM(cc.Piso))
+            ),
+            Payments AS (
+                SELECT
+                    LTRIM(RTRIM(m.Codigo))                                             AS Puesto,
+                    m.Reg,
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('SOLES','MN')
+                             THEN ISNULL(m.MontoS, 0) ELSE 0 END)                     AS PagoSoles,
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('DOLARES','ME','DOLAR')
+                             THEN ISNULL(m.MontoS, 0) ELSE 0 END)                     AS PagoDolares
+                FROM dbo.Movimiento m
+                WHERE m.EmpresaId = @EmpresaId
+                  AND m.Op = 'I'
+                GROUP BY LTRIM(RTRIM(m.Codigo)), m.Reg
+            )
+            SELECT
+                d.Puesto,
+                d.Piso,
+                d.Nombre,
+                d.DeudaSoles   - ISNULL(p.PagoSoles,   0) AS Soles,
+                d.DeudaDolares - ISNULL(p.PagoDolares,  0) AS Dolares
+            FROM Debts d
+            JOIN dbo.Padron pad
+              ON pad.EmpresaId = @EmpresaId
+             AND LTRIM(RTRIM(pad.Puesto)) = d.Puesto
+             AND pad.Reg = d.Reg
+             AND (pad.Activo IS NULL OR UPPER(LTRIM(RTRIM(pad.Activo))) <> 'N')
+            LEFT JOIN Payments p
+              ON p.Puesto = d.Puesto AND p.Reg = d.Reg
+            WHERE (d.DeudaSoles   - ISNULL(p.PagoSoles,   0)) > 0
+               OR (d.DeudaDolares - ISNULL(p.PagoDolares,  0)) > 0
+            ORDER BY d.Puesto;
+            """;
+
+        var items = new List<DeudorItem>();
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        if (filtrarGrupo)
+            command.Parameters.AddWithValue("@Grupo", grupoUp);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(new DeudorItem
+            {
+                Puesto   = reader.GetString(0),
+                Piso     = reader.IsDBNull(1) ? null : reader.GetString(1),
+                Nombre   = reader.IsDBNull(2) ? null : reader.GetString(2),
+                Soles    = reader.GetDecimal(3),
+                Dolares  = reader.GetDecimal(4),
+            });
+        }
+        return items;
+    }
 }
