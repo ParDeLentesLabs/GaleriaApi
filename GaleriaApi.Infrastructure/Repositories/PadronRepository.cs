@@ -36,6 +36,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.NumeroCarnet,
                 p.Observaciones,
                 p.Metraje,
+                p.PagoMensual,
                 p.FechaInicio,
                 p.FechaFin,
                 p.NumeroMeses,
