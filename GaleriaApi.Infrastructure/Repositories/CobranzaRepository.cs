@@ -343,7 +343,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                               AND cc.FInicio IS NOT NULL AND cc.FFinal IS NOT NULL
                          THEN '  (' + FORMAT(cc.FInicio,'dd/MM/yyyy') + '-' + FORMAT(cc.FFinal,'dd/MM/yyyy') + ')'
                          ELSE '' END                                               AS Concepto,
-                cc.Mes                                                             AS Mes,
+                TRY_CAST(cc.Mes AS INT)                                            AS Mes,
                 cc.Anno                                                            AS Anno,
                 ISNULL(cc.MontoD, 0)                                               AS Monto,
                 cc.Moneda,
@@ -360,13 +360,13 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             -- Cobros de Movimiento (Op='I')
             SELECT
-                'S'                                         AS Op,
-                m.Codigo                                    AS Tienda,
+                'S'                                          AS Op,
+                m.Codigo                                     AS Tienda,
                 m.Recibo,
                 m.Fecha,
-                'PAGO RECIBIDO'                             AS Concepto,
-                NULL                                        AS Mes,
-                NULL                                        AS Anno,
+                'PAGO RECIBIDO'                              AS Concepto,
+                TRY_CAST(m.Mes AS INT)                       AS Mes,
+                m.Anno                                       AS Anno,
                 ISNULL(m.MontoS, ISNULL(m.MontoD, 0))      AS Monto,
                 m.Moneda,
                 m.Piso,
@@ -441,7 +441,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                               AND cc.FInicio IS NOT NULL AND cc.FFinal IS NOT NULL
                          THEN '  (' + FORMAT(cc.FInicio,'dd/MM/yyyy') + '-' + FORMAT(cc.FFinal,'dd/MM/yyyy') + ')'
                          ELSE '' END                                                   AS Concepto,
-                cc.Mes                                                                 AS Mes,
+                TRY_CAST(cc.Mes AS INT)                                                AS Mes,
                 cc.Anno                                                                AS Anno,
                 ISNULL(cc.MontoD, 0)                                                   AS Monto,
                 cc.Moneda,
