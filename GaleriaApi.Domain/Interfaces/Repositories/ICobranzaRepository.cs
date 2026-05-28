@@ -85,4 +85,14 @@ public interface ICobranzaRepository
         DateTime? fechaDesde,
         DateTime? fechaHasta,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Listado de tiendas con saldo neto de deuda pendiente.
+    /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
+    /// Equivale al botón DEUDORES del FoxPro Cuenta Corriente.
+    /// </summary>
+    Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
+        int empresaId,
+        string grupo,
+        CancellationToken cancellationToken = default);
 }

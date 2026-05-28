@@ -218,6 +218,25 @@ public sealed class CobranzaService : ICobranzaService
         }).ToList();
     }
 
+    public async Task<IReadOnlyList<DeudorDto>> ObtenerDeudoresAsync(
+        int usuarioId,
+        int empresaId,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var items = await _cobranzaRepository.ObtenerDeudoresAsync(
+            empresaId, grupo, cancellationToken);
+        return items.Select(i => new DeudorDto
+        {
+            Puesto  = i.Puesto,
+            Piso    = i.Piso,
+            Nombre  = i.Nombre,
+            Soles   = i.Soles,
+            Dolares = i.Dolares,
+        }).ToList();
+    }
+
     // ── Private ───────────────────────────────────────────────────────────────
 
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
