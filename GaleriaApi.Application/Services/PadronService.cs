@@ -81,6 +81,7 @@ public sealed class PadronService : IPadronService
             NumeroCarnet = item.NumeroCarnet,
             Observaciones = item.Observaciones,
             Metraje = item.Metraje,
+            PagoMensual = item.PagoMensual,
             FechaInicio = item.FechaInicio,
             FechaFin = item.FechaFin,
             NumeroMeses = item.NumeroMeses,
