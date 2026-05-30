@@ -33,4 +33,5 @@ public sealed class PadronDto
     public string? CancelaMantenimiento { get; init; }
     public string? Upe { get; init; }
     public bool Activo { get; init; }
+    public int? TiendaId { get; init; }
 }

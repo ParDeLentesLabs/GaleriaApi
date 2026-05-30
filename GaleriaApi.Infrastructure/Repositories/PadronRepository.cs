@@ -46,6 +46,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.CancelaAlquiler,
                 p.CancelaMantenimiento,
                 p.Upe,
+                p.TiendaId,
                 p.Activo AS ActivoRaw
             FROM dbo.Padron p
             LEFT JOIN dbo.Piso piso ON piso.PisoId = p.PisoId
@@ -131,7 +132,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Libre,
                 Upe,
                 Observaciones1,
-                PisoTexto
+                PisoTexto,
+                TiendaId
             )
             VALUES (
                 @Puesto,
@@ -191,7 +193,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @Libre,
                 @Upe,
                 @Observaciones1,
-                @PisoTexto
+                @PisoTexto,
+                @TiendaId
             );
             SELECT CAST(SCOPE_IDENTITY() AS int);
             """;
@@ -242,6 +245,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 CancelaMantenimiento = @CancelaMantenimiento,
                 Upe = @Upe,
                 Activo = @Activo,
+                TiendaId = @TiendaId,
                 FechaModificacion = @FechaModificacion
             WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
             """;
@@ -338,7 +342,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Libre,
                 Upe,
                 Observaciones1,
-                PisoTexto
+                PisoTexto,
+                TiendaId
             )
             SELECT
                 p.Puesto,
@@ -398,7 +403,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 '' AS Libre,
                 p.Upe,
                 '' AS Observaciones1,
-                p.PisoTexto
+                p.PisoTexto,
+                p.TiendaId
             FROM dbo.Padron p
             WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
 
@@ -455,6 +461,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             CancelaAlquiler = reader.IsDBNull(reader.GetOrdinal("CancelaAlquiler")) ? null : reader.GetString(reader.GetOrdinal("CancelaAlquiler")),
             CancelaMantenimiento = reader.IsDBNull(reader.GetOrdinal("CancelaMantenimiento")) ? null : reader.GetString(reader.GetOrdinal("CancelaMantenimiento")),
             Upe = reader.IsDBNull(reader.GetOrdinal("Upe")) ? null : reader.GetString(reader.GetOrdinal("Upe")),
+            TiendaId = reader.IsDBNull(reader.GetOrdinal("TiendaId")) ? null : reader.GetInt32(reader.GetOrdinal("TiendaId")),
             Activo = ParseActivo(reader)
         };
     }
@@ -542,5 +549,6 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         command.Parameters.AddWithValue("@Moneda", DbValueString(model.Moneda));
         command.Parameters.AddWithValue("@Libre", DbValueString(model.Libre));
         command.Parameters.AddWithValue("@Upe", DbValueString(model.Upe));
+        command.Parameters.AddWithValue("@TiendaId", DbValueStruct(model.TiendaId));
     }
 }

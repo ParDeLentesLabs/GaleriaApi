@@ -79,4 +79,15 @@ public interface ICobranzaService
         int empresaId,
         string grupo,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Anula un recibo: marca Estado=0, revierte SituacionActual.
+    /// Lanza InvalidOperationException si no existe o ya está anulado.
+    /// </summary>
+    Task<AnulacionResultDto> AnularReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default);
 }

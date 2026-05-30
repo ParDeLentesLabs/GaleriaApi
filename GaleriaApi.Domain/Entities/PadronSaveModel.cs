@@ -56,4 +56,5 @@ public sealed class PadronSaveModel
     public string? Moneda { get; init; }
     public string? Libre { get; init; }
     public string? Upe { get; init; }
+    public int? TiendaId { get; init; }
 }

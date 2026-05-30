@@ -10,4 +10,10 @@ public interface ILocalComercialService
     Task<LocalComercialDto> CrearAsync(int usuarioId, int empresaId, LocalComercialSaveDto dto, CancellationToken cancellationToken = default);
     Task<LocalComercialDto?> ActualizarAsync(int usuarioId, int empresaId, int tiendaId, LocalComercialSaveDto dto, CancellationToken cancellationToken = default);
     Task<bool> EliminarAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken cancellationToken = default);
+
+    // Propietarios
+    Task<IReadOnlyList<LocalComercialPropietarioDto>> ListarPropietariosAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken cancellationToken = default);
+    Task<LocalComercialPropietarioDto> AgregarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default);
+    Task<LocalComercialPropietarioDto?> ActualizarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default);
+    Task<bool> EliminarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, CancellationToken cancellationToken = default);
 }

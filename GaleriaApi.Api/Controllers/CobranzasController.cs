@@ -272,6 +272,39 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
+    /// <summary>Anula un recibo: marca Estado=0 y revierte SituacionActual.</summary>
+    [HttpDelete("recibo/{recibo}")]
+    public async Task<ActionResult<AnulacionResultDto>> AnularRecibo(
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        var usuario = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+                   ?? User.FindFirst("username")?.Value
+                   ?? "sistema";
+
+        try
+        {
+            var result = await _cobranzaService.AnularReciboAsync(
+                usuarioId, empresaId, recibo, usuario, cancellationToken);
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

@@ -95,4 +95,14 @@ public interface ICobranzaRepository
         int empresaId,
         string grupo,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Anula un recibo: marca Estado=0, guarda FechaAnu y revierte SituacionActual.
+    /// Lanza InvalidOperationException si el recibo no existe, ya está anulado o no pertenece a la empresa.
+    /// </summary>
+    Task<Movimiento> AnularReciboAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default);
 }

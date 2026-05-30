@@ -14,4 +14,5 @@ public sealed class HistorialCobranzaItemDto
     public string? Moneda      { get; init; }
     public string? Piso        { get; init; }
     public string? Usuario     { get; init; }
+    public bool    Estado      { get; init; }
 }

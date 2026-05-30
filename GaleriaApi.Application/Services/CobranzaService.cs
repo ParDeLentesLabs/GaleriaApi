@@ -215,6 +215,7 @@ public sealed class CobranzaService : ICobranzaService
             Moneda       = i.Moneda,
             Piso         = i.Piso,
             Usuario      = i.Usuario,
+            Estado       = i.Estado,
         }).ToList();
     }
 
@@ -235,6 +236,32 @@ public sealed class CobranzaService : ICobranzaService
             Soles   = i.Soles,
             Dolares = i.Dolares,
         }).ToList();
+    }
+
+    public async Task<AnulacionResultDto> AnularReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(recibo))
+            throw new ArgumentException("El número de recibo es obligatorio.");
+
+        var mov = await _cobranzaRepository.AnularReciboAsync(
+            empresaId, recibo.Trim(), usuario, cancellationToken);
+
+        return new AnulacionResultDto
+        {
+            Recibo  = mov.Recibo ?? recibo,
+            Tienda  = mov.Codigo ?? string.Empty,
+            Grupo   = mov.Grupo,
+            Monto   = mov.MontoD ?? mov.MontoS,
+            Moneda  = mov.Moneda,
+            Mensaje = $"Recibo '{mov.Recibo}' anulado correctamente.",
+        };
     }
 
     // ── Private ───────────────────────────────────────────────────────────────
