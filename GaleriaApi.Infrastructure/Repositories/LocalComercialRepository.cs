@@ -226,4 +226,123 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         command.Parameters.AddWithValue("@OrdenP", (object?)local.OrdenP ?? DBNull.Value);
         command.Parameters.AddWithValue("@CreatedAt", local.CreatedAt);
     }
+
+    // ── Propietarios ──────────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<LocalComercialPropietario>> ListarPropietariosAsync(int tiendaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT PropietarioId, TiendaId, Ruc, Dni, RepresentanteLegal,
+                   Telefono, Celular, Direccion, Orden, FechaCreacion
+            FROM dbo.TiendaPropietarios
+            WHERE TiendaId = @TiendaId
+            ORDER BY Orden, PropietarioId;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+
+        var list = new List<LocalComercialPropietario>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            list.Add(MapPropietarioRow(reader));
+        return list;
+    }
+
+    public async Task<LocalComercialPropietario?> ObtenerPropietarioAsync(int propietarioId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT PropietarioId, TiendaId, Ruc, Dni, RepresentanteLegal,
+                   Telefono, Celular, Direccion, Orden, FechaCreacion
+            FROM dbo.TiendaPropietarios
+            WHERE PropietarioId = @PropietarioId AND TiendaId = @TiendaId;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PropietarioId", propietarioId);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? MapPropietarioRow(reader) : null;
+    }
+
+    public async Task<int> AgregarPropietarioAsync(LocalComercialPropietario propietario, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO dbo.TiendaPropietarios
+                (TiendaId, Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion, Orden, FechaCreacion)
+            OUTPUT INSERTED.PropietarioId
+            VALUES
+                (@TiendaId, @Ruc, @Dni, @RepresentanteLegal, @Telefono, @Celular, @Direccion, @Orden, @FechaCreacion);
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        AddPropietarioParameters(command, propietario);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return Convert.ToInt32(result);
+    }
+
+    public async Task<bool> ActualizarPropietarioAsync(LocalComercialPropietario propietario, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.TiendaPropietarios
+            SET Ruc = @Ruc, Dni = @Dni, RepresentanteLegal = @RepresentanteLegal,
+                Telefono = @Telefono, Celular = @Celular, Direccion = @Direccion, Orden = @Orden
+            WHERE PropietarioId = @PropietarioId AND TiendaId = @TiendaId;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        AddPropietarioParameters(command, propietario);
+        command.Parameters.AddWithValue("@PropietarioId", propietario.PropietarioId);
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> EliminarPropietarioAsync(int propietarioId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = "DELETE FROM dbo.TiendaPropietarios WHERE PropietarioId = @PropietarioId AND TiendaId = @TiendaId;";
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PropietarioId", propietarioId);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    private static LocalComercialPropietario MapPropietarioRow(SqlDataReader r) => new()
+    {
+        PropietarioId      = r.GetInt32(r.GetOrdinal("PropietarioId")),
+        TiendaId           = r.GetInt32(r.GetOrdinal("TiendaId")),
+        Ruc                = r.IsDBNull(r.GetOrdinal("Ruc"))                ? null : r.GetString(r.GetOrdinal("Ruc")),
+        Dni                = r.IsDBNull(r.GetOrdinal("Dni"))                ? null : r.GetString(r.GetOrdinal("Dni")),
+        RepresentanteLegal = r.IsDBNull(r.GetOrdinal("RepresentanteLegal")) ? null : r.GetString(r.GetOrdinal("RepresentanteLegal")),
+        Telefono           = r.IsDBNull(r.GetOrdinal("Telefono"))           ? null : r.GetString(r.GetOrdinal("Telefono")),
+        Celular            = r.IsDBNull(r.GetOrdinal("Celular"))            ? null : r.GetString(r.GetOrdinal("Celular")),
+        Direccion          = r.IsDBNull(r.GetOrdinal("Direccion"))          ? null : r.GetString(r.GetOrdinal("Direccion")),
+        Orden              = r.GetInt32(r.GetOrdinal("Orden")),
+        FechaCreacion      = r.GetDateTime(r.GetOrdinal("FechaCreacion")),
+    };
+
+    private static void AddPropietarioParameters(SqlCommand command, LocalComercialPropietario p)
+    {
+        command.Parameters.AddWithValue("@TiendaId",           p.TiendaId);
+        command.Parameters.AddWithValue("@Ruc",                (object?)p.Ruc                ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Dni",                (object?)p.Dni                ?? DBNull.Value);
+        command.Parameters.AddWithValue("@RepresentanteLegal", (object?)p.RepresentanteLegal ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Telefono",           (object?)p.Telefono           ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Celular",            (object?)p.Celular            ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Direccion",          (object?)p.Direccion          ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Orden",              p.Orden);
+        command.Parameters.AddWithValue("@FechaCreacion",      p.FechaCreacion);
+    }
 }

@@ -146,4 +146,93 @@ public sealed class LocalComercialService : ILocalComercialService
         OrdenP = l.OrdenP,
         CreatedAt = l.CreatedAt,
     };
+
+    // ── Propietarios ──────────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<LocalComercialPropietarioDto>> ListarPropietariosAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, cancellationToken);
+        var items = await _localRepository.ListarPropietariosAsync(tiendaId, cancellationToken);
+        return items.Select(MapPropietarioToDto).ToList();
+    }
+
+    public async Task<LocalComercialPropietarioDto> AgregarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, cancellationToken);
+
+        var propietario = new LocalComercialPropietario
+        {
+            TiendaId           = tiendaId,
+            Ruc                = dto.Ruc?.Trim(),
+            Dni                = dto.Dni?.Trim(),
+            RepresentanteLegal = dto.RepresentanteLegal?.Trim(),
+            Telefono           = dto.Telefono?.Trim(),
+            Celular            = dto.Celular?.Trim(),
+            Direccion          = dto.Direccion?.Trim(),
+            Orden              = dto.Orden,
+            FechaCreacion      = DateTime.UtcNow,
+        };
+
+        var id = await _localRepository.AgregarPropietarioAsync(propietario, cancellationToken);
+        var created = await _localRepository.ObtenerPropietarioAsync(id, tiendaId, cancellationToken);
+        return MapPropietarioToDto(created!);
+    }
+
+    public async Task<LocalComercialPropietarioDto?> ActualizarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, cancellationToken);
+
+        var existing = await _localRepository.ObtenerPropietarioAsync(propietarioId, tiendaId, cancellationToken);
+        if (existing is null) return null;
+
+        var propietario = new LocalComercialPropietario
+        {
+            PropietarioId      = propietarioId,
+            TiendaId           = tiendaId,
+            Ruc                = dto.Ruc?.Trim(),
+            Dni                = dto.Dni?.Trim(),
+            RepresentanteLegal = dto.RepresentanteLegal?.Trim(),
+            Telefono           = dto.Telefono?.Trim(),
+            Celular            = dto.Celular?.Trim(),
+            Direccion          = dto.Direccion?.Trim(),
+            Orden              = dto.Orden,
+            FechaCreacion      = existing.FechaCreacion,
+        };
+
+        var updated = await _localRepository.ActualizarPropietarioAsync(propietario, cancellationToken);
+        if (!updated) return null;
+
+        var result = await _localRepository.ObtenerPropietarioAsync(propietarioId, tiendaId, cancellationToken);
+        return result is null ? null : MapPropietarioToDto(result);
+    }
+
+    public async Task<bool> EliminarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, cancellationToken);
+        return await _localRepository.EliminarPropietarioAsync(propietarioId, tiendaId, cancellationToken);
+    }
+
+    private async Task ValidarTiendaDeEmpresaAsync(int tiendaId, int empresaId, CancellationToken cancellationToken)
+    {
+        var local = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
+        if (local is null || local.EmpresaId != empresaId)
+            throw new UnauthorizedAccessException("El local no pertenece a la galería seleccionada.");
+    }
+
+    private static LocalComercialPropietarioDto MapPropietarioToDto(LocalComercialPropietario p) => new()
+    {
+        PropietarioId      = p.PropietarioId,
+        TiendaId           = p.TiendaId,
+        Ruc                = p.Ruc,
+        Dni                = p.Dni,
+        RepresentanteLegal = p.RepresentanteLegal,
+        Telefono           = p.Telefono,
+        Celular            = p.Celular,
+        Direccion          = p.Direccion,
+        Orden              = p.Orden,
+    };
 }

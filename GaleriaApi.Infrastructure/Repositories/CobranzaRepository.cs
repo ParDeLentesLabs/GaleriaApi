@@ -725,7 +725,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 ISNULL(m.MontoS, ISNULL(m.MontoD, 0)) AS Monto,
                 m.Moneda,
                 LTRIM(RTRIM(ISNULL(m.Piso, '')))      AS Piso,
-                m.Usuario
+                m.Usuario,
+                m.Estado
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND m.Op           = 'I'
@@ -769,6 +770,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Moneda       = reader.IsDBNull(9)  ? null : reader.GetString(9).Trim(),
                 Piso         = reader.IsDBNull(10) ? null : reader.GetString(10),
                 Usuario      = reader.IsDBNull(11) ? null : reader.GetString(11),
+                Estado       = !reader.IsDBNull(12) && reader.GetBoolean(12),
             });
         }
         return items;
@@ -858,5 +860,110 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             });
         }
         return items;
+    }
+
+    public async Task<Movimiento> AnularReciboAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = connection.BeginTransaction();
+
+        try
+        {
+            // 1. Obtener el movimiento
+            const string selectSql = """
+                SELECT TOP 1 MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
+                       Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
+                       FInicio, FFinal, Usuario, Estado, FechaCreacion
+                FROM dbo.Movimiento
+                WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo;
+                """;
+
+            await using var selectCmd = new SqlCommand(selectSql, connection, transaction);
+            selectCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            selectCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+
+            Movimiento? mov = null;
+            await using (var reader = await selectCmd.ExecuteReaderAsync(cancellationToken))
+            {
+                if (await reader.ReadAsync(cancellationToken))
+                    mov = MapMovimiento(reader);
+            }
+
+            if (mov is null)
+                throw new InvalidOperationException($"No se encontró el recibo '{recibo}'.");
+
+            if (!mov.Estado)
+                throw new InvalidOperationException($"El recibo '{recibo}' ya se encuentra anulado.");
+
+            // 2. Marcar como anulado
+            const string updateSql = """
+                UPDATE dbo.Movimiento
+                SET Estado   = 0,
+                    FechaAnu = CAST(GETDATE() AS DATE)
+                WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo AND Estado = 1;
+                """;
+
+            await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
+            updateCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            updateCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+            await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+
+            // 3. Revertir SituacionActual solo para cobros (Op='I')
+            if (string.Equals(mov.Op, "I", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(mov.Codigo))
+            {
+                var grupoUp = mov.Grupo?.ToUpperInvariant().Trim() ?? string.Empty;
+
+                if (grupoUp == "ALQUILER")
+                {
+                    var montoD = mov.MontoD ?? 0m;
+                    const string revAlquiler = """
+                        UPDATE dbo.SituacionActual
+                        SET ACuenta      = ACuenta      - @MontoPago,
+                            SaldoDolares = SaldoDolares + @MontoPago,
+                            R1 = CASE WHEN TotalDolares > 0
+                                      THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
+                                      ELSE 0 END,
+                            R2 = Meses - CASE WHEN TotalDolares > 0
+                                              THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
+                                              ELSE 0 END
+                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        """;
+
+                    await using var revCmd = new SqlCommand(revAlquiler, connection, transaction);
+                    revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
+                    revCmd.Parameters.AddWithValue("@MontoPago", montoD);
+                    await revCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+                else if (grupoUp == "MANTENIMIENTO")
+                {
+                    var montoSoles = mov.Soles ?? mov.MontoS ?? 0m;
+                    const string revMant = """
+                        UPDATE dbo.SituacionActual
+                        SET SaldoSoles = SaldoSoles + @MontoPago
+                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        """;
+
+                    await using var revCmd = new SqlCommand(revMant, connection, transaction);
+                    revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
+                    revCmd.Parameters.AddWithValue("@MontoPago", montoSoles);
+                    await revCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return mov;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
 }
