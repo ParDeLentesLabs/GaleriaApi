@@ -1,21 +1,39 @@
 name: Deploy API RELEASE
 
 on:
-  workflow_run:
-    workflows: [ "CI Tests" ]
+  push:
     branches: [ release ]
-    types: [ completed ]
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore GaleriaApi.sln
+
+      - name: Build
+        run: dotnet build GaleriaApi.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test GaleriaApi.Tests/GaleriaApi.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category!=Integration"
+
   deploy:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    needs: test
     runs-on: ubuntu-latest
     environment: RELEASE
 
     steps:
       - name: Notify test gate passed
         run: |
-          echo "✅ CI Tests finalizo en estado SUCCESS para branch release."
+          echo "✅ Tests superados para branch release."
           echo "🚀 Se habilita el despliegue a entorno RELEASE."
 
       - name: Checkout repository
@@ -61,7 +79,7 @@ jobs:
             git remote set-url origin "$REPO_URL"
 
             echo "Build Docker image"
-            docker build -t galeriaapi:release-${{ github.event.workflow_run.head_sha }} .
+            docker build -t galeriaapi:release-${{ github.sha }} .
 
             echo "Stop old container"
             docker stop galeriaapi-release || true
@@ -81,7 +99,7 @@ jobs:
               -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
               -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
               -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \
-              galeriaapi:release-${{ github.event.workflow_run.head_sha }}
+              galeriaapi:release-${{ github.sha }}
 
             echo "Clean old images"
             docker image prune -f

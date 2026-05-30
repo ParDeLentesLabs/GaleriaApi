@@ -1,8 +1,6 @@
 name: CI Tests
 
 on:
-  push:
-    branches: [ develop, release, master ]
   pull_request:
     branches: [ develop, release, master ]
 
