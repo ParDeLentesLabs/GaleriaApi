@@ -1,4 +1,5 @@
 using GaleriaApi.Application.Interfaces.Security;
+using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Infrastructure.Repositories.Auth;
@@ -32,6 +33,8 @@ public static class DependencyInjection
         services.AddScoped<IEmpresaRepository, EmpresaRepository>();
         services.AddScoped<IAuditoriaSeguridadRepository, AuditoriaSeguridadRepository>();
         services.AddScoped<IInquilinoRepository, InquilinoRepository>();
+        services.AddScoped<IGastoMantenimientoRepository, GastoMantenimientoRepository>();
+        services.AddScoped<IGastosRepository, GastosRepository>();
 
         services.AddSingleton<IPasswordHasher, PasswordHasher>();
         services.AddSingleton<IJwtTokenGenerator>(sp => new JwtTokenGenerator(

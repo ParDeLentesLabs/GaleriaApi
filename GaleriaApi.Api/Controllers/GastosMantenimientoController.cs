@@ -1,0 +1,86 @@
+using System.Security.Claims;
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GaleriaApi.Api.Controllers;
+
+[ApiController]
+[Route("api/gastos-mantenimiento")]
+[Authorize(Policy = "AccessToken")]
+public sealed class GastosMantenimientoController : ControllerBase
+{
+    private readonly IGastoMantenimientoService _service;
+
+    public GastosMantenimientoController(IGastoMantenimientoService service)
+    {
+        _service = service;
+    }
+
+    /// <summary>Padrón activo (activo≠N, situacion=ACTUAL) para la empresa del JWT.</summary>
+    [HttpGet("padron")]
+    public async Task<ActionResult<IReadOnlyList<GastoMantenimientoItemDto>>> GetPadron(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        var items = await _service.ObtenerPadronAsync(empresaId, ct);
+        return Ok(items);
+    }
+
+    /// <summary>Conceptos de mantenimiento distintos registrados en CtaCte.</summary>
+    [HttpGet("conceptos")]
+    public async Task<ActionResult<IReadOnlyList<ConceptoMantenimientoDto>>> GetConceptos(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        var items = await _service.ObtenerConceptosAsync(empresaId, ct);
+        return Ok(items);
+    }
+
+    /// <summary>Próximo número de recibo disponible (MAX + 1) en CtaCte.</summary>
+    [HttpGet("proximo-recibo")]
+    public async Task<ActionResult<int>> GetProximoRecibo(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        var numero = await _service.ObtenerProximoReciboAsync(empresaId, ct);
+        return Ok(new { numero });
+    }
+
+    /// <summary>Montos del mes anterior por puesto para el concepto dado.</summary>
+    [HttpGet("mes-anterior")]
+    public async Task<ActionResult<Dictionary<string, decimal>>> GetMesAnterior(
+        [FromQuery] int mes, [FromQuery] int anno, [FromQuery] string cconcepto, CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        if (string.IsNullOrWhiteSpace(cconcepto))
+            return BadRequest(new { message = "El parámetro cconcepto es requerido." });
+
+        var dict = await _service.ObtenerMontosMesAnteriorAsync(empresaId, mes, anno, cconcepto, ct);
+        return Ok(dict);
+    }
+
+    /// <summary>Genera registros en CtaCte para los puestos marcados.</summary>
+    [HttpPost("generar")]
+    public async Task<ActionResult> Generar([FromBody] GenerarGastoMantenimientoDto dto, CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+
+        try
+        {
+            var insertadas = await _service.GenerarDeudaAsync(empresaId, dto, ct);
+            return Ok(new { insertadas, message = $"Se generaron {insertadas} registro(s) correctamente." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
+    {
+        usuarioId = 0; empresaId = 0; error = Unauthorized();
+        var uid = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var eid = User.FindFirst("empresa_id")?.Value;
+        if (!int.TryParse(uid, out usuarioId) || !int.TryParse(eid, out empresaId)) return false;
+        return true;
+    }
+}

@@ -1,0 +1,96 @@
+using System.Security.Claims;
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GaleriaApi.Api.Controllers;
+
+[ApiController]
+[Route("api/egreso-caja")]
+[Authorize(Policy = "AccessToken")]
+public sealed class EgresoCajaController : ControllerBase
+{
+    private readonly IEgresoCajaService _service;
+
+    public EgresoCajaController(IEgresoCajaService service)
+    {
+        _service = service;
+    }
+
+    [HttpGet("recibo/{recibo}")]
+    public async Task<ActionResult<EgresoCajaDto>> ObtenerPorRecibo(string recibo, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;
+        try
+        {
+            var item = await _service.ObtenerPorReciboAsync(usuarioId, empresaId, recibo, cancellationToken);
+            return item is null ? NotFound(new { message = $"No se encontró el recibo '{recibo}'." }) : Ok(item);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<EgresoCajaDto>> Grabar([FromBody] GrabarEgresoCajaDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value ?? "sistema";
+
+        try
+        {
+            var saved = await _service.GrabarAsync(usuarioId, empresaId, dto, usuario, cancellationToken);
+            return Ok(saved);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpDelete("recibo/{recibo}")]
+    public async Task<IActionResult> Anular(string recibo, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value ?? "sistema";
+
+        try
+        {
+            await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, cancellationToken);
+            return NoContent();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
+    {
+        usuarioId = 0;
+        empresaId = 0;
+        error = Unauthorized();
+
+        var uid = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var eid = User.FindFirst("empresa_id")?.Value;
+
+        if (!int.TryParse(uid, out usuarioId) || !int.TryParse(eid, out empresaId))
+            return false;
+
+        return true;
+    }
+}

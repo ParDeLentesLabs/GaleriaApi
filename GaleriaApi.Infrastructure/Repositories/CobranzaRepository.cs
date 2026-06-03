@@ -8,8 +8,11 @@ namespace GaleriaApi.Infrastructure.Repositories;
 
 public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 {
+    private readonly IConfiguration _configuration;
+
     public CobranzaRepository(IConfiguration configuration) : base(configuration)
     {
+        _configuration = configuration;
     }
 
     public async Task<(int MovimientoId, string Recibo)> RegistrarPagoAsync(
@@ -207,6 +210,186 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         return await reader.ReadAsync(cancellationToken) ? MapMovimiento(reader) : null;
     }
 
+    public async Task<EgresoCajaMovimiento?> ObtenerEgresoCajaPorReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TOP 1
+                MovimientoId,
+                ISNULL(Recibo,'')      AS Recibo,
+                Fecha,
+                ISNULL(Op,'')          AS Op,
+                ISNULL(Codigo,'')      AS Codigo,
+                ISNULL(CCodigo,'')     AS CCodigo,
+                ISNULL(DNI,'')         AS DNI,
+                ISNULL(Afiliado,'')    AS Afiliado,
+                ISNULL(Concepto,'')    AS Concepto,
+                ISNULL(Grupo,'')       AS Grupo,
+                ISNULL(MontoS, 0)      AS MontoS,
+                ISNULL(MontoD, 0)      AS MontoD,
+                ISNULL(Moneda,'')      AS Moneda,
+                Reg,
+                ISNULL(Obs,'')         AS Obs,
+                ISNULL(Serie,'')       AS Serie,
+                Estado,
+                FechaCreacion
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
+              AND UPPER(LTRIM(RTRIM(Op))) = 'EC';
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Recibo", recibo.Trim());
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? MapEgresoCaja(reader) : null;
+    }
+
+    public async Task<(int MovimientoId, string Recibo)> GrabarEgresoCajaAsync(
+        int empresaId,
+        string? recibo,
+        DateTime fecha,
+        string? codigo,
+        string? ccodigo,
+        string? dni,
+        string? afiliado,
+        string? concepto,
+        string? grupo,
+        decimal monto,
+        string moneda,
+        int? reg,
+        string? obs,
+        string usuario,
+        bool? efectivo,
+        string? cheque,
+        string? banco,
+        string? ctacte,
+        CancellationToken cancellationToken = default)
+    {
+        var grupoNormalizado = string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim().ToUpperInvariant();
+        var seriePrefix = ResolveEgresoCajaSerie(grupoNormalizado);
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = connection.BeginTransaction();
+
+        try
+        {
+            var reciboFinal = string.IsNullOrWhiteSpace(recibo)
+                ? await GenerarReciboEgresoCajaAsync(connection, transaction, empresaId, seriePrefix, cancellationToken)
+                : recibo.Trim().ToUpperInvariant();
+
+            int? existingId = null;
+            const string checkSql = """
+                SELECT TOP 1 MovimientoId
+                FROM dbo.Movimiento
+                WHERE EmpresaId = @EmpresaId
+                  AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
+                  AND UPPER(LTRIM(RTRIM(Op))) = 'EC';
+                """;
+
+            await using (var checkCmd = new SqlCommand(checkSql, connection, transaction))
+            {
+                checkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                checkCmd.Parameters.AddWithValue("@Recibo", reciboFinal);
+                var scalar = await checkCmd.ExecuteScalarAsync(cancellationToken);
+                if (scalar != null && scalar != DBNull.Value)
+                    existingId = Convert.ToInt32(scalar);
+            }
+
+            if (existingId.HasValue)
+            {
+                const string updateSql = """
+                    UPDATE dbo.Movimiento SET
+                        Fecha       = @Fecha,
+                        Codigo      = COALESCE(@Codigo, Codigo),
+                        CCodigo     = COALESCE(@CCodigo, CCodigo),
+                        DNI         = COALESCE(@DNI, DNI),
+                        Afiliado    = COALESCE(@Afiliado, Afiliado),
+                        Concepto    = COALESCE(@Concepto, Concepto),
+                        Grupo       = COALESCE(@Grupo, Grupo),
+                        MontoS      = @MontoS,
+                        MontoD      = @MontoD,
+                        Moneda      = @Moneda,
+                        Reg         = COALESCE(@Reg, Reg),
+                        Obs         = COALESCE(@Obs, Obs),
+                        Serie       = @Serie,
+                        Usuario     = @Usuario,
+                        Estado      = 1,
+                        FechaMod    = GETDATE(),
+                        FechaAnu    = NULL
+                    WHERE MovimientoId = @MovimientoId;
+                    """;
+
+                await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
+                updateCmd.Parameters.AddWithValue("@MovimientoId", existingId.Value);
+                AddEgresoCajaParams(updateCmd, fecha, codigo, ccodigo, dni, afiliado, concepto, grupoNormalizado, monto, moneda, reg, obs, usuario, seriePrefix);
+                await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return (existingId.Value, reciboFinal);
+            }
+
+            const string insertSql = """
+                INSERT INTO dbo.Movimiento
+                    (EmpresaId, Recibo, Fecha, Op, Codigo, CCodigo, DNI, Afiliado, Concepto, Grupo,
+                     MontoS, MontoD, Moneda, Reg, Obs, Serie, Usuario, Estado, FechaCreacion, FechaMod)
+                VALUES
+                    (@EmpresaId, @Recibo, @Fecha, 'EC', @Codigo, @CCodigo, @DNI, @Afiliado, @Concepto, @Grupo,
+                     @MontoS, @MontoD, @Moneda, @Reg, @Obs, @Serie, @Usuario, 1, GETDATE(), GETDATE());
+                SELECT CAST(SCOPE_IDENTITY() AS int);
+                """;
+
+            await using var insertCmd = new SqlCommand(insertSql, connection, transaction);
+            insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            insertCmd.Parameters.AddWithValue("@Recibo", reciboFinal);
+            AddEgresoCajaParams(insertCmd, fecha, codigo, ccodigo, dni, afiliado, concepto, grupoNormalizado, monto, moneda, reg, obs, usuario, seriePrefix);
+            var newId = Convert.ToInt32(await insertCmd.ExecuteScalarAsync(cancellationToken));
+            await transaction.CommitAsync(cancellationToken);
+            return (newId, reciboFinal);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task AnularEgresoCajaAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Movimiento
+            SET Afiliado = 'ANULADO',
+                Concepto = 'ANULADO',
+                MontoS = 0,
+                MontoD = 0,
+                Usuario = @Usuario,
+                Estado = 0,
+                FechaAnu = GETDATE(),
+                FechaMod = GETDATE()
+            WHERE EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
+              AND UPPER(LTRIM(RTRIM(Op))) = 'EC';
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Recibo", recibo.Trim());
+        command.Parameters.AddWithValue("@Usuario", usuario);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     // ── Private helpers ───────────────────────────────────────────────────────
 
     private static async Task<string> GenerarReciboAsync(
@@ -232,6 +415,87 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         var next = (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
         return $"{prefix}-{next:D5}";
     }
+
+    private static string ResolveEgresoCajaSerie(string grupo)
+        => string.Equals(grupo, "ALQUILER", StringComparison.OrdinalIgnoreCase) ? "EC" : "EC1";
+
+    private static async Task<string> GenerarReciboEgresoCajaAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        string prefix,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            SELECT ISNULL(MAX(
+                TRY_CAST(SUBSTRING(Recibo, LEN(@Prefix) + 2, 20) AS int)
+            ), 0) + 1
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND Op = 'EC'
+              AND Recibo LIKE @Prefix + '-%';
+            """;
+
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Prefix", prefix);
+        var next = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
+        return $"{prefix}-{next:D4}";
+    }
+
+    private static void AddEgresoCajaParams(
+        SqlCommand command,
+        DateTime fecha,
+        string? codigo,
+        string? ccodigo,
+        string? dni,
+        string? afiliado,
+        string? concepto,
+        string? grupo,
+        decimal monto,
+        string moneda,
+        int? reg,
+        string? obs,
+        string usuario,
+        string serie)
+    {
+        command.Parameters.AddWithValue("@Fecha", fecha);
+        command.Parameters.AddWithValue("@Codigo", string.IsNullOrWhiteSpace(codigo) ? DBNull.Value : codigo.Trim());
+        command.Parameters.AddWithValue("@CCodigo", string.IsNullOrWhiteSpace(ccodigo) ? DBNull.Value : ccodigo.Trim());
+        command.Parameters.AddWithValue("@DNI", string.IsNullOrWhiteSpace(dni) ? DBNull.Value : dni.Trim());
+        command.Parameters.AddWithValue("@Afiliado", string.IsNullOrWhiteSpace(afiliado) ? DBNull.Value : afiliado.Trim());
+        command.Parameters.AddWithValue("@Concepto", string.IsNullOrWhiteSpace(concepto) ? DBNull.Value : concepto.Trim());
+        command.Parameters.AddWithValue("@Grupo", string.IsNullOrWhiteSpace(grupo) ? DBNull.Value : grupo.Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("@MontoS", monto);
+        command.Parameters.AddWithValue("@MontoD", 0m);
+        command.Parameters.AddWithValue("@Moneda", moneda);
+        command.Parameters.AddWithValue("@Reg", reg.HasValue ? reg.Value : DBNull.Value);
+        command.Parameters.AddWithValue("@Obs", string.IsNullOrWhiteSpace(obs) ? DBNull.Value : obs.Trim());
+        command.Parameters.AddWithValue("@Usuario", usuario);
+        command.Parameters.AddWithValue("@Serie", serie);
+    }
+
+    private static EgresoCajaMovimiento MapEgresoCaja(SqlDataReader r) => new()
+    {
+        MovimientoId = r.GetInt32(0),
+        Recibo       = r.IsDBNull(1)  ? null : r.GetString(1),
+        Fecha        = r.IsDBNull(2)  ? null : r.GetDateTime(2),
+        Op           = r.IsDBNull(3)  ? null : r.GetString(3),
+        Codigo       = r.IsDBNull(4)  ? null : r.GetString(4),
+        CCodigo      = r.IsDBNull(5)  ? null : r.GetString(5),
+        DNI          = r.IsDBNull(6)  ? null : r.GetString(6),
+        Afiliado     = r.IsDBNull(7)  ? null : r.GetString(7),
+        Concepto     = r.IsDBNull(8)  ? null : r.GetString(8),
+        Grupo        = r.IsDBNull(9)  ? null : r.GetString(9),
+        MontoS       = r.IsDBNull(10) ? null : r.GetDecimal(10),
+        MontoD       = r.IsDBNull(11) ? null : r.GetDecimal(11),
+        Moneda       = r.IsDBNull(12) ? null : r.GetString(12),
+        Reg          = r.IsDBNull(13) ? null : r.GetInt32(13),
+        Obs          = r.IsDBNull(14) ? null : r.GetString(14),
+        Serie        = r.IsDBNull(15) ? null : r.GetString(15),
+        Estado       = !r.IsDBNull(16) && r.GetBoolean(16),
+        FechaCreacion = r.GetDateTime(17),
+    };
 
     private static async Task ActualizarSituacionActualAsync(
         SqlConnection connection,
