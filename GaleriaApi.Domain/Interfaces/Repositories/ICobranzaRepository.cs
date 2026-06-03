@@ -34,6 +34,38 @@ public interface ICobranzaRepository
         string recibo,
         CancellationToken cancellationToken = default);
 
+    Task<EgresoCajaMovimiento?> ObtenerEgresoCajaPorReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    Task<(int MovimientoId, string Recibo)> GrabarEgresoCajaAsync(
+        int empresaId,
+        string? recibo,
+        DateTime fecha,
+        string? codigo,
+        string? ccodigo,
+        string? dni,
+        string? afiliado,
+        string? concepto,
+        string? grupo,
+        decimal monto,
+        string moneda,
+        int? reg,
+        string? obs,
+        string usuario,
+        bool? efectivo,
+        string? cheque,
+        string? banco,
+        string? ctacte,
+        CancellationToken cancellationToken = default);
+
+    Task AnularEgresoCajaAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<EstadoCuentaLinea>> ObtenerEstadoCuentaAsync(
         int empresaId,
         string tienda,
