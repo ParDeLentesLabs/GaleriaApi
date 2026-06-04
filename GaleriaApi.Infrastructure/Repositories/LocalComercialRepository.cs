@@ -80,6 +80,33 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         return null;
     }
 
+    public async Task<LocalComercial?> ObtenerPorCodigoAsync(int empresaId, string codigo, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TOP 1 TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
+                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
+                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
+                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Orden, OrdenP, CreatedAt
+            FROM dbo.Tienda
+            WHERE EmpresaId = @EmpresaId AND Codigo = @Codigo;
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Codigo", codigo);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (await reader.ReadAsync(cancellationToken))
+        {
+            return MapRow(reader);
+        }
+
+        return null;
+    }
+
     public async Task<int> CrearAsync(int empresaId, LocalComercial local, CancellationToken cancellationToken = default)
     {
         const string sql = """

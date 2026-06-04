@@ -10,11 +10,13 @@ public sealed class PadronService : IPadronService
 {
     private readonly IPadronRepository _padronRepository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly ILocalComercialRepository _localComercialRepository;
 
-    public PadronService(IPadronRepository padronRepository, IEmpresaRepository empresaRepository)
+    public PadronService(IPadronRepository padronRepository, IEmpresaRepository empresaRepository, ILocalComercialRepository localComercialRepository)
     {
         _padronRepository = padronRepository;
         _empresaRepository = empresaRepository;
+        _localComercialRepository = localComercialRepository;
     }
 
     public async Task<IReadOnlyList<PadronDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -27,13 +29,13 @@ public sealed class PadronService : IPadronService
     public async Task<int> CrearAsync(int usuarioId, int empresaId, PadronSaveDto dto, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        return await _padronRepository.CrearAsync(empresaId, MapToModel(dto), cancellationToken);
+        return await _padronRepository.CrearAsync(empresaId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
     }
 
     public async Task<bool> ActualizarAsync(int usuarioId, int empresaId, int padronId, PadronSaveDto dto, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        return await _padronRepository.ActualizarAsync(empresaId, padronId, MapToModel(dto), cancellationToken);
+        return await _padronRepository.ActualizarAsync(empresaId, padronId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
     }
 
     public async Task<bool> EliminarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
@@ -96,8 +98,10 @@ public sealed class PadronService : IPadronService
         };
     }
 
-    private static PadronSaveModel MapToModel(PadronSaveDto dto)
+    private async Task<PadronSaveModel> MapToModelAsync(int empresaId, PadronSaveDto dto, CancellationToken cancellationToken)
     {
+        var tiendaId = await ResolveTiendaIdAsync(empresaId, dto, cancellationToken);
+
         return new PadronSaveModel
         {
             Puesto = dto.Puesto,
@@ -154,7 +158,35 @@ public sealed class PadronService : IPadronService
             Moneda = dto.Moneda,
             Libre = dto.Libre,
             Upe = dto.Upe,
-            TiendaId = dto.TiendaId
+            TiendaId = tiendaId
         };
+    }
+
+    private async Task<int?> ResolveTiendaIdAsync(int empresaId, PadronSaveDto dto, CancellationToken cancellationToken)
+    {
+        if (dto.TiendaId.HasValue)
+        {
+            var tiendaSeleccionada = await _localComercialRepository.ObtenerPorIdAsync(dto.TiendaId.Value, cancellationToken);
+            if (tiendaSeleccionada is null || tiendaSeleccionada.EmpresaId != empresaId)
+            {
+                throw new InvalidOperationException("La tienda seleccionada no pertenece a la galeria actual.");
+            }
+
+            return tiendaSeleccionada.TiendaId;
+        }
+
+        var puestoNormalizado = dto.Puesto?.Trim();
+        if (string.IsNullOrWhiteSpace(puestoNormalizado))
+        {
+            return null;
+        }
+
+        var tiendaPorPuesto = await _localComercialRepository.ObtenerPorCodigoAsync(empresaId, puestoNormalizado, cancellationToken);
+        if (tiendaPorPuesto is null)
+        {
+            throw new InvalidOperationException($"No se encontró una tienda asociada al puesto {puestoNormalizado}.");
+        }
+
+        return tiendaPorPuesto.TiendaId;
     }
 }
