@@ -1,0 +1,140 @@
+using GaleriaApi.Domain.Entities;
+
+namespace GaleriaApi.Domain.Interfaces.Repositories;
+
+public interface ICobranzaRepository
+{
+    Task<(int MovimientoId, string Recibo)> RegistrarPagoAsync(
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        decimal monto,
+        string moneda,
+        decimal tipoCambio,
+        decimal montoSoles,
+        string? obs,
+        string? dni,
+        string? afiliado,
+        string? piso,
+        DateTime? fInicio,
+        DateTime? fFinal,
+        DateTime? fechaMod,
+        string usuario,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(
+        int empresaId,
+        string tienda,
+        string? grupo,
+        CancellationToken cancellationToken = default);
+
+    Task<Movimiento?> ObtenerPorReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    Task<EgresoCajaMovimiento?> ObtenerEgresoCajaPorReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    Task<(int MovimientoId, string Recibo)> GrabarEgresoCajaAsync(
+        int empresaId,
+        string? recibo,
+        DateTime fecha,
+        string? codigo,
+        string? ccodigo,
+        string? dni,
+        string? afiliado,
+        string? concepto,
+        string? grupo,
+        decimal monto,
+        string moneda,
+        int? reg,
+        string? obs,
+        string usuario,
+        bool? efectivo,
+        string? cheque,
+        string? banco,
+        string? ctacte,
+        CancellationToken cancellationToken = default);
+
+    Task AnularEgresoCajaAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<EstadoCuentaLinea>> ObtenerEstadoCuentaAsync(
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Estado de cuenta filtrado por DNI (equivalente FoxPro: Ver Alquileres / Ver Deudas del Cliente).
+    /// <para>grupo = 'ALQUILER' | 'MANTENIMIENTO'</para>
+    /// </summary>
+    Task<IReadOnlyList<EstadoCuentaLinea>> ObtenerEstadoCuentaPorDniAsync(
+        int empresaId,
+        string dni,
+        string tienda,
+        string grupo,
+        bool soloTienda,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// DNI principal (Padron) + DNIs usados en cobros anteriores para la tienda.
+    /// </summary>
+    Task<(string? DniPrincipal, string? NombrePrincipal, List<(string Dni, string? Nombre)> Otros)>
+        ObtenerDnisTiendaAsync(
+            int empresaId,
+            string tienda,
+            CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Datos para Impresión de Sobre: info del padrón + cobros de ALQUILER para tienda+reg.
+    /// </summary>
+    Task<SobreData> ObtenerSobreAsync(
+        int empresaId,
+        string tienda,
+        int reg,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Historial de cobros registrados con filtros opcionales.
+    /// </summary>
+    Task<IReadOnlyList<HistorialCobranzaItem>> ObtenerHistorialAsync(
+        int empresaId,
+        string? tienda,
+        string? piso,
+        string? busqueda,
+        string? grupo,
+        DateTime? fechaDesde,
+        DateTime? fechaHasta,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Listado de tiendas con saldo neto de deuda pendiente.
+    /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
+    /// Equivale al botón DEUDORES del FoxPro Cuenta Corriente.
+    /// </summary>
+    Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
+        int empresaId,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Anula un recibo: marca Estado=0, guarda FechaAnu y revierte SituacionActual.
+    /// Lanza InvalidOperationException si el recibo no existe, ya está anulado o no pertenece a la empresa.
+    /// </summary>
+    Task<Movimiento> AnularReciboAsync(
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default);
+}

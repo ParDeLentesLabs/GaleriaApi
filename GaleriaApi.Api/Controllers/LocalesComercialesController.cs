@@ -134,6 +134,82 @@ public sealed class LocalesComercialesController : ControllerBase
         }
     }
 
+    // ── Propietarios ──────────────────────────────────────────────────────────
+
+    [HttpGet("{id:int}/propietarios")]
+    public async Task<ActionResult<IReadOnlyList<LocalComercialPropietarioDto>>> GetPropietarios(int id, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var items = await _service.ListarPropietariosAsync(usuarioId, empresaId, id, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost("{id:int}/propietarios")]
+    public async Task<ActionResult<LocalComercialPropietarioDto>> AddPropietario(int id, [FromBody] LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken)
+    {
+        if (!ModelState.IsValid)
+            return BadRequest(ModelState);
+
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var created = await _service.AgregarPropietarioAsync(usuarioId, empresaId, id, dto, cancellationToken);
+            return CreatedAtAction(nameof(GetPropietarios), new { id }, created);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPut("{id:int}/propietarios/{propietarioId:int}")]
+    public async Task<ActionResult<LocalComercialPropietarioDto>> UpdatePropietario(int id, int propietarioId, [FromBody] LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken)
+    {
+        if (!ModelState.IsValid)
+            return BadRequest(ModelState);
+
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var updated = await _service.ActualizarPropietarioAsync(usuarioId, empresaId, id, propietarioId, dto, cancellationToken);
+            return updated is null ? NotFound() : Ok(updated);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpDelete("{id:int}/propietarios/{propietarioId:int}")]
+    public async Task<IActionResult> DeletePropietario(int id, int propietarioId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var deleted = await _service.EliminarPropietarioAsync(usuarioId, empresaId, id, propietarioId, cancellationToken);
+            return deleted ? NoContent() : NotFound();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

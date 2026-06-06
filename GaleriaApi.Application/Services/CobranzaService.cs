@@ -1,0 +1,309 @@
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+
+namespace GaleriaApi.Application.Services;
+
+public sealed class CobranzaService : ICobranzaService
+{
+    private readonly ICobranzaRepository _cobranzaRepository;
+    private readonly IEmpresaRepository _empresaRepository;
+
+    public CobranzaService(ICobranzaRepository cobranzaRepository, IEmpresaRepository empresaRepository)
+    {
+        _cobranzaRepository = cobranzaRepository;
+        _empresaRepository = empresaRepository;
+    }
+
+    public async Task<CobranzaResultDto> RegistrarPagoAsync(
+        int usuarioId,
+        int empresaId,
+        RegistrarCobranzaDto dto,
+        string usuario,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(dto.Tienda))
+            throw new ArgumentException("La tienda es obligatoria.");
+
+        if (dto.Monto <= 0)
+            throw new ArgumentException("El monto debe ser mayor a cero.");
+
+        var grupoValido = dto.Grupo?.ToUpperInvariant();
+        if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
+            throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
+
+        var (movimientoId, recibo) = await _cobranzaRepository.RegistrarPagoAsync(
+            empresaId: empresaId,
+            tienda: dto.Tienda.Trim(),
+            reg: dto.Reg,
+            grupo: grupoValido,
+            monto: dto.Monto,
+            moneda: dto.Moneda,
+            tipoCambio: dto.TipoCambio,
+            montoSoles: dto.MontoSoles,
+            obs: dto.Obs,
+            dni: dto.Dni,
+            afiliado: dto.Inquilino,
+            piso: dto.Piso,
+            fInicio: dto.FInicio,
+            fFinal: dto.FFinal,
+            fechaMod: dto.FechaMod,
+            usuario: usuario,
+            cancellationToken: cancellationToken);
+
+        return new CobranzaResultDto
+        {
+            MovimientoId = movimientoId,
+            Recibo       = recibo,
+            Tienda       = dto.Tienda,
+            Grupo        = grupoValido,
+            Monto        = dto.Monto,
+            Moneda       = dto.Moneda,
+            Fecha        = DateTime.Today,
+        };
+    }
+
+    public async Task<IReadOnlyList<MovimientoDto>> ListarMovimientosAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        string? grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var items = await _cobranzaRepository.ListarMovimientosAsync(
+            empresaId, tienda, grupo, cancellationToken);
+
+        return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<MovimientoDto?> ObtenerPorReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var item = await _cobranzaRepository.ObtenerPorReciboAsync(empresaId, recibo, cancellationToken);
+        return item is null ? null : MapToDto(item);
+    }
+
+    public async Task<IReadOnlyList<EstadoCuentaLineaDto>> ObtenerEstadoCuentaAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var grupoValido = grupo?.ToUpperInvariant().Trim();
+        if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
+            throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
+
+        var items = await _cobranzaRepository.ObtenerEstadoCuentaAsync(
+            empresaId, tienda, reg, grupoValido, cancellationToken);
+
+        return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<IReadOnlyList<DniTiendaDto>> ObtenerDnisTiendaAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var (dniPrincipal, nombrePrincipal, otros) =
+            await _cobranzaRepository.ObtenerDnisTiendaAsync(empresaId, tienda, cancellationToken);
+
+        var result = new List<DniTiendaDto>();
+
+        if (!string.IsNullOrWhiteSpace(dniPrincipal))
+            result.Add(new DniTiendaDto { Dni = dniPrincipal, Nombre = nombrePrincipal, EsPrincipal = true });
+
+        result.AddRange(otros.Select(o => new DniTiendaDto { Dni = o.Dni, Nombre = o.Nombre, EsPrincipal = false }));
+
+        return result;
+    }
+
+    public async Task<IReadOnlyList<EstadoCuentaLineaDto>> ObtenerEstadoCuentaPorDniAsync(
+        int usuarioId,
+        int empresaId,
+        string dni,
+        string tienda,
+        string grupo,
+        bool soloTienda,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var grupoValido = grupo?.ToUpperInvariant().Trim();
+        if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
+            throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
+
+        var items = await _cobranzaRepository.ObtenerEstadoCuentaPorDniAsync(
+            empresaId, dni, tienda, grupoValido, soloTienda, incluirAnulados, cancellationToken);
+
+        return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<SobreDto> ObtenerSobreAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int reg,
+        bool incluirAnulados,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            throw new ArgumentException("La tienda es obligatoria.");
+
+        var data = await _cobranzaRepository.ObtenerSobreAsync(
+            empresaId, tienda, reg, incluirAnulados, cancellationToken);
+
+        return new SobreDto
+        {
+            Dni                = data.Dni,
+            Ruc                = data.Ruc,
+            RepresentanteLegal = data.RepresentanteLegal,
+            FechaInicio        = data.FechaInicio,
+            FechaFin           = data.FechaFin,
+            Moneda             = data.Moneda,
+            PagoMensual        = data.PagoMensual,
+            NumeroMeses        = data.NumeroMeses,
+            Cobros             = data.Cobros.Select(MapToDto).ToList(),
+        };
+    }
+
+    public async Task<IReadOnlyList<HistorialCobranzaItemDto>> ObtenerHistorialAsync(
+        int usuarioId,
+        int empresaId,
+        string? tienda,
+        string? piso,
+        string? busqueda,
+        string? grupo,
+        DateTime? fechaDesde,
+        DateTime? fechaHasta,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var items = await _cobranzaRepository.ObtenerHistorialAsync(
+            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, cancellationToken);
+        return items.Select(i => new HistorialCobranzaItemDto
+        {
+            MovimientoId = i.MovimientoId,
+            Recibo       = i.Recibo,
+            Fecha        = i.Fecha,
+            Tienda       = i.Tienda,
+            Inquilino    = i.Inquilino,
+            Dni          = i.Dni,
+            Concepto     = i.Concepto,
+            Grupo        = i.Grupo,
+            Monto        = i.Monto,
+            Moneda       = i.Moneda,
+            Piso         = i.Piso,
+            Usuario      = i.Usuario,
+            Estado       = i.Estado,
+        }).ToList();
+    }
+
+    public async Task<IReadOnlyList<DeudorDto>> ObtenerDeudoresAsync(
+        int usuarioId,
+        int empresaId,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var items = await _cobranzaRepository.ObtenerDeudoresAsync(
+            empresaId, grupo, cancellationToken);
+        return items.Select(i => new DeudorDto
+        {
+            Puesto  = i.Puesto,
+            Piso    = i.Piso,
+            Nombre  = i.Nombre,
+            Soles   = i.Soles,
+            Dolares = i.Dolares,
+        }).ToList();
+    }
+
+    public async Task<AnulacionResultDto> AnularReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        string usuario,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(recibo))
+            throw new ArgumentException("El número de recibo es obligatorio.");
+
+        var mov = await _cobranzaRepository.AnularReciboAsync(
+            empresaId, recibo.Trim(), usuario, cancellationToken);
+
+        return new AnulacionResultDto
+        {
+            Recibo  = mov.Recibo ?? recibo,
+            Tienda  = mov.Codigo ?? string.Empty,
+            Grupo   = mov.Grupo,
+            Monto   = mov.MontoD ?? mov.MontoS,
+            Moneda  = mov.Moneda,
+            Mensaje = $"Recibo '{mov.Recibo}' anulado correctamente.",
+        };
+    }
+
+    // ── Private ───────────────────────────────────────────────────────────────
+
+    private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
+    {
+        var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaId);
+        if (!tieneAcceso)
+            throw new UnauthorizedAccessException("Usuario sin acceso a la galeria seleccionada.");
+    }
+
+    private static MovimientoDto MapToDto(Movimiento m) => new()
+    {
+        Id           = m.MovimientoId,
+        Recibo       = m.Recibo,
+        Fecha        = m.Fecha,
+        Op           = m.Op,
+        Concepto     = m.Concepto,
+        Grupo        = m.Grupo,
+        MontoS       = m.MontoS,
+        MontoD       = m.MontoD,
+        Moneda       = m.Moneda,
+        TC           = m.TC,
+        Afiliado     = m.Afiliado,
+        Obs          = m.Obs,
+        Estado       = m.Estado,
+        FechaCreacion = m.FechaCreacion,
+    };
+
+    private static EstadoCuentaLineaDto MapToDto(EstadoCuentaLinea l) => new()
+    {
+        Op       = l.Op,
+        Tienda   = l.Tienda,
+        Recibo   = l.Recibo,
+        Fecha    = l.Fecha,
+        Concepto = l.Concepto,
+        Mes      = l.Mes,
+        Anno     = l.Anno,
+        Monto    = l.Monto,
+        Moneda   = l.Moneda,
+        Piso     = l.Piso,
+        FInicio  = l.FInicio,
+        FFinal   = l.FFinal,
+    };
+}

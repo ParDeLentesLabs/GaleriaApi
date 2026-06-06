@@ -22,6 +22,7 @@ public sealed class PadronDto
     public string? NumeroCarnet { get; init; }
     public string? Observaciones { get; init; }
     public decimal? Metraje { get; init; }
+    public decimal? PagoMensual { get; init; }
     public DateTime? FechaInicio { get; init; }
     public DateTime? FechaFin { get; init; }
     public decimal? NumeroMeses { get; init; }
@@ -32,4 +33,5 @@ public sealed class PadronDto
     public string? CancelaMantenimiento { get; init; }
     public string? Upe { get; init; }
     public bool Activo { get; init; }
+    public int? TiendaId { get; init; }
 }

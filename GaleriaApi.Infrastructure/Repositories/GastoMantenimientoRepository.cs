@@ -1,0 +1,215 @@
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Infrastructure.Data;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
+
+namespace GaleriaApi.Infrastructure.Repositories;
+
+public sealed class GastoMantenimientoRepository : BaseRepository, IGastoMantenimientoRepository
+{
+    public GastoMantenimientoRepository(IConfiguration configuration) : base(configuration) { }
+
+    public async Task<IReadOnlyList<GastoMantenimientoItem>> ObtenerPadronAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                p.Puesto,
+                COALESCE(p.PisoTexto, pi.Nombre, '') AS PisoNombre,
+                p.Nombre,
+                ISNULL(p.Metraje, 0)  AS Metraje,
+                ISNULL(p.Varios, 0)   AS Varios,
+                ISNULL(p.Situacion,'') AS Situacion,
+                ISNULL(p.Reg, 0)      AS Reg,
+                ISNULL(p.Libre, '')   AS Libre
+            FROM dbo.Padron p
+            LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
+            WHERE p.EmpresaId = @EmpresaId
+              AND ISNULL(p.Activo,'') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion,'')))) = 'ACTUAL'
+            ORDER BY p.Puesto;
+            """;
+
+        var items = new List<GastoMantenimientoItem>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new GastoMantenimientoItem
+            {
+                Puesto     = reader.GetString(0),
+                PisoNombre = reader.GetString(1),
+                Nombre     = reader.GetString(2),
+                Metraje    = reader.GetDecimal(3),
+                Varios     = reader.GetDecimal(4),
+                Situacion  = reader.GetString(5),
+                Reg        = reader.GetInt32(6),
+                Libre      = reader.GetString(7),
+            });
+        }
+        return items;
+    }
+
+    public async Task<IReadOnlyList<ConceptoMantenimiento>> ObtenerConceptosAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT DISTINCT
+                LTRIM(RTRIM(CConcepto)) AS CConcepto,
+                LTRIM(RTRIM(Concepto))  AS Concepto
+            FROM dbo.CtaCte
+            WHERE EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
+              AND CConcepto IS NOT NULL
+              AND CConcepto <> ''
+              AND Concepto  IS NOT NULL
+              AND Concepto  <> ''
+              AND UPPER(LTRIM(RTRIM(Concepto))) <> 'ANULADO'
+            ORDER BY Concepto;
+            """;
+
+        var items = new List<ConceptoMantenimiento>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new ConceptoMantenimiento
+            {
+                CConcepto = reader.GetString(0),
+                Concepto  = reader.GetString(1),
+            });
+        }
+        return items;
+    }
+
+    public async Task<int> ObtenerProximoReciboAsync(int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
+            FROM dbo.CtaCte
+            WHERE EmpresaId = @EmpresaId;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return Convert.ToInt32(result);
+    }
+
+    public async Task<IReadOnlyDictionary<string, decimal>> ObtenerMontosMesAnteriorAsync(
+        int empresaId, int mes, int anno, string cconcepto, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT LTRIM(RTRIM(Puesto)), ISNULL(MontoD, 0)
+            FROM dbo.CtaCte
+            WHERE EmpresaId  = @EmpresaId
+              AND LTRIM(RTRIM(Mes))      = @Mes
+              AND Anno                   = @Anno
+              AND LTRIM(RTRIM(CConcepto))= @CConcepto
+              AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO';
+            """;
+
+        var dict = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Mes",       mes.ToString());
+        cmd.Parameters.AddWithValue("@Anno",      anno);
+        cmd.Parameters.AddWithValue("@CConcepto", cconcepto);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var puesto = reader.GetString(0);
+            var monto  = reader.GetDecimal(1);
+            dict[puesto] = monto;
+        }
+        return dict;
+    }
+
+    public async Task<int> GenerarDeudaAsync(
+        int empresaId, GenerarGastoMantenimientoRequest req, CancellationToken ct = default)
+    {
+        const string checkSql = """
+            SELECT COUNT(1) FROM dbo.CtaCte
+            WHERE EmpresaId  = @EmpresaId
+              AND LTRIM(RTRIM(Puesto))   = @Puesto
+              AND LTRIM(RTRIM(Mes))      = @Mes
+              AND Anno                   = @Anno
+              AND LTRIM(RTRIM(CConcepto))= @CConcepto
+              AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO';
+            """;
+
+        const string insertSql = """
+            INSERT INTO dbo.CtaCte
+                (EmpresaId, Puesto, Fecha, Recibo, Concepto, CConcepto,
+                 Mes, Anno, Moneda, MontoD, FechaVen, Grupo,
+                 Reg, Piso, Hasta, FechaCreacion)
+            VALUES
+                (@EmpresaId, @Puesto, @Fecha, @Recibo, @Concepto, @CConcepto,
+                 @Mes, @Anno, 'MN', @MontoD, @FechaVen, 'MANTENIMIENTO',
+                 @Reg, @Piso, @Hasta, GETDATE());
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var transaction = conn.BeginTransaction();
+
+        int inserted = 0;
+        int numeroActual = req.NumeroInicial;
+
+        try
+        {
+            foreach (var linea in req.Lineas)
+            {
+                // Verificar duplicado
+                await using var checkCmd = new SqlCommand(checkSql, conn, transaction);
+                checkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                checkCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
+                checkCmd.Parameters.AddWithValue("@Mes",       req.Mes);
+                checkCmd.Parameters.AddWithValue("@Anno",      req.Anno);
+                checkCmd.Parameters.AddWithValue("@CConcepto", req.CConcepto);
+                var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct));
+                if (count > 0) continue;
+
+                // Insertar
+                var recibo = numeroActual.ToString().PadLeft(8, '0');
+                await using var insertCmd = new SqlCommand(insertSql, conn, transaction);
+                insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                insertCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
+                insertCmd.Parameters.AddWithValue("@Fecha",     req.FechaEmision.Date);
+                insertCmd.Parameters.AddWithValue("@Recibo",    recibo);
+                insertCmd.Parameters.AddWithValue("@Concepto",  req.Concepto);
+                insertCmd.Parameters.AddWithValue("@CConcepto", req.CConcepto);
+                insertCmd.Parameters.AddWithValue("@Mes",       req.Mes);
+                insertCmd.Parameters.AddWithValue("@Anno",      req.Anno);
+                insertCmd.Parameters.AddWithValue("@MontoD",    linea.Monto);
+                insertCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
+                insertCmd.Parameters.AddWithValue("@Reg",       linea.Reg);
+                insertCmd.Parameters.AddWithValue("@Piso",      linea.Piso);
+                insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
+                await insertCmd.ExecuteNonQueryAsync(ct);
+                inserted++;
+                numeroActual++;
+            }
+
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(ct);
+            throw;
+        }
+
+        return inserted;
+    }
+}

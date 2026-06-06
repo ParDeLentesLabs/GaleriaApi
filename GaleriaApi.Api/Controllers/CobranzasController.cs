@@ -1,0 +1,322 @@
+using System.Security.Claims;
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+namespace GaleriaApi.Api.Controllers;
+
+[ApiController]
+[Route("api/cobranzas")]
+[Authorize(Policy = "AccessToken")]
+public sealed class CobranzasController : ControllerBase
+{
+    private readonly ICobranzaService _cobranzaService;
+
+    public CobranzasController(ICobranzaService cobranzaService)
+    {
+        _cobranzaService = cobranzaService;
+    }
+
+    /// <summary>Registra un pago (cobro) para una tienda.</summary>
+    [HttpPost]
+    public async Task<ActionResult<CobranzaResultDto>> RegistrarPago(
+        [FromBody] RegistrarCobranzaDto dto,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        var username = User.FindFirst(ClaimTypes.Name)?.Value
+                    ?? User.FindFirst("username")?.Value
+                    ?? "sistema";
+
+        try
+        {
+            var result = await _cobranzaService.RegistrarPagoAsync(
+                usuarioId, empresaId, dto, username, cancellationToken);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>Lista los movimientos de una tienda, opcionalmente filtrados por grupo.</summary>
+    [HttpGet("movimientos")]
+    public async Task<ActionResult<IReadOnlyList<MovimientoDto>>> ListarMovimientos(
+        [FromQuery] string tienda,
+        [FromQuery] string? grupo,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ListarMovimientosAsync(
+                usuarioId, empresaId, tienda.Trim(), grupo?.Trim(), cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Busca un movimiento por número de recibo para reimprimir.</summary>
+    [HttpGet("movimientos/recibo/{recibo}")]
+    public async Task<ActionResult<MovimientoDto>> ObtenerPorRecibo(
+        string recibo,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var item = await _cobranzaService.ObtenerPorReciboAsync(
+                usuarioId, empresaId, recibo, cancellationToken);
+
+            return item is null
+                ? NotFound(new { message = $"No se encontró el recibo '{recibo}'." })
+                : Ok(item);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>DNI principal (Padron) + DNIs usados en cobros anteriores para la tienda.</summary>
+    [HttpGet("dnis-tienda")]
+    public async Task<ActionResult<IReadOnlyList<DniTiendaDto>>> ObtenerDnisTienda(
+        [FromQuery] string tienda,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerDnisTiendaAsync(
+                usuarioId, empresaId, tienda.Trim(), cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Estado de cuenta combinado: cargos (CtaCte) + cobros (Movimiento).</summary>
+    [HttpGet("estado-cuenta")]
+    public async Task<ActionResult<IReadOnlyList<EstadoCuentaLineaDto>>> ObtenerEstadoCuenta(
+        [FromQuery] string tienda,
+        [FromQuery] int reg,
+        [FromQuery] string grupo,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        if (string.IsNullOrWhiteSpace(grupo))
+            return BadRequest(new { message = "El parámetro 'grupo' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerEstadoCuentaAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, grupo.Trim(), cancellationToken);
+            return Ok(items);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Estado de cuenta filtrado por DNI (FoxPro: Ver Alquileres / Ver Deudas del Cliente).</summary>
+    [HttpGet("estado-cuenta-dni")]
+    public async Task<ActionResult<IReadOnlyList<EstadoCuentaLineaDto>>> ObtenerEstadoCuentaPorDni(
+        [FromQuery] string dni,
+        [FromQuery] string? tienda,
+        [FromQuery] string grupo = "ALQUILER",
+        [FromQuery] bool soloTienda = true,
+        [FromQuery] bool incluirAnulados = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(dni))
+            return BadRequest(new { message = "El parámetro 'dni' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerEstadoCuentaPorDniAsync(
+                usuarioId, empresaId, dni.Trim(), tienda?.Trim() ?? string.Empty,
+                grupo, soloTienda, incluirAnulados, cancellationToken);
+            return Ok(items);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpGet("sobre")]
+    public async Task<ActionResult<SobreDto>> ObtenerSobre(
+        [FromQuery] string tienda,
+        [FromQuery] int reg,
+        [FromQuery] bool incluirAnulados = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var data = await _cobranzaService.ObtenerSobreAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, incluirAnulados, cancellationToken);
+            return Ok(data);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Historial de cobros registrados con filtros opcionales.</summary>
+    [HttpGet("historial")]
+    public async Task<ActionResult<IReadOnlyList<HistorialCobranzaItemDto>>> ObtenerHistorial(
+        [FromQuery] string? tienda,
+        [FromQuery] string? piso,
+        [FromQuery] string? busqueda,
+        [FromQuery] string? grupo,
+        [FromQuery] DateTime? fechaDesde,
+        [FromQuery] DateTime? fechaHasta,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerHistorialAsync(
+                usuarioId, empresaId,
+                string.IsNullOrWhiteSpace(tienda)   ? null : tienda.Trim(),
+                string.IsNullOrWhiteSpace(piso)     ? null : piso.Trim(),
+                string.IsNullOrWhiteSpace(busqueda) ? null : busqueda.Trim(),
+                string.IsNullOrWhiteSpace(grupo)    ? null : grupo.Trim(),
+                fechaDesde, fechaHasta,
+                cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Tiendas con saldo neto de deuda pendiente (FoxPro: botón DEUDORES).
+    /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
+    /// </summary>
+    [HttpGet("deudores")]
+    public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
+        [FromQuery] string? grupo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerDeudoresAsync(
+                usuarioId, empresaId,
+                string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim(),
+                cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Anula un recibo: marca Estado=0 y revierte SituacionActual.</summary>
+    [HttpDelete("recibo/{recibo}")]
+    public async Task<ActionResult<AnulacionResultDto>> AnularRecibo(
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        var usuario = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+                   ?? User.FindFirst("username")?.Value
+                   ?? "sistema";
+
+        try
+        {
+            var result = await _cobranzaService.AnularReciboAsync(
+                usuarioId, empresaId, recibo, usuario, cancellationToken);
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
+    {
+        usuarioId = 0;
+        empresaId = 0;
+        error = Unauthorized();
+
+        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var empresaIdClaim = User.FindFirst("empresa_id")?.Value;
+
+        if (!int.TryParse(userIdClaim, out usuarioId) || !int.TryParse(empresaIdClaim, out empresaId))
+            return false;
+
+        return true;
+    }
+}

@@ -80,6 +80,30 @@ public sealed class SituacionActualController : ControllerBase
         }
     }
 
+    [HttpGet("reg/{reg:int}")]
+    public async Task<ActionResult<IReadOnlyList<SituacionActualDto>>> GetByReg(int reg, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        if (reg <= 0)
+        {
+            return BadRequest(new { message = "El reg debe ser un número mayor a 0." });
+        }
+
+        try
+        {
+            var items = await _situacionService.ListarPorRegAsync(usuarioId, empresaId, reg, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

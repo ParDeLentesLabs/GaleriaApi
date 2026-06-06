@@ -1,0 +1,19 @@
+namespace GaleriaApi.Application.Dtos;
+
+public sealed class MovimientoDto
+{
+    public int Id { get; init; }
+    public string? Recibo { get; init; }
+    public DateTime? Fecha { get; init; }
+    public string? Op { get; init; }
+    public string? Concepto { get; init; }
+    public string? Grupo { get; init; }
+    public decimal? MontoS { get; init; }
+    public decimal? MontoD { get; init; }
+    public string? Moneda { get; init; }
+    public decimal? TC { get; init; }
+    public string? Afiliado { get; init; }
+    public string? Obs { get; init; }
+    public bool Estado { get; init; }
+    public DateTime FechaCreacion { get; init; }
+}

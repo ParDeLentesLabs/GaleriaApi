@@ -22,6 +22,7 @@ public sealed class Padron
     public string? NumeroCarnet { get; set; }
     public string? Observaciones { get; set; }
     public decimal? Metraje { get; set; }
+    public decimal? PagoMensual { get; set; }
     public DateTime? FechaInicio { get; set; }
     public DateTime? FechaFin { get; set; }
     public decimal? NumeroMeses { get; set; }
@@ -32,4 +33,5 @@ public sealed class Padron
     public string? CancelaMantenimiento { get; set; }
     public string? Upe { get; set; }
     public bool Activo { get; set; }
+    public int? TiendaId { get; set; }
 }
