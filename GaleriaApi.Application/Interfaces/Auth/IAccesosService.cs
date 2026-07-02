@@ -17,5 +17,6 @@ public interface IAccesosService
     Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, int? actorUsuarioId = null);
     Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null);
     Task<ApiResponse<string>> RevocarGaleriaDeUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null);
+    Task<ApiResponse<List<EmpresaDto>>> ListarEmpresasActivasAsync();
     Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarAuditoriaAsync(int? actorUsuarioId = null, string? accion = null, DateTime? desdeUtc = null, DateTime? hastaUtc = null, int take = 100);
 }

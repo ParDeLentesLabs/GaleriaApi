@@ -1,5 +1,32 @@
 namespace GaleriaApi.Application.Dtos;
 
+public sealed class PadronLuzItemDto
+{
+    public string  Puesto           { get; set; } = string.Empty;
+    public string  PisoNombre       { get; set; } = string.Empty;
+    public string  Nombre           { get; set; } = string.Empty;
+    public int     Reg              { get; set; }
+    public string  Situacion        { get; set; } = string.Empty;
+    public decimal LecturaAnterior  { get; set; }
+    public decimal LecturaActual    { get; set; }
+    public decimal Consumo          { get; set; }
+    public decimal Luz              { get; set; }
+    public string  MarcaLuz         { get; set; } = string.Empty;
+}
+
+public sealed class ActualizarLecturaLineaDto
+{
+    public string  Puesto          { get; set; } = string.Empty;
+    public decimal LecturaActual   { get; set; }
+}
+
+public sealed class ActualizarLecturasDto
+{
+    public decimal Factor  { get; set; } = 1m;
+    public List<ActualizarLecturaLineaDto> Lineas { get; set; } = [];
+}
+
+
 public sealed class GastoMantenimientoItemDto
 {
     public string  Puesto     { get; set; } = string.Empty;

@@ -2,6 +2,7 @@ using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Infrastructure.External;
 using GaleriaApi.Infrastructure.Repositories.Auth;
 using GaleriaApi.Infrastructure.Repositories;
 using GaleriaApi.Infrastructure.Security;
@@ -35,6 +36,21 @@ public static class DependencyInjection
         services.AddScoped<IInquilinoRepository, InquilinoRepository>();
         services.AddScoped<IGastoMantenimientoRepository, GastoMantenimientoRepository>();
         services.AddScoped<IGastosRepository, GastosRepository>();
+        services.AddScoped<ITipoCambioRepository, TipoCambioRepository>();
+        services.AddScoped<IExternalTipoCambioClient, PeruApiTipoCambioClient>();
+        services.AddScoped<IConstanteRepository, ConstanteRepository>();
+        services.AddScoped<ISerieReciboRepository, SerieReciboRepository>();
+        services.AddScoped<IReportesRepository, ReportesRepository>();
+        services.AddScoped<IImpuestosRepository, ImpuestosRepository>();
+        services.AddScoped<IConceptoEgresoRepository, ConceptoEgresoRepository>();
+        services.AddScoped<IDescuentoRepository, DescuentoRepository>();
+
+        // HttpClient para consumir peruapi.com (tipo de cambio SUNAT)
+        services.AddHttpClient("PeruApi", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.DefaultRequestHeaders.Add("Accept", "application/json");
+        });
 
         services.AddSingleton<IPasswordHasher, PasswordHasher>();
         services.AddSingleton<IJwtTokenGenerator>(sp => new JwtTokenGenerator(

@@ -116,6 +116,8 @@ public interface ICobranzaRepository
         string? grupo,
         DateTime? fechaDesde,
         DateTime? fechaHasta,
+        string? tipoOp = "I",
+        string? usuario = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

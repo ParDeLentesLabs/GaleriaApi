@@ -37,6 +37,68 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [HttpGet("paged")]
+    public async Task<ActionResult<PadronPagedResponseDto>> GetPaged(
+        [FromQuery] string? busqueda,
+        [FromQuery] string? piso,
+        [FromQuery] bool incluirInactivas = true,
+        [FromQuery] bool soloMostrarActuales = false,
+        [FromQuery] string? orderMode = "TIENDA",
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var response = await _padronService.ListarPaginadoPorEmpresaAsync(
+                usuarioId,
+                empresaId,
+                busqueda,
+                piso,
+                incluirInactivas,
+                soloMostrarActuales,
+                orderMode,
+                page,
+                pageSize,
+                cancellationToken);
+
+            return Ok(response);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpGet("buscar-pendiente")]
+    public async Task<ActionResult<PadronDto?>> GetPendiente([FromQuery] string puesto, [FromQuery] string dni, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        if (string.IsNullOrWhiteSpace(puesto) || string.IsNullOrWhiteSpace(dni))
+        {
+            return BadRequest(new { message = "Puesto y DNI son obligatorios." });
+        }
+
+        try
+        {
+            var item = await _padronService.ObtenerPendienteAsync(usuarioId, empresaId, puesto, dni, cancellationToken);
+            return Ok(item);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpPost]
     public async Task<ActionResult> Create([FromBody] PadronSaveDto dto, CancellationToken cancellationToken)
     {
@@ -143,6 +205,82 @@ public sealed class PadronController : ControllerBase
         catch (UnauthorizedAccessException)
         {
             return Forbid();
+        }
+    }
+
+    [HttpGet("para-gestionar")]
+    public async Task<ActionResult<IReadOnlyList<PadronGestionItemDto>>> GetParaGestionar(CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var items = await _padronService.ListarParaGestionAsync(usuarioId, empresaId, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPatch("{padronId:int}/pago-mensual")]
+    public async Task<ActionResult> UpdatePagoMensual(int padronId, [FromBody] PadronPagoMensualDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var updated = await _padronService.ActualizarPagoMensualAsync(usuarioId, empresaId, padronId, dto.PagoMensual, dto.Moneda, cancellationToken);
+            if (!updated)
+            {
+                return NotFound(new { message = "Registro no encontrado." });
+            }
+
+            return Ok(new { success = true });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPatch("{padronId:int}/situacion")]
+    public async Task<ActionResult> UpdateSituacion(int padronId, [FromBody] PadronSituacionUpdateDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        if (dto is null || string.IsNullOrWhiteSpace(dto.Situacion))
+        {
+            return BadRequest(new { message = "Situacion es obligatoria." });
+        }
+
+        try
+        {
+            var updated = await _padronService.ActualizarSituacionAsync(usuarioId, empresaId, padronId, dto.Situacion, cancellationToken);
+            if (!updated)
+            {
+                return NotFound(new { message = "Registro no encontrado." });
+            }
+
+            return Ok(new { success = true });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
     }
 

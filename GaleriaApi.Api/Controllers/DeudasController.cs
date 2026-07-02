@@ -42,6 +42,75 @@ public sealed class DeudasController : ControllerBase
         }
     }
 
+    [HttpPost("varias")]
+    public async Task<ActionResult> GenerarVarias([FromBody] GenerarDeudasVariasDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out _, out var empresaId, out var error))
+            return error;
+
+        if (dto is null)
+            return BadRequest(new { message = "Datos requeridos." });
+
+        try
+        {
+            var count = await _deudaService.GenerarDeudasVariasAsync(empresaId, dto, cancellationToken);
+            return Ok(new { insertadas = count, message = $"Se generaron {count} deuda(s) varias correctamente." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("arbitrios")]
+    public async Task<ActionResult> GenerarArbitrios([FromBody] GenerarArbitriosDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out _, out var empresaId, out var error))
+            return error;
+
+        if (dto is null || dto.Lineas.Count == 0)
+            return BadRequest(new { message = "Debe incluir al menos una línea de arbitrio." });
+
+        try
+        {
+            var count = await _deudaService.GenerarArbitriosAsync(empresaId, dto, cancellationToken);
+            return Ok(new { insertadas = count, message = $"Se generaron {count} arbitrio(s) correctamente." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpGet("ctacte/buscar")]
+    public async Task<ActionResult> BuscarCtaCteRango(
+        [FromQuery] string reciboDesde,
+        [FromQuery] string reciboHasta,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out _, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(reciboDesde) || string.IsNullOrWhiteSpace(reciboHasta))
+            return BadRequest(new { message = "Debe indicar reciboDesde y reciboHasta." });
+
+        var rows = await _deudaService.BuscarCtaCteRangoAsync(empresaId, reciboDesde.Trim(), reciboHasta.Trim(), cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpDelete("ctacte")]
+    public async Task<ActionResult> EliminarCtaCte([FromBody] EliminarCtaCteDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out _, out var empresaId, out var error))
+            return error;
+
+        if (dto is null || dto.Ids.Count == 0)
+            return BadRequest(new { message = "Debe enviar al menos un Id a eliminar." });
+
+        var eliminados = await _deudaService.EliminarCtaCteAsync(empresaId, dto.Ids, cancellationToken);
+        return Ok(new { eliminados, message = $"Se eliminaron {eliminados} registro(s) de CtaCte." });
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0;

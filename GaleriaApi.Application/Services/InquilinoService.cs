@@ -10,11 +10,13 @@ public sealed class InquilinoService : IInquilinoService
 {
     private readonly IInquilinoRepository _inquilinoRepository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly IPadronRepository _padronRepository;
 
-    public InquilinoService(IInquilinoRepository inquilinoRepository, IEmpresaRepository empresaRepository)
+    public InquilinoService(IInquilinoRepository inquilinoRepository, IEmpresaRepository empresaRepository, IPadronRepository padronRepository)
     {
         _inquilinoRepository = inquilinoRepository;
         _empresaRepository = empresaRepository;
+        _padronRepository = padronRepository;
     }
 
     public async Task<IReadOnlyList<InquilinoDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -47,6 +49,86 @@ public sealed class InquilinoService : IInquilinoService
     {
         await ValidarAccesoAsync(usuarioId, empresaId);
         return await _inquilinoRepository.EliminarAsync(empresaId, inquilinoId, cancellationToken);
+    }
+
+    public async Task<int> SincronizarDesdePadronAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+
+        var existentes = await _inquilinoRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
+        var padron = await _padronRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
+        var creados = 0;
+
+        foreach (var registro in padron)
+        {
+            var nombre = registro.Nombre?.Trim();
+            if (string.IsNullOrWhiteSpace(nombre))
+                continue;
+
+            if (string.Equals(nombre, "LIBRE", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (existenInquilinoParecido(registro, existentes))
+                continue;
+
+            var dto = new InquilinoSaveDto
+            {
+                Nombre = nombre,
+                Situacion = string.IsNullOrWhiteSpace(registro.Situacion) ? "ACTUAL" : registro.Situacion.Trim(),
+                Ruc = registro.Ruc?.Trim(),
+                Dni = registro.Dni?.Trim(),
+                RepresentanteLegal = registro.RepresentanteLegal?.Trim(),
+                Telefono = registro.Telefono?.Trim(),
+                Celular = registro.Celular?.Trim(),
+                Fax = registro.Fax?.Trim(),
+                Direccion = registro.Direccion?.Trim(),
+                Activo = registro.Activo ? "S" : "N",
+                Observaciones = $"Sincronizado desde padrón: {registro.Puesto}" 
+            };
+
+            await _inquilinoRepository.CrearAsync(empresaId, MapToEntity(dto), cancellationToken);
+            creados++;
+        }
+
+        return creados;
+    }
+
+    private static bool existenInquilinoParecido(Padron registro, IReadOnlyList<Inquilino> existentes)
+    {
+        var nombrePadron = NormalizarTexto(registro.Nombre);
+        var rucPadron = registro.Ruc?.Trim();
+        var dniPadron = registro.Dni?.Trim();
+
+        foreach (var item in existentes)
+        {
+            if (!string.IsNullOrWhiteSpace(rucPadron) && !string.IsNullOrWhiteSpace(item.Ruc) &&
+                string.Equals(item.Ruc.Trim(), rucPadron, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(dniPadron) && !string.IsNullOrWhiteSpace(item.Dni) &&
+                string.Equals(item.Dni.Trim(), dniPadron, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(nombrePadron) &&
+                string.Equals(NormalizarTexto(item.Nombre), nombrePadron, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizarTexto(string? texto)
+    {
+        if (string.IsNullOrWhiteSpace(texto))
+            return string.Empty;
+
+        return string.Join(" ", texto.Trim().ToUpperInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
     private async Task ValidarAccesoAsync(int usuarioId, int empresaId)

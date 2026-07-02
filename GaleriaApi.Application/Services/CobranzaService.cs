@@ -29,8 +29,8 @@ public sealed class CobranzaService : ICobranzaService
         if (string.IsNullOrWhiteSpace(dto.Tienda))
             throw new ArgumentException("La tienda es obligatoria.");
 
-        if (dto.Monto <= 0)
-            throw new ArgumentException("El monto debe ser mayor a cero.");
+        if (dto.Monto < 0)
+            throw new ArgumentException("El monto no puede ser negativo.");
 
         var grupoValido = dto.Grupo?.ToUpperInvariant();
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
@@ -196,11 +196,13 @@ public sealed class CobranzaService : ICobranzaService
         string? grupo,
         DateTime? fechaDesde,
         DateTime? fechaHasta,
+        string? tipoOp = "I",
+        string? usuario = null,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var items = await _cobranzaRepository.ObtenerHistorialAsync(
-            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, cancellationToken);
+            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario, cancellationToken);
         return items.Select(i => new HistorialCobranzaItemDto
         {
             MovimientoId = i.MovimientoId,

@@ -26,6 +26,51 @@ public sealed class PadronService : IPadronService
         return items.Select(MapToDto).ToList();
     }
 
+    public async Task<PadronPagedResponseDto> ListarPaginadoPorEmpresaAsync(
+        int usuarioId,
+        int empresaId,
+        string? busqueda,
+        string? piso,
+        bool incluirInactivas,
+        bool soloMostrarActuales,
+        string? orderMode,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var (items, totalCount, pisos) = await _padronRepository.ListarPaginadoPorEmpresaAsync(
+            empresaId,
+            busqueda,
+            piso,
+            incluirInactivas,
+            soloMostrarActuales,
+            orderMode,
+            page,
+            pageSize,
+            cancellationToken);
+
+        var totalPages = pageSize <= 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
+
+        return new PadronPagedResponseDto
+        {
+            Items = items.Select(MapToDto).ToList(),
+            TotalCount = totalCount,
+            Page = page < 1 ? 1 : page,
+            PageSize = pageSize < 1 ? 25 : pageSize,
+            TotalPages = totalPages,
+            Pisos = pisos
+        };
+    }
+
+    public async Task<PadronDto?> ObtenerPendienteAsync(int usuarioId, int empresaId, string puesto, string dni, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var item = await _padronRepository.ObtenerPendienteAsync(empresaId, puesto, dni, cancellationToken);
+        return item is null ? null : MapToDto(item);
+    }
+
     public async Task<int> CrearAsync(int usuarioId, int empresaId, PadronSaveDto dto, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
@@ -38,6 +83,18 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.ActualizarAsync(empresaId, padronId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
     }
 
+    public async Task<bool> SincronizarPagoMensualAsync(int usuarioId, int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        return await _padronRepository.ActualizarPagoMensualPorTiendaIdAsync(empresaId, tiendaId, pagoMensual, moneda, cancellationToken);
+    }
+
+    public async Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        return await _padronRepository.ActualizarPagoMensualPorPadronIdAsync(empresaId, padronId, pagoMensual, moneda, cancellationToken);
+    }
+
     public async Task<bool> EliminarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
@@ -48,6 +105,32 @@ public sealed class PadronService : IPadronService
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         return await _padronRepository.RenovarAsync(empresaId, padronId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PadronGestionItemDto>> ListarParaGestionAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var items = await _padronRepository.ListarParaGestionAsync(empresaId, cancellationToken);
+        return items.Select(x => new PadronGestionItemDto
+        {
+            PadronId = x.PadronId,
+            Puesto = x.Puesto,
+            Nombre = x.Nombre,
+            Situacion = x.Situacion,
+            PisoNombre = x.PisoNombre,
+            PisoOrden = x.PisoOrden
+        }).ToList();
+    }
+
+    public async Task<bool> ActualizarSituacionAsync(int usuarioId, int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        if (!new[] { "ACTUAL", "LIBRE", "VENCIDO" }.Contains(situacion, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Situacion inválida. Valores permitidos: ACTUAL, LIBRE, VENCIDO.");
+        }
+
+        return await _padronRepository.ActualizarSituacionAsync(empresaId, padronId, situacion.ToUpperInvariant(), cancellationToken);
     }
 
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
@@ -91,6 +174,7 @@ public sealed class PadronService : IPadronService
             Moneda = item.Moneda,
             Libre = item.Libre,
             TiendaId = item.TiendaId,
+            InquilinoId = item.InquilinoId,
             CancelaAlquiler = item.CancelaAlquiler,
             CancelaMantenimiento = item.CancelaMantenimiento,
             Upe = item.Upe,
@@ -158,7 +242,8 @@ public sealed class PadronService : IPadronService
             Moneda = dto.Moneda,
             Libre = dto.Libre,
             Upe = dto.Upe,
-            TiendaId = tiendaId
+            TiendaId = tiendaId,
+            InquilinoId = dto.InquilinoId
         };
     }
 

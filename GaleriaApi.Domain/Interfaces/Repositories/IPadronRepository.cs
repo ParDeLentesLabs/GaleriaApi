@@ -5,8 +5,23 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 public interface IPadronRepository
 {
     Task<IReadOnlyList<Padron>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos)> ListarPaginadoPorEmpresaAsync(
+        int empresaId,
+        string? busqueda,
+        string? piso,
+        bool incluirInactivas,
+        bool soloMostrarActuales,
+        string? orderMode,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+    Task<Padron?> ObtenerPendienteAsync(int empresaId, string puesto, string dni, CancellationToken cancellationToken = default);
     Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarAsync(int empresaId, int padronId, PadronSaveModel model, CancellationToken cancellationToken = default);
+    Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
+    Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
     Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default);
+    Task<bool> ActualizarSituacionAsync(int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default);
 }

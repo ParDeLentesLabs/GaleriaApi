@@ -1,0 +1,108 @@
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GaleriaApi.Api.Controllers;
+
+[ApiController]
+[Route("api/reportes")]
+[Authorize(Policy = "AccessToken")]
+public sealed class ReportesController : ControllerBase
+{
+    private readonly IReportesService _service;
+    public ReportesController(IReportesService service) => _service = service;
+
+    /// <summary>Movimiento de Caja (ingresos del periodo).</summary>
+    [HttpGet("movimiento-caja")]
+    public async Task<ActionResult<IReadOnlyList<MovimientoCajaDto>>> MovimientoCaja(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        [FromQuery] string? grupo,
+        CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerMovimientoCajaAsync(empresaId, fechaDesde, fechaHasta, grupo, ct));
+    }
+
+    /// <summary>Listado de recibos anulados.</summary>
+    [HttpGet("recibos-anulados")]
+    public async Task<ActionResult<IReadOnlyList<ReciboAnuladoDto>>> RecibosAnulados(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerRecibosAnuladosAsync(empresaId, fechaDesde, fechaHasta, ct));
+    }
+
+    /// <summary>Fechas de vencimiento de contratos/padron.</summary>
+    [HttpGet("fechas-vencimiento")]
+    public async Task<ActionResult<IReadOnlyList<FechaVencimientoDto>>> FechasVencimiento(
+        [FromQuery] int? diasAnticipacion,
+        [FromQuery] bool soloProximos = true,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerFechasVencimientoAsync(empresaId, diasAnticipacion, soloProximos, ct));
+    }
+
+    /// <summary>Detallado de gastos (egresos).</summary>
+    [HttpGet("detalle-gastos")]
+    public async Task<ActionResult<IReadOnlyList<DetalleGastoDto>>> DetalleGastos(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerDetalleGastosAsync(empresaId, fechaDesde, fechaHasta, ct));
+    }
+
+    /// <summary>Deudas de mantenimiento pendientes.</summary>
+    [HttpGet("deudas-mantenimiento")]
+    public async Task<ActionResult<IReadOnlyList<DeudaMantenimientoDto>>> DeudasMantenimiento(
+        [FromQuery] string? piso,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerDeudasMantenimientoAsync(empresaId, piso, ct));
+    }
+
+    /// <summary>Reporte de egresos de caja (Op=EC).</summary>
+    [HttpGet("egreso-caja")]
+    public async Task<ActionResult<IReadOnlyList<MovimientoCajaDto>>> EgresoCaja(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        [FromQuery] string? concepto,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerEgresoCajaAsync(empresaId, fechaDesde, fechaHasta, concepto, ct));
+    }
+
+    /// <summary>Acumulado de ingresos agrupado por mes y grupo (FoxPro: acumulado_in.scx).</summary>
+    [HttpGet("acumulado-ingresos")]
+    public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoIngresos(
+        [FromQuery] int? anio,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct));
+    }
+
+    /// <summary>Acumulado de egresos agrupado por mes y grupo (FoxPro: acumulado.scx).</summary>
+    [HttpGet("acumulado-egresos")]
+    public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoEgresos(
+        [FromQuery] int? anio,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerAcumuladoEgresosAsync(empresaId, anio, ct));
+    }
+
+    private bool TryGetEmpresaId(out int empresaId)
+    {
+        empresaId = 0;
+        return int.TryParse(User.FindFirst("empresa_id")?.Value, out empresaId);
+    }
+}

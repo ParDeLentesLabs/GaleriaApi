@@ -63,14 +63,15 @@ public sealed class AccesosService : IAccesosService
         try
         {
             var usuarios = await _usuarioRepository.ListarAsync();
-            var resultado = new List<UsuarioDto>(usuarios.Count);
 
-            foreach (var usuario in usuarios)
+            // Carga roles de todos los usuarios en paralelo para evitar N+1 secuencial.
+            var rolesTasks = usuarios.Select(u => _rolRepository.ListarPorUsuarioAsync(u.UsuarioId));
+            var todosLosRoles = await Task.WhenAll(rolesTasks);
+
+            var resultado = usuarios.Zip(todosLosRoles, (usuario, roles) =>
             {
-                var roles = await _rolRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
                 var isSuperAdminByRole = roles.Any(r => string.Equals(r.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
-
-                resultado.Add(new UsuarioDto
+                return new UsuarioDto
                 {
                     UsuarioId = usuario.UsuarioId,
                     Nombre = usuario.Nombre,
@@ -84,8 +85,8 @@ public sealed class AccesosService : IAccesosService
                     IsProtectedSystemUser = usuario.IsProtectedSystemUser,
                     FechaCreacion = usuario.FechaCreacion,
                     Roles = roles.Select(r => r.Name).ToList()
-                });
-            }
+                };
+            }).ToList();
 
             return ApiResponse<List<UsuarioDto>>.SuccessResponse(resultado);
         }
@@ -93,6 +94,32 @@ public sealed class AccesosService : IAccesosService
         {
             _logger.LogError(ex, "Error listando usuarios de accesos");
             return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ex.Message]);
+        }
+    }
+
+    public async Task<ApiResponse<List<EmpresaDto>>> ListarEmpresasActivasAsync()
+    {
+        try
+        {
+            var empresas = await _empresaRepository.ListarActivasAsync();
+            var data = empresas.Select(e => new EmpresaDto
+            {
+                EmpresaId = e.EmpresaId,
+                RazonSocial = e.RazonSocial,
+                NombreComercial = e.NombreComercial,
+                Ruc = e.Ruc,
+                Direccion = e.Direccion,
+                Telefono = e.Telefono,
+                Email = e.Email,
+                Logo = e.Logo
+            }).ToList();
+
+            return ApiResponse<List<EmpresaDto>>.SuccessResponse(data);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando empresas activas");
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando empresas", [ex.Message]);
         }
     }
 

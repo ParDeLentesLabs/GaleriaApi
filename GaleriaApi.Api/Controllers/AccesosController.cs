@@ -134,6 +134,13 @@ public sealed class AccesosController : ControllerBase
         return response.Success ? Ok(response) : BadRequest(response);
     }
 
+    [HttpGet("empresas")]
+    public async Task<ActionResult<ApiResponse<List<EmpresaDto>>>> ListarEmpresasActivas()
+    {
+        var response = await _accesosService.ListarEmpresasActivasAsync();
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
     [HttpGet("auditoria")]
     public async Task<ActionResult<ApiResponse<List<AuditoriaSeguridadDto>>>> ListarAuditoria(
         [FromQuery] int? actorUsuarioId = null,
