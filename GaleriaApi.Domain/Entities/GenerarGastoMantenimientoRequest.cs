@@ -20,3 +20,17 @@ public sealed class GenerarGastoMantenimientoRequest
     public int       NumeroInicial   { get; set; }
     public IReadOnlyList<GenerarGastoMantenimientoLinea> Lineas { get; set; } = [];
 }
+
+public sealed class PadronLuzItem
+{
+    public string  Puesto          { get; set; } = string.Empty;
+    public string  PisoNombre      { get; set; } = string.Empty;
+    public string  Nombre          { get; set; } = string.Empty;
+    public int     Reg             { get; set; }
+    public string  Situacion       { get; set; } = string.Empty;
+    public decimal LecturaAnterior { get; set; }
+    public decimal LecturaActual   { get; set; }
+    public decimal Consumo         { get; set; }
+    public decimal Luz             { get; set; }
+    public string  MarcaLuz        { get; set; } = string.Empty;
+}

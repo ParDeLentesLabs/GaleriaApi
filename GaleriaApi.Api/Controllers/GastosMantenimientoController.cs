@@ -75,6 +75,25 @@ public sealed class GastosMantenimientoController : ControllerBase
         }
     }
 
+    /// <summary>Padrón activo con lecturas de energía eléctrica.</summary>
+    [HttpGet("padron-luz")]
+    public async Task<ActionResult<IReadOnlyList<PadronLuzItemDto>>> GetPadronLuz(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        var items = await _service.ObtenerPadronConLecturasAsync(empresaId, ct);
+        return Ok(items);
+    }
+
+    /// <summary>Actualiza lecturas actuales en dbo.Padron (recalcula Consumo y Luz).</summary>
+    [HttpPut("lecturas")]
+    public async Task<ActionResult> ActualizarLecturas([FromBody] ActualizarLecturasDto dto, CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        if (dto.Lineas.Count == 0) return BadRequest(new { message = "No hay lecturas para guardar." });
+        await _service.ActualizarLecturasAsync(empresaId, dto, ct);
+        return Ok(new { message = "Lecturas guardadas correctamente." });
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0; empresaId = 0; error = Unauthorized();

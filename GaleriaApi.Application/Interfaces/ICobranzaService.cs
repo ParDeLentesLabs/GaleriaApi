@@ -68,6 +68,8 @@ public interface ICobranzaService
         string? grupo,
         DateTime? fechaDesde,
         DateTime? fechaHasta,
+        string? tipoOp = "I",
+        string? usuario = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

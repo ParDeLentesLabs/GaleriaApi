@@ -1,0 +1,58 @@
+using GaleriaApi.Application.Dtos;
+using GaleriaApi.Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace GaleriaApi.Api.Controllers;
+
+[ApiController]
+[Route("api/series")]
+[Authorize(Policy = "AccessToken")]
+public sealed class SeriesController : ControllerBase
+{
+    private readonly ISerieReciboService _service;
+    public SeriesController(ISerieReciboService service) => _service = service;
+
+    [HttpGet]
+    public async Task<ActionResult<IReadOnlyList<SerieReciboDto>>> Listar(CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ListarAsync(empresaId, ct));
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<SerieReciboDto>> Crear([FromBody] CrearSerieReciboDto dto, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(dto.Codigo))
+            return BadRequest(new { message = "El código es obligatorio." });
+        try
+        {
+            var result = await _service.CrearAsync(empresaId, dto, ct);
+            return CreatedAtAction(nameof(Listar), new { }, result);
+        }
+        catch (Exception ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    [HttpPut("{serieId:int}")]
+    public async Task<ActionResult<SerieReciboDto>> Actualizar(int serieId, [FromBody] ActualizarSerieReciboDto dto, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        var result = await _service.ActualizarAsync(empresaId, serieId, dto, ct);
+        return Ok(result);
+    }
+
+    [HttpDelete("{serieId:int}")]
+    public async Task<IActionResult> Eliminar(int serieId, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        var ok = await _service.EliminarAsync(serieId, empresaId, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
+    private bool TryGetEmpresaId(out int empresaId)
+    {
+        empresaId = 0;
+        return int.TryParse(User.FindFirst("empresa_id")?.Value, out empresaId);
+    }
+}

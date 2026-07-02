@@ -57,4 +57,5 @@ public sealed class PadronSaveDto
     public string? Libre { get; init; }
     public string? Upe { get; init; }
     public int? TiendaId { get; init; }
+    public int? InquilinoId { get; init; }
 }

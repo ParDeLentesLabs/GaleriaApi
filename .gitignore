@@ -8,7 +8,7 @@
 *.suo
 *.userosscache
 *.sln.docstates
-
+Database/
 # VS Code
 .vscode/
 

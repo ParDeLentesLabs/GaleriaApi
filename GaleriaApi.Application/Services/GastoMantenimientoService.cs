@@ -77,4 +77,29 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
 
         return await _repo.GenerarDeudaAsync(empresaId, request, ct);
     }
+
+    public async Task<IReadOnlyList<PadronLuzItemDto>> ObtenerPadronConLecturasAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        var items = await _repo.ObtenerPadronConLecturasAsync(empresaId, ct);
+        return items.Select(i => new PadronLuzItemDto
+        {
+            Puesto          = i.Puesto,
+            PisoNombre      = i.PisoNombre,
+            Nombre          = i.Nombre,
+            Reg             = i.Reg,
+            Situacion       = i.Situacion,
+            LecturaAnterior = i.LecturaAnterior,
+            LecturaActual   = i.LecturaActual,
+            Consumo         = i.Consumo,
+            Luz             = i.Luz,
+            MarcaLuz        = i.MarcaLuz,
+        }).ToList();
+    }
+
+    public Task ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
+    {
+        var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
+        return _repo.ActualizarLecturasAsync(empresaId, dto.Factor, lineas, ct);
+    }
 }

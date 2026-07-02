@@ -142,7 +142,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             var movimientoId = (int)(await insertCmd.ExecuteScalarAsync(cancellationToken))!;
 
             // 6. UPDATE SituacionActual
-            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, grupo, monto, moneda, tipoCambio, cancellationToken);
+            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
             return (movimientoId, recibo);
@@ -502,6 +502,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         SqlTransaction transaction,
         int empresaId,
         string tienda,
+        int reg,
         string grupo,
         decimal monto,
         string moneda,
@@ -515,6 +516,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         // Solo actualizamos SituacionActual para ALQUILER (MANTENIMIENTO tiene TotalSoles)
         bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
+        var regParameter = reg > 0 ? (object)reg : DBNull.Value;
 
         if (esAlquiler)
         {
@@ -534,14 +536,35 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                               THEN ROUND((ACuenta + @MontoPago) * Meses / TotalDolares, 4)
                               ELSE 0 END
                 WHERE EmpresaId = @EmpresaId
-                  AND Tienda    = @Tienda;
+                  AND Tienda    = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg);
                 """;
 
             await using var cmd = new SqlCommand(sql, connection, transaction);
             cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             cmd.Parameters.AddWithValue("@Tienda", tienda);
+            cmd.Parameters.AddWithValue("@Reg", regParameter);
             cmd.Parameters.AddWithValue("@MontoPago", montoEnDolares);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+            const string updatePadronSql = """
+                UPDATE dbo.Padron
+                SET CancelaAlquiler = CASE
+                    WHEN ISNULL((SELECT SaldoDolares FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
+                    THEN 'CANCELADO'
+                    ELSE CancelaAlquiler
+                END
+                WHERE EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(Puesto)) = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg)
+                  AND ISNULL(Activo, '') <> 'N';
+                """;
+
+            await using var padronCmd = new SqlCommand(updatePadronSql, connection, transaction);
+            padronCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            padronCmd.Parameters.AddWithValue("@Tienda", tienda);
+            padronCmd.Parameters.AddWithValue("@Reg", regParameter);
+            await padronCmd.ExecuteNonQueryAsync(cancellationToken);
         }
         else
         {
@@ -550,14 +573,35 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 UPDATE dbo.SituacionActual
                 SET SaldoSoles = SaldoSoles - @MontoPago
                 WHERE EmpresaId = @EmpresaId
-                  AND Tienda    = @Tienda;
+                  AND Tienda    = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg);
                 """;
 
             await using var cmd = new SqlCommand(sql, connection, transaction);
             cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             cmd.Parameters.AddWithValue("@Tienda", tienda);
+            cmd.Parameters.AddWithValue("@Reg", regParameter);
             cmd.Parameters.AddWithValue("@MontoPago", moneda == "SOLES" ? monto : monto * tipoCambio);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+            const string updatePadronSql = """
+                UPDATE dbo.Padron
+                SET CancelaMantenimiento = CASE
+                    WHEN ISNULL((SELECT SaldoSoles FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
+                    THEN 'CANCELADO'
+                    ELSE CancelaMantenimiento
+                END
+                WHERE EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(Puesto)) = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg)
+                  AND ISNULL(Activo, '') <> 'N';
+                """;
+
+            await using var padronCmd = new SqlCommand(updatePadronSql, connection, transaction);
+            padronCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            padronCmd.Parameters.AddWithValue("@Tienda", tienda);
+            padronCmd.Parameters.AddWithValue("@Reg", regParameter);
+            await padronCmd.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 
@@ -974,8 +1018,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string? grupo,
         DateTime? fechaDesde,
         DateTime? fechaHasta,
+        string? tipoOp = "I",
+        string? usuario = null,
         CancellationToken cancellationToken = default)
     {
+        var op = string.IsNullOrWhiteSpace(tipoOp) ? "I" : tipoOp.Trim().ToUpperInvariant();
+
         const string sql = """
             SELECT
                 m.MovimientoId,
@@ -993,15 +1041,16 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 m.Estado
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
-              AND m.Op           = 'I'
+              AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
               AND (@Tienda     IS NULL OR LTRIM(RTRIM(m.Codigo)) = @Tienda)
               AND (@Piso       IS NULL OR LTRIM(RTRIM(m.Piso))   = @Piso)
               AND (@Grupo      IS NULL OR UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo)
               AND (@Busqueda   IS NULL OR
-                   LTRIM(RTRIM(m.DNI))     LIKE '%' + @Busqueda + '%' OR
+                   LTRIM(RTRIM(m.DNI))      LIKE '%' + @Busqueda + '%' OR
                    LTRIM(RTRIM(m.Afiliado)) LIKE '%' + @Busqueda + '%')
               AND (@FechaDesde IS NULL OR m.Fecha >= @FechaDesde)
               AND (@FechaHasta IS NULL OR m.Fecha <= @FechaHasta)
+              AND (@Usuario    IS NULL OR LTRIM(RTRIM(m.Usuario)) = @Usuario)
             ORDER BY m.Fecha DESC;
             """;
 
@@ -1010,12 +1059,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         await connection.OpenAsync(cancellationToken);
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@EmpresaId",  empresaId);
+        command.Parameters.AddWithValue("@TipoOp",     op);
         command.Parameters.AddWithValue("@Tienda",     string.IsNullOrWhiteSpace(tienda)   ? DBNull.Value : (object)tienda.Trim());
         command.Parameters.AddWithValue("@Piso",       string.IsNullOrWhiteSpace(piso)     ? DBNull.Value : (object)piso.Trim());
         command.Parameters.AddWithValue("@Busqueda",   string.IsNullOrWhiteSpace(busqueda) ? DBNull.Value : (object)busqueda.Trim());
         command.Parameters.AddWithValue("@Grupo",      string.IsNullOrWhiteSpace(grupo)    ? DBNull.Value : (object)grupo.ToUpperInvariant().Trim());
         command.Parameters.AddWithValue("@FechaDesde", fechaDesde.HasValue ? (object)fechaDesde.Value : DBNull.Value);
         command.Parameters.AddWithValue("@FechaHasta", fechaHasta.HasValue ? (object)fechaHasta.Value.Date.AddDays(1).AddTicks(-1) : DBNull.Value);
+        command.Parameters.AddWithValue("@Usuario",    string.IsNullOrWhiteSpace(usuario)  ? DBNull.Value : (object)usuario.Trim());
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -1106,7 +1157,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         var items = new List<DeudorItem>();
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         if (filtrarGrupo)
             command.Parameters.AddWithValue("@Grupo", grupoUp);

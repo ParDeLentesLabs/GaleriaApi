@@ -23,8 +23,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 ISNULL(p.Situacion,'') AS Situacion,
                 ISNULL(p.Reg, 0)      AS Reg,
                 ISNULL(p.Libre, '')   AS Libre
-            FROM dbo.Padron p
-            LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso pi WITH (NOLOCK) ON pi.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo,'') <> 'N'
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion,'')))) = 'ACTUAL'
@@ -61,7 +61,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             SELECT DISTINCT
                 LTRIM(RTRIM(CConcepto)) AS CConcepto,
                 LTRIM(RTRIM(Concepto))  AS Concepto
-            FROM dbo.CtaCte
+            FROM dbo.CtaCte WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
               AND CConcepto IS NOT NULL
@@ -91,15 +91,18 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
 
     public async Task<int> ObtenerProximoReciboAsync(int empresaId, CancellationToken ct = default)
     {
+        // NOLOCK avoids blocking concurrent reads on the large CtaCte table.
+        // Short timeout: frontend already defaults to 1 if this is slow.
         const string sql = """
             SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
-            FROM dbo.CtaCte
-            WHERE EmpresaId = @EmpresaId;
+            FROM dbo.CtaCte WITH (NOLOCK)
+            WHERE EmpresaId = @EmpresaId
+              AND ISNUMERIC(Recibo) = 1;
             """;
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
-        await using var cmd = new SqlCommand(sql, conn);
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 10 };
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         var result = await cmd.ExecuteScalarAsync(ct);
         return Convert.ToInt32(result);
@@ -110,7 +113,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     {
         const string sql = """
             SELECT LTRIM(RTRIM(Puesto)), ISNULL(MontoD, 0)
-            FROM dbo.CtaCte
+            FROM dbo.CtaCte WITH (NOLOCK)
             WHERE EmpresaId  = @EmpresaId
               AND LTRIM(RTRIM(Mes))      = @Mes
               AND Anno                   = @Anno
@@ -211,5 +214,97 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         }
 
         return inserted;
+    }
+
+    public async Task<IReadOnlyList<PadronLuzItem>> ObtenerPadronConLecturasAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                p.Puesto,
+                COALESCE(p.PisoTexto, pi.Nombre, '') AS PisoNombre,
+                p.Nombre,
+                ISNULL(p.Reg, 0) AS Reg,
+                ISNULL(p.Situacion, '') AS Situacion,
+                ISNULL(p.LecturaAnterior, 0) AS LecturaAnterior,
+                ISNULL(p.LecturaActual, 0)   AS LecturaActual,
+                ISNULL(p.Consumo, 0)         AS Consumo,
+                ISNULL(p.Luz, 0)             AS Luz,
+                ISNULL(p.MarcaLuz, '')       AS MarcaLuz
+            FROM dbo.Padron p
+            LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
+            WHERE p.EmpresaId = @EmpresaId
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+            ORDER BY p.Puesto;
+            """;
+
+        var items = new List<PadronLuzItem>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new PadronLuzItem
+            {
+                Puesto          = reader.GetString(0),
+                PisoNombre      = reader.GetString(1),
+                Nombre          = reader.GetString(2),
+                Reg             = reader.GetInt32(3),
+                Situacion       = reader.GetString(4),
+                LecturaAnterior = reader.GetDecimal(5),
+                LecturaActual   = reader.GetDecimal(6),
+                Consumo         = reader.GetDecimal(7),
+                Luz             = reader.GetDecimal(8),
+                MarcaLuz        = reader.GetString(9),
+            });
+        }
+        return items;
+    }
+
+    public async Task ActualizarLecturasAsync(
+        int empresaId, decimal factor,
+        IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
+        CancellationToken ct = default)
+    {
+        // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual
+        const string sql = """
+            UPDATE dbo.Padron SET
+                LecturaAnterior = LecturaActual,
+                LecturaActual   = @LecturaActual,
+                Consumo         = CASE WHEN @LecturaActual >= LecturaActual
+                                       THEN @LecturaActual - ISNULL(LecturaActual, 0)
+                                       ELSE 0 END,
+                Luz             = CASE WHEN @LecturaActual >= LecturaActual
+                                       THEN (@LecturaActual - ISNULL(LecturaActual, 0)) * @Factor
+                                       ELSE 0 END,
+                FechaModificacion = GETDATE()
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var tx = conn.BeginTransaction();
+        try
+        {
+            foreach (var (puesto, lActual) in lineas)
+            {
+                await using var cmd = new SqlCommand(sql, conn, tx);
+                cmd.Parameters.AddWithValue("@LecturaActual", lActual);
+                cmd.Parameters.AddWithValue("@Factor",        factor);
+                cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
+                cmd.Parameters.AddWithValue("@Puesto",        puesto);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
     }
 }

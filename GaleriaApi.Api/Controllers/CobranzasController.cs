@@ -223,6 +223,8 @@ public sealed class CobranzasController : ControllerBase
         [FromQuery] string? grupo,
         [FromQuery] DateTime? fechaDesde,
         [FromQuery] DateTime? fechaHasta,
+        [FromQuery] string? tipoOp = "I",
+        [FromQuery] string? usuario = null,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -237,6 +239,8 @@ public sealed class CobranzasController : ControllerBase
                 string.IsNullOrWhiteSpace(busqueda) ? null : busqueda.Trim(),
                 string.IsNullOrWhiteSpace(grupo)    ? null : grupo.Trim(),
                 fechaDesde, fechaHasta,
+                string.IsNullOrWhiteSpace(tipoOp)   ? "I"  : tipoOp.Trim().ToUpperInvariant(),
+                string.IsNullOrWhiteSpace(usuario)  ? null : usuario.Trim(),
                 cancellationToken);
             return Ok(items);
         }

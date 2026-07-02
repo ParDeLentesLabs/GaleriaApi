@@ -3,6 +3,7 @@ using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using System.Text;
 
 namespace GaleriaApi.Infrastructure.Repositories;
 
@@ -21,17 +22,17 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.Puesto,
                 p.Reg,
                 p.PisoId,
-                COALESCE(p.PisoTexto, piso.Nombre) AS PisoNombre,
+                CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre,
                 p.PisoTexto,
-                p.Nombre,
+                ISNULL(i.Nombre, p.Nombre) AS Nombre,
                 p.Situacion,
-                p.Ruc,
-                p.Dni,
-                p.RepresentanteLegal,
-                p.Telefono,
-                p.Celular,
-                p.Fax,
-                p.Direccion,
+                ISNULL(i.Ruc, p.Ruc) AS Ruc,
+                ISNULL(i.Dni, p.Dni) AS Dni,
+                ISNULL(i.RepresentanteLegal, p.RepresentanteLegal) AS RepresentanteLegal,
+                ISNULL(i.Telefono, p.Telefono) AS Telefono,
+                ISNULL(i.Celular, p.Celular) AS Celular,
+                ISNULL(i.Fax, p.Fax) AS Fax,
+                ISNULL(i.Direccion, p.Direccion) AS Direccion,
                 p.NumeroPartida,
                 p.NumeroCarnet,
                 p.Observaciones,
@@ -46,10 +47,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.CancelaAlquiler,
                 p.CancelaMantenimiento,
                 p.Upe,
+                p.InquilinoId,
                 p.TiendaId,
                 p.Activo AS ActivoRaw
-            FROM dbo.Padron p
-            LEFT JOIN dbo.Piso piso ON piso.PisoId = p.PisoId
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
             WHERE p.EmpresaId = @EmpresaId
             ORDER BY p.Puesto, p.Reg;
             """;
@@ -69,6 +72,277 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         }
 
         return items;
+    }
+
+    public async Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos)> ListarPaginadoPorEmpresaAsync(
+        int empresaId,
+        string? busqueda,
+        string? piso,
+        bool incluirInactivas,
+        bool soloMostrarActuales,
+        string? orderMode,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedOrderMode = string.IsNullOrWhiteSpace(orderMode)
+            ? "TIENDA"
+            : orderMode.Trim().ToUpperInvariant();
+
+        var where = new StringBuilder("WHERE p.EmpresaId = @EmpresaId");
+        if (!string.IsNullOrWhiteSpace(busqueda))
+        {
+            where.Append(" AND (UPPER(ISNULL(p.Puesto, '')) LIKE @Busqueda OR ISNULL(CONVERT(varchar(20), p.Reg), '') LIKE @Busqueda OR UPPER(ISNULL(i.Nombre, ISNULL(p.Nombre, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Ruc, ISNULL(p.Ruc, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Dni, ISNULL(p.Dni, ''))) LIKE @Busqueda OR UPPER(ISNULL(p.Situacion, '')) LIKE @Busqueda)");
+        }
+
+        if (!string.IsNullOrWhiteSpace(piso))
+        {
+            where.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, '')))) = @Piso");
+        }
+
+        if (!incluirInactivas)
+        {
+            where.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(p.Activo, '')))) NOT IN ('N', '0', 'FALSE')");
+        }
+
+        if (soloMostrarActuales)
+        {
+            where.Append(" AND UPPER(ISNULL(p.Situacion, '')) = 'ACTUAL'");
+        }
+
+        var orderBy = normalizedOrderMode switch
+        {
+            "INQUILINO" => "ORDER BY ISNULL(i.Nombre, ISNULL(p.Nombre, '')), ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)",
+            "PISO_TIENDA" => "ORDER BY ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, ''), ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)",
+            _ => "ORDER BY ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)"
+        };
+
+        var sanitizedPage = page < 1 ? 1 : page;
+        var sanitizedPageSize = pageSize < 1 ? 25 : Math.Min(pageSize, 200);
+        var countSql = $"""
+            SELECT COUNT(1)
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            {where};
+            """;
+
+        var dataSql = $"""
+            ;WITH Ranked AS (
+                SELECT
+                    p.PadronId,
+                    p.EmpresaId,
+                    p.Puesto,
+                    p.Reg,
+                    p.PisoId,
+                    CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre,
+                    p.PisoTexto,
+                    ISNULL(i.Nombre, p.Nombre) AS Nombre,
+                    p.Situacion,
+                    ISNULL(i.Ruc, p.Ruc) AS Ruc,
+                    ISNULL(i.Dni, p.Dni) AS Dni,
+                    ISNULL(i.RepresentanteLegal, p.RepresentanteLegal) AS RepresentanteLegal,
+                    ISNULL(i.Telefono, p.Telefono) AS Telefono,
+                    ISNULL(i.Celular, p.Celular) AS Celular,
+                    ISNULL(i.Fax, p.Fax) AS Fax,
+                    ISNULL(i.Direccion, p.Direccion) AS Direccion,
+                    p.NumeroPartida,
+                    p.NumeroCarnet,
+                    p.Observaciones,
+                    p.Metraje,
+                    p.PagoMensual,
+                    p.FechaInicio,
+                    p.FechaFin,
+                    p.NumeroMeses,
+                    p.Orden,
+                    p.Moneda,
+                    p.Libre,
+                    p.CancelaAlquiler,
+                    p.CancelaMantenimiento,
+                    p.Upe,
+                    p.InquilinoId,
+                    p.TiendaId,
+                    p.Activo AS ActivoRaw,
+                    ROW_NUMBER() OVER ({orderBy}) AS RowNum
+                FROM dbo.Padron p WITH (NOLOCK)
+                LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+                LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+                {where}
+            )
+            SELECT
+                PadronId,
+                EmpresaId,
+                Puesto,
+                Reg,
+                PisoId,
+                PisoNombre,
+                PisoTexto,
+                Nombre,
+                Situacion,
+                Ruc,
+                Dni,
+                RepresentanteLegal,
+                Telefono,
+                Celular,
+                Fax,
+                Direccion,
+                NumeroPartida,
+                NumeroCarnet,
+                Observaciones,
+                Metraje,
+                PagoMensual,
+                FechaInicio,
+                FechaFin,
+                NumeroMeses,
+                Orden,
+                Moneda,
+                Libre,
+                CancelaAlquiler,
+                CancelaMantenimiento,
+                Upe,
+                InquilinoId,
+                TiendaId,
+                ActivoRaw
+            FROM Ranked
+            WHERE RowNum BETWEEN @StartRow AND @EndRow
+            ORDER BY RowNum;
+            """;
+
+        var pisosSql = """
+            SELECT DISTINCT CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            WHERE p.EmpresaId = @EmpresaId
+            ORDER BY CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END;
+            """;
+
+        var items = new List<Padron>();
+        var pisos = new List<string>();
+        var totalCount = 0;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using (var command = new SqlCommand(countSql, connection))
+        {
+            command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+            if (!string.IsNullOrWhiteSpace(busqueda))
+            {
+                command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
+            }
+
+            if (!string.IsNullOrWhiteSpace(piso))
+            {
+                command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
+            }
+
+            var countResult = await command.ExecuteScalarAsync(cancellationToken);
+            totalCount = countResult is null || countResult == DBNull.Value ? 0 : Convert.ToInt32(countResult);
+        }
+
+        await using (var command = new SqlCommand(dataSql, connection))
+        {
+            command.Parameters.AddWithValue("@EmpresaId", empresaId);
+            command.Parameters.AddWithValue("@StartRow", (sanitizedPage - 1) * sanitizedPageSize + 1);
+            command.Parameters.AddWithValue("@EndRow", sanitizedPage * sanitizedPageSize);
+
+            if (!string.IsNullOrWhiteSpace(busqueda))
+            {
+                command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
+            }
+
+            if (!string.IsNullOrWhiteSpace(piso))
+            {
+                command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                items.Add(Map(reader));
+            }
+        }
+
+        await using (var command = new SqlCommand(pisosSql, connection))
+        {
+            command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(reader.GetOrdinal("PisoNombre")))
+                {
+                    pisos.Add(reader.GetString(reader.GetOrdinal("PisoNombre")));
+                }
+            }
+        }
+
+        return (items, totalCount, pisos.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    public async Task<Padron?> ObtenerPendienteAsync(int empresaId, string puesto, string dni, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TOP 1
+                p.PadronId,
+                p.EmpresaId,
+                p.Puesto,
+                p.Reg,
+                p.PisoId,
+                CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre,
+                p.PisoTexto,
+                ISNULL(i.Nombre, p.Nombre) AS Nombre,
+                p.Situacion,
+                ISNULL(i.Ruc, p.Ruc) AS Ruc,
+                ISNULL(i.Dni, p.Dni) AS Dni,
+                ISNULL(i.RepresentanteLegal, p.RepresentanteLegal) AS RepresentanteLegal,
+                ISNULL(i.Telefono, p.Telefono) AS Telefono,
+                ISNULL(i.Celular, p.Celular) AS Celular,
+                ISNULL(i.Fax, p.Fax) AS Fax,
+                ISNULL(i.Direccion, p.Direccion) AS Direccion,
+                p.NumeroPartida,
+                p.NumeroCarnet,
+                p.Observaciones,
+                p.Metraje,
+                p.PagoMensual,
+                p.FechaInicio,
+                p.FechaFin,
+                p.NumeroMeses,
+                p.Orden,
+                p.Moneda,
+                p.Libre,
+                p.CancelaAlquiler,
+                p.CancelaMantenimiento,
+                p.Upe,
+                p.InquilinoId,
+                p.TiendaId,
+                p.Activo AS ActivoRaw
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            WHERE p.EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Puesto, '')))) = @Puesto
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Dni, '')))) = @Dni
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.CancelaAlquiler, '')))) = 'PENDIENTE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Activo, '')))) NOT IN ('N', '0', 'FALSE')
+            ORDER BY p.PadronId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Puesto", puesto.Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("@Dni", dni.Trim().ToUpperInvariant());
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (await reader.ReadAsync(cancellationToken))
+        {
+            return Map(reader);
+        }
+
+        return null;
     }
 
     public async Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default)
@@ -133,7 +407,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Upe,
                 Observaciones1,
                 PisoTexto,
-                TiendaId
+                TiendaId,
+                InquilinoId
             )
             VALUES (
                 @Puesto,
@@ -194,7 +469,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @Upe,
                 @Observaciones1,
                 @PisoTexto,
-                @TiendaId
+                @TiendaId,
+                @InquilinoId
             );
             SELECT CAST(SCOPE_IDENTITY() AS int);
             """;
@@ -246,7 +522,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Upe = @Upe,
                 Activo = @Activo,
                 TiendaId = @TiendaId,
-                FechaModificacion = @FechaModificacion
+                FechaModificacion = @FechaModificacion,
+                InquilinoId = @InquilinoId
             WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
             """;
 
@@ -256,6 +533,50 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         await using var command = new SqlCommand(sql, connection);
         AddUpsertParameters(command, empresaId, model, isUpdate: true);
         command.Parameters.AddWithValue("@PadronId", padronId);
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Padron
+            SET PagoMensual = @PagoMensual,
+                Moneda = @Moneda
+            WHERE EmpresaId = @EmpresaId AND TiendaId = @TiendaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@TiendaId", tiendaId);
+        command.Parameters.AddWithValue("@PagoMensual", (object?)pagoMensual ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Moneda", (object?)moneda ?? DBNull.Value);
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
+    public async Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Padron
+            SET PagoMensual = @PagoMensual,
+                Moneda = @Moneda
+            WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+        command.Parameters.AddWithValue("@PagoMensual", (object?)pagoMensual ?? DBNull.Value);
+        command.Parameters.AddWithValue("@Moneda", (object?)moneda ?? DBNull.Value);
 
         var rows = await command.ExecuteNonQueryAsync(cancellationToken);
         return rows > 0;
@@ -427,6 +748,70 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return result is int id ? id : Convert.ToInt32(result);
     }
 
+    public async Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                p.PadronId,
+                p.Puesto,
+                ISNULL(ISNULL(i.Nombre, p.Nombre), '') AS Nombre,
+                ISNULL(p.Situacion, '') AS Situacion,
+                CASE WHEN p.PisoId IS NOT NULL
+                     THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50)))
+                     ELSE '' END AS PisoNombre,
+                COALESCE(piso.Numero, 0) AS PisoOrden
+            FROM dbo.Padron p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            WHERE p.EmpresaId = @EmpresaId
+              AND p.Situacion IN ('ACTUAL', 'LIBRE')
+            ORDER BY PisoOrden, p.Puesto;
+            """;
+
+        var items = new List<(int, string, string, string, string, int)>();
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add((
+                reader.GetInt32(reader.GetOrdinal("PadronId")),
+                reader.GetString(reader.GetOrdinal("Puesto")),
+                reader.GetString(reader.GetOrdinal("Nombre")),
+                reader.GetString(reader.GetOrdinal("Situacion")),
+                reader.GetString(reader.GetOrdinal("PisoNombre")),
+                reader.GetInt32(reader.GetOrdinal("PisoOrden"))
+            ));
+        }
+
+        return items;
+    }
+
+    public async Task<bool> ActualizarSituacionAsync(int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE dbo.Padron
+            SET Situacion = @Situacion, FechaModificacion = GETDATE()
+            WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Situacion", situacion);
+
+        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        return rows > 0;
+    }
+
     private static Padron Map(SqlDataReader reader)
     {
         return new Padron
@@ -462,6 +847,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             CancelaMantenimiento = reader.IsDBNull(reader.GetOrdinal("CancelaMantenimiento")) ? null : reader.GetString(reader.GetOrdinal("CancelaMantenimiento")),
             Upe = reader.IsDBNull(reader.GetOrdinal("Upe")) ? null : reader.GetString(reader.GetOrdinal("Upe")),
             TiendaId = reader.IsDBNull(reader.GetOrdinal("TiendaId")) ? null : reader.GetInt32(reader.GetOrdinal("TiendaId")),
+            InquilinoId = reader.IsDBNull(reader.GetOrdinal("InquilinoId")) ? null : reader.GetInt32(reader.GetOrdinal("InquilinoId")),
             Activo = ParseActivo(reader)
         };
     }
@@ -550,5 +936,6 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         command.Parameters.AddWithValue("@Libre", DbValueString(model.Libre));
         command.Parameters.AddWithValue("@Upe", DbValueString(model.Upe));
         command.Parameters.AddWithValue("@TiendaId", DbValueStruct(model.TiendaId));
+        command.Parameters.AddWithValue("@InquilinoId", DbValueStruct(model.InquilinoId));
     }
 }

@@ -17,12 +17,54 @@ public sealed class InquilinoRepository : IInquilinoRepository
 
     public async Task<IReadOnlyList<Inquilino>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
     {
+        // Muestra inquilinos de dbo.Inquilino + los que existen en Padron pero aún
+        // no tienen registro en Inquilino (datos legados de FoxPro / altas directas en Padron).
         const string sql = """
             SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
                    Activo, Observaciones, FechaCreacion, FechaModificacion
             FROM dbo.Inquilino
             WHERE EmpresaId = @EmpresaId
+
+            UNION ALL
+
+            SELECT
+                0                 AS InquilinoId,
+                p.EmpresaId,
+                latest.Nombre,
+                latest.Situacion,
+                latest.Ruc,
+                p.Dni,
+                latest.RepresentanteLegal,
+                latest.Telefono,
+                latest.Celular,
+                latest.Fax,
+                latest.Direccion,
+                'S'               AS Activo,
+                NULL              AS Observaciones,
+                latest.FechaCreacion,
+                latest.FechaModificacion
+            FROM (
+                SELECT DISTINCT EmpresaId, Dni
+                FROM dbo.Padron
+                WHERE EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(ISNULL(Dni, ''))) <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dbo.Inquilino i
+                      WHERE i.EmpresaId = EmpresaId
+                        AND LTRIM(RTRIM(ISNULL(i.Dni, ''))) = LTRIM(RTRIM(Dni))
+                  )
+            ) p
+            CROSS APPLY (
+                SELECT TOP 1
+                    Nombre, Situacion, Ruc, RepresentanteLegal,
+                    Telefono, Celular, Fax, Direccion,
+                    FechaCreacion, FechaModificacion
+                FROM dbo.Padron p2
+                WHERE p2.EmpresaId = p.EmpresaId AND p2.Dni = p.Dni
+                ORDER BY p2.PadronId DESC
+            ) latest
+
             ORDER BY Nombre;
             """;
 
@@ -79,7 +121,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
 
     public async Task<bool> ActualizarAsync(int empresaId, int inquilinoId, Inquilino inquilino, CancellationToken cancellationToken = default)
     {
-        const string sql = """
+        const string sqlInquilino = """
             UPDATE dbo.Inquilino
             SET Nombre             = @Nombre,
                 Situacion          = @Situacion,
@@ -96,13 +138,42 @@ public sealed class InquilinoRepository : IInquilinoRepository
             WHERE InquilinoId = @InquilinoId AND EmpresaId = @EmpresaId;
             """;
 
+        // Sincroniza campos inline en Padron para mantener consistencia con datos legacy
+        const string sqlPadron = """
+            UPDATE dbo.Padron
+            SET Nombre             = @Nombre,
+                Ruc                = @Ruc,
+                DNI                = @Dni,
+                RepresentanteLegal = @RepresentanteLegal,
+                Telefono           = @Telefono,
+                Celular            = @Celular,
+                Fax                = @Fax,
+                Direccion          = @Direccion
+            WHERE InquilinoId = @InquilinoId AND EmpresaId = @EmpresaId;
+            """;
+
         await using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@InquilinoId", inquilinoId);
-        AddParams(command, empresaId, inquilino);
 
-        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+        await using var cmdInquilino = new SqlCommand(sqlInquilino, connection);
+        cmdInquilino.Parameters.AddWithValue("@InquilinoId", inquilinoId);
+        AddParams(cmdInquilino, empresaId, inquilino);
+        var rows = await cmdInquilino.ExecuteNonQueryAsync(cancellationToken);
+
+        await using var cmdPadron = new SqlCommand(sqlPadron, connection);
+        cmdPadron.Parameters.AddWithValue("@InquilinoId", inquilinoId);
+        cmdPadron.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmdPadron.Parameters.AddWithValue("@Nombre", inquilino.Nombre);
+        cmdPadron.Parameters.AddWithValue("@Ruc", (object?)inquilino.Ruc ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@Dni", (object?)inquilino.Dni ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@RepresentanteLegal", (object?)inquilino.RepresentanteLegal ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@Telefono", (object?)inquilino.Telefono ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@Celular", (object?)inquilino.Celular ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@Fax", (object?)inquilino.Fax ?? DBNull.Value);
+        cmdPadron.Parameters.AddWithValue("@Direccion", (object?)inquilino.Direccion ?? DBNull.Value);
+        await cmdPadron.ExecuteNonQueryAsync(cancellationToken);
+
+        return rows > 0;
     }
 
     public async Task<bool> EliminarAsync(int empresaId, int inquilinoId, CancellationToken cancellationToken = default)
