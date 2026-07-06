@@ -58,9 +58,9 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         int empresaId, CancellationToken ct = default)
     {
         const string sql = """
-            SELECT DISTINCT
-                LTRIM(RTRIM(CConcepto)) AS CConcepto,
-                LTRIM(RTRIM(Concepto))  AS Concepto
+            SELECT
+                MIN(LTRIM(RTRIM(CConcepto))) AS CConcepto,
+                LTRIM(RTRIM(Concepto))       AS Concepto
             FROM dbo.CtaCte WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
@@ -69,6 +69,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
               AND Concepto  IS NOT NULL
               AND Concepto  <> ''
               AND UPPER(LTRIM(RTRIM(Concepto))) <> 'ANULADO'
+            GROUP BY LTRIM(RTRIM(Concepto))
             ORDER BY Concepto;
             """;
 

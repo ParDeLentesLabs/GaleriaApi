@@ -109,7 +109,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                      @MontoS, @MontoD, @TC, @TC, @Soles, @Moneda, @Grupo, @Reg, @Piso,
                      @FInicio, @FFinal, @FechaMod, @Usuario,
                      @RUC, @RL, @CCodigo, @Serie, @Neg,
-                     0, GETDATE());
+                     1, GETDATE());
                 SELECT CAST(SCOPE_IDENTITY() AS int);
                 """;
 
@@ -1038,7 +1038,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 m.Moneda,
                 LTRIM(RTRIM(ISNULL(m.Piso, '')))      AS Piso,
                 m.Usuario,
-                m.Estado
+                m.Estado,
+                m.Reg
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
@@ -1086,6 +1087,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Piso         = reader.IsDBNull(10) ? null : reader.GetString(10),
                 Usuario      = reader.IsDBNull(11) ? null : reader.GetString(11),
                 Estado       = !reader.IsDBNull(12) && reader.GetBoolean(12),
+                Reg          = reader.IsDBNull(13) ? null : reader.GetInt32(13),
             });
         }
         return items;
@@ -1105,6 +1107,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         bool filtrarGrupo = !string.IsNullOrWhiteSpace(grupo);
         string grupoUp    = filtrarGrupo ? grupo.Trim().ToUpperInvariant() : string.Empty;
 
+        // FFinal puede ser NULL en registros de mantenimiento generados desde el web;
+        // en ese caso se usa FechaVen como fecha de corte.
         string sql = """
             WITH Debts AS (
                 SELECT
@@ -1118,7 +1122,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                              THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaDolares
                 FROM dbo.CtaCte cc
                 WHERE cc.EmpresaId = @EmpresaId
-                  AND cc.FFinal < CAST(GETDATE() AS date)
+                  AND ISNULL(cc.FFinal, cc.FechaVen) < CAST(GETDATE() AS date)
             """ + (filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo\n" : "") + """
                 GROUP BY LTRIM(RTRIM(cc.Puesto)), cc.Reg, LTRIM(RTRIM(cc.Piso))
             ),
@@ -1133,6 +1137,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 FROM dbo.Movimiento m
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Op = 'I'
+            """ + (filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo\n" : "") + """
                 GROUP BY LTRIM(RTRIM(m.Codigo)), m.Reg
             )
             SELECT
