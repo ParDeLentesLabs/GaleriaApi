@@ -540,11 +540,16 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
     public async Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
     {
+        // Only seed rows that have no custom per-assignment price yet.
+        // A Padron entry with PagoMensual > 0 was explicitly set for that contract
+        // and must not be overwritten by changes in the maintenance module.
         const string sql = """
             UPDATE dbo.Padron
             SET PagoMensual = @PagoMensual,
                 Moneda = @Moneda
-            WHERE EmpresaId = @EmpresaId AND TiendaId = @TiendaId;
+            WHERE EmpresaId = @EmpresaId
+              AND TiendaId = @TiendaId
+              AND (PagoMensual IS NULL OR PagoMensual = 0);
             """;
 
         await using var connection = CreateConnection();

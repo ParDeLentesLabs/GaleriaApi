@@ -218,6 +218,7 @@ public sealed class CobranzaService : ICobranzaService
             Piso         = i.Piso,
             Usuario      = i.Usuario,
             Estado       = i.Estado,
+            Reg          = i.Reg,
         }).ToList();
     }
 
