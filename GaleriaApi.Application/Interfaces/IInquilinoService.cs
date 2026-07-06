@@ -9,4 +9,5 @@ public interface IInquilinoService
     Task<int> CrearAsync(int usuarioId, int empresaId, InquilinoSaveDto dto, CancellationToken cancellationToken);
     Task<bool> ActualizarAsync(int usuarioId, int empresaId, int inquilinoId, InquilinoSaveDto dto, CancellationToken cancellationToken);
     Task<bool> EliminarAsync(int usuarioId, int empresaId, int inquilinoId, CancellationToken cancellationToken);
+    Task<int> SincronizarDesdePadronAsync(int usuarioId, int empresaId, CancellationToken cancellationToken);
 }

@@ -10,11 +10,13 @@ public sealed class LocalComercialService : ILocalComercialService
 {
     private readonly ILocalComercialRepository _localRepository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly IPadronService _padronService;
 
-    public LocalComercialService(ILocalComercialRepository localRepository, IEmpresaRepository empresaRepository)
+    public LocalComercialService(ILocalComercialRepository localRepository, IEmpresaRepository empresaRepository, IPadronService padronService)
     {
         _localRepository = localRepository;
         _empresaRepository = empresaRepository;
+        _padronService = padronService;
     }
 
     public async Task<IReadOnlyList<LocalComercialDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -66,6 +68,15 @@ public sealed class LocalComercialService : ILocalComercialService
         var local = MapToEntity(dto, empresaId);
         var updated = await _localRepository.ActualizarAsync(empresaId, tiendaId, local, cancellationToken);
         if (!updated) return null;
+
+        try
+        {
+            await _padronService.SincronizarPagoMensualAsync(usuarioId, empresaId, tiendaId, local.PagoMensual, local.Moneda, cancellationToken);
+        }
+        catch
+        {
+            // Sync with padrón is desirable but not critical for the local update operation.
+        }
 
         var result = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
         return result is null ? null : MapToDto(result);

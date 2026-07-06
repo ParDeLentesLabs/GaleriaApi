@@ -75,6 +75,23 @@ public sealed class InquilinosController : ControllerBase
         }
     }
 
+    [HttpPost("sync-from-padron")]
+    public async Task<ActionResult> SyncFromPadron(CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var created = await _inquilinoService.SincronizarDesdePadronAsync(usuarioId, empresaId, cancellationToken);
+            return Ok(new { created, message = $"Se sincronizaron {created} inquilinos desde padrón." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpPut("{inquilinoId:int}")]
     public async Task<ActionResult> Update(int inquilinoId, [FromBody] InquilinoSaveDto dto, CancellationToken cancellationToken)
     {

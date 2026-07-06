@@ -65,6 +65,9 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
 
     public async Task<IReadOnlyList<SituacionActual>> ListarPorTiendaAsync(int empresaId, string tienda, CancellationToken cancellationToken = default)
     {
+        var tiendaNormalizada = tienda.Trim();
+        int? tiendaNumerica = int.TryParse(tiendaNormalizada, out var tiendaNumero) ? tiendaNumero : null;
+
         const string sql = """
             SELECT
                 SituacionActualId,
@@ -94,7 +97,7 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
                 CreatedAt
             FROM dbo.SituacionActual
             WHERE EmpresaId = @EmpresaId
-              AND Tienda = @Tienda
+                            AND (Tienda = @Tienda OR (@TiendaNumero IS NOT NULL AND TRY_CAST(Tienda AS INT) = @TiendaNumero))
             ORDER BY Reg;
             """;
 
@@ -105,7 +108,8 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
 
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@Tienda", tienda);
+        command.Parameters.AddWithValue("@Tienda", tiendaNormalizada);
+        command.Parameters.AddWithValue("@TiendaNumero", (object?)tiendaNumerica ?? DBNull.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -130,7 +134,7 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
                 s.FechaInicio,
                 s.FechaFin,
                 COALESCE(s.Meses, 0) AS Meses,
-                COALESCE(s.Mensual, 0) AS Mensual,
+                COALESCE(s.Mensual, p.PagoMensual, 0) AS Mensual,
                 COALESCE(s.TotalSoles, 0) AS TotalSoles,
                 COALESCE(s.TotalDolares, 0) AS TotalDolares,
                 COALESCE(s.ACuenta, 0) AS ACuenta,
@@ -148,11 +152,11 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
             FROM dbo.Padron p
             LEFT JOIN dbo.SituacionActual s
               ON s.EmpresaId = p.EmpresaId
-             AND s.Tienda = p.Puesto
+                         AND s.Tienda = p.Puesto
              AND (s.Reg = p.Reg OR (s.Reg IS NULL AND p.Reg IS NULL))
             WHERE p.EmpresaId = @EmpresaId
-              AND (p.Activo IS NULL OR LTRIM(RTRIM(p.Activo)) = '' OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
-              AND UPPER(LTRIM(RTRIM(p.Nombre))) <> 'LIBRE'
+                            AND (p.Activo IS NULL OR p.Activo = '' OR p.Activo <> 'N')
+                            AND p.Nombre <> 'LIBRE'
             ORDER BY p.Puesto, p.Reg;
             """;
 

@@ -20,4 +20,10 @@ public interface IGastoMantenimientoRepository
     /// Devuelve la cantidad de filas insertadas.
     /// </summary>
     Task<int> GenerarDeudaAsync(int empresaId, GenerarGastoMantenimientoRequest request, CancellationToken ct = default);
+
+    /// <summary>Padrón activo con campos de lectura de luz eléctrica.</summary>
+    Task<IReadOnlyList<PadronLuzItem>> ObtenerPadronConLecturasAsync(int empresaId, CancellationToken ct = default);
+
+    /// <summary>Actualiza LecturaActual en Padron y recalcula Consumo y Luz para cada puesto.</summary>
+    Task ActualizarLecturasAsync(int empresaId, decimal factor, IEnumerable<(string Puesto, decimal LecturaActual)> lineas, CancellationToken ct = default);
 }

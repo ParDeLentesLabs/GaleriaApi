@@ -1,0 +1,21 @@
+using GaleriaApi.Domain.Entities;
+
+namespace GaleriaApi.Domain.Interfaces.Repositories;
+
+public interface IImpuestosRepository
+{
+    // Constantes impuesto
+    Task<ConstanteImpuesto?> ObtenerConstantesAsync(int empresaId, CancellationToken ct = default);
+    Task<int> GuardarConstantesAsync(ConstanteImpuesto entity, CancellationToken ct = default);
+
+    // Periodos
+    Task<IReadOnlyList<PeriodoImpuesto>> ListarPeriodosAsync(int empresaId, CancellationToken ct = default);
+    Task<PeriodoImpuesto?> ObtenerPeriodoAsync(int empresaId, int anio, int mes, CancellationToken ct = default);
+    Task<int> InsertarPeriodoAsync(PeriodoImpuesto periodo, CancellationToken ct = default);
+    Task<int> CerrarPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+
+    // Arrendamiento
+    Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+    Task GenerarArrendamientoAsync(int periodoId, int empresaId, decimal porcentajeRenta, CancellationToken ct = default);
+    Task<decimal> ObtenerTotalImpuestoPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+}
