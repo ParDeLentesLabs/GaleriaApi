@@ -164,6 +164,14 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                  @Reg, @Piso, @Hasta, GETDATE());
             """;
 
+        const string updateSaldoSql = """
+            UPDATE dbo.SituacionActual
+            SET SaldoSoles = ISNULL(SaldoSoles, 0) + @Monto
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Tienda)) = @Puesto
+              AND Reg = @Reg;
+            """;
+
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var transaction = conn.BeginTransaction();
@@ -185,7 +193,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct));
                 if (count > 0) continue;
 
-                // Insertar
+                // Insertar en CtaCte
                 var recibo = numeroActual.ToString().PadLeft(8, '0');
                 await using var insertCmd = new SqlCommand(insertSql, conn, transaction);
                 insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -202,6 +210,15 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 insertCmd.Parameters.AddWithValue("@Piso",      linea.Piso);
                 insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
                 await insertCmd.ExecuteNonQueryAsync(ct);
+
+                // Reflejar la deuda generada en el saldo pendiente de SituacionActual
+                await using var saldoCmd = new SqlCommand(updateSaldoSql, conn, transaction);
+                saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                saldoCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
+                saldoCmd.Parameters.AddWithValue("@Reg",       linea.Reg);
+                saldoCmd.Parameters.AddWithValue("@Monto",     linea.Monto);
+                await saldoCmd.ExecuteNonQueryAsync(ct);
+
                 inserted++;
                 numeroActual++;
             }
