@@ -50,6 +50,12 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                  @Reg, @Piso, @Obs, GETDATE());
             """;
 
+        const string nextReciboSql = """
+            SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
+            FROM dbo.CtaCte WITH (UPDLOCK, HOLDLOCK)
+            WHERE EmpresaId = @EmpresaId AND TRY_CAST(Recibo AS INT) IS NOT NULL;
+            """;
+
         await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken);
         await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(cancellationToken);
@@ -57,6 +63,13 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         int inserted = 0;
         try
         {
+            // Calcula el proximo recibo dentro de la transaccion con UPDLOCK para evitar
+            // colisiones cuando dos usuarios generan deuda al mismo tiempo.
+            await using var nextCmd = new SqlCommand(nextReciboSql, conn, tx) { CommandTimeout = 10 };
+            nextCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            int nextRecibo = Convert.ToInt32(await nextCmd.ExecuteScalarAsync(cancellationToken));
+            int reciboOffset = 0;
+
             foreach (var l in lineas)
             {
                 await using var checkCmd = new SqlCommand(checkSql, conn, tx);
@@ -68,11 +81,14 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(cancellationToken));
                 if (count > 0) continue;
 
+                var recibo = (nextRecibo + reciboOffset).ToString().PadLeft(8, '0');
+                reciboOffset++;
+
                 await using var insertCmd = new SqlCommand(insertSql, conn, tx);
                 insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 insertCmd.Parameters.AddWithValue("@Puesto",    l.Puesto);
                 insertCmd.Parameters.AddWithValue("@Fecha",     l.FechaEmision.Date);
-                insertCmd.Parameters.AddWithValue("@Recibo",    l.Recibo);
+                insertCmd.Parameters.AddWithValue("@Recibo",    recibo);
                 insertCmd.Parameters.AddWithValue("@Concepto",  l.Concepto);
                 insertCmd.Parameters.AddWithValue("@CConcepto", l.CConcepto);
                 insertCmd.Parameters.AddWithValue("@Mes",       l.Mes.ToString());
