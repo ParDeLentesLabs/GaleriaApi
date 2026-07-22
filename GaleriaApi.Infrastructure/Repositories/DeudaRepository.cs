@@ -143,6 +143,16 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
               AND ISNULL(Activo,'') <> 'N';
             """;
 
+        const string checkAlquilerSql = """
+            SELECT COUNT(1) FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Codigo)) = @Codigo
+              AND Mes                  = @Mes
+              AND Anno                 = @Anno
+              AND LTRIM(RTRIM(Grupo))  = 'ALQUILER'
+              AND Estado               = 0;
+            """;
+
         const string insertSql = """
             INSERT INTO dbo.Movimiento
                 (EmpresaId, Op, Concepto, Codigo, Reg, Piso,
@@ -203,6 +213,16 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             int inserted = 0;
             foreach (var linea in lineas)
             {
+                // Skip si ya existe una deuda ALQUILER pendiente para este puesto/mes/año.
+                // Previene duplicados si el usuario pulsa "Generar" dos veces.
+                await using var checkCmd = new SqlCommand(checkAlquilerSql, connection, tx);
+                checkCmd.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
+                checkCmd.Parameters.AddWithValue("@Codigo",    linea.Tienda);
+                checkCmd.Parameters.AddWithValue("@Mes",       linea.Mes);
+                checkCmd.Parameters.AddWithValue("@Anno",      linea.Anno);
+                var existing = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(cancellationToken));
+                if (existing > 0) continue;
+
                 var (dni, ruc, afiliado) = padronMap.TryGetValue(linea.Tienda, out var pd)
                     ? pd
                     : (null, null, null);
