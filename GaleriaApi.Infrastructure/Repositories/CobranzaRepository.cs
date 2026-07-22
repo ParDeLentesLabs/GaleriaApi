@@ -1266,13 +1266,15 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     const string revMant = """
                         UPDATE dbo.SituacionActual
                         SET SaldoSoles = SaldoSoles + @MontoPago
-                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                          AND (@Reg IS NULL OR Reg = @Reg);
                         """;
 
                     await using var revCmd = new SqlCommand(revMant, connection, transaction);
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoSoles);
+                    revCmd.Parameters.AddWithValue("@Reg", mov.Reg is > 0 ? (object)mov.Reg : DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
             }

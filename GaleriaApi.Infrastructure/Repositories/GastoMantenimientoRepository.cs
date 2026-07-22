@@ -167,9 +167,12 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         const string updateSaldoSql = """
             UPDATE dbo.SituacionActual
             SET SaldoSoles = ISNULL(SaldoSoles, 0) + @Monto
-            WHERE EmpresaId = @EmpresaId
-              AND LTRIM(RTRIM(Tienda)) = @Puesto
-              AND Reg = @Reg;
+            WHERE SituacionActualId = COALESCE(
+                (SELECT TOP(1) SituacionActualId FROM dbo.SituacionActual
+                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Tienda)) = @Puesto AND Reg = @Reg),
+                (SELECT TOP(1) SituacionActualId FROM dbo.SituacionActual
+                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Tienda)) = @Puesto
+                 ORDER BY Reg));
             """;
 
         await using var conn = CreateConnection();
