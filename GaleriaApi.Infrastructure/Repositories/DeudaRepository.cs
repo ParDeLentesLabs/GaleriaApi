@@ -17,7 +17,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         const string sql = """
             SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
             FROM dbo.CtaCte WITH (NOLOCK)
-            WHERE EmpresaId = @EmpresaId AND ISNUMERIC(Recibo) = 1;
+            WHERE EmpresaId = @EmpresaId AND TRY_CAST(Recibo AS INT) IS NOT NULL;
             """;
         await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken);

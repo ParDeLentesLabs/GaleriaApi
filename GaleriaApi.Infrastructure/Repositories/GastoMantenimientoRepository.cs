@@ -98,7 +98,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
             FROM dbo.CtaCte WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
-              AND ISNUMERIC(Recibo) = 1;
+              AND TRY_CAST(Recibo AS INT) IS NOT NULL;
             """;
 
         await using var conn = CreateConnection();
