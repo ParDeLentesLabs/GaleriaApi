@@ -70,18 +70,21 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
             string? neg = null;
             const string saldoSql = """
-                SELECT CASE WHEN @EsAlquiler = 1
-                            THEN ISNULL(SaldoDolares, 0)
-                            ELSE ISNULL(SaldoSoles, 0)
-                       END
+                SELECT TOP(1) CASE WHEN @EsAlquiler = 1
+                                   THEN ISNULL(SaldoDolares, 0)
+                                   ELSE ISNULL(SaldoSoles, 0)
+                              END
                 FROM dbo.SituacionActual
-                WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg)
+                ORDER BY Reg;
                 """;
             await using (var saldoCmd = new SqlCommand(saldoSql, connection, transaction))
             {
                 saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 saldoCmd.Parameters.AddWithValue("@Tienda", tienda);
                 saldoCmd.Parameters.AddWithValue("@EsAlquiler", esAlquiler ? 1 : 0);
+                saldoCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
                 var saldoObj = await saldoCmd.ExecuteScalarAsync(cancellationToken);
                 if (saldoObj is decimal saldoActual && monto > saldoActual)
                     neg = "Neg";
@@ -1251,13 +1254,15 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             R2 = Meses - CASE WHEN TotalDolares > 0
                                               THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
                                               ELSE 0 END
-                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                          AND (@Reg IS NULL OR Reg = @Reg);
                         """;
 
                     await using var revCmd = new SqlCommand(revAlquiler, connection, transaction);
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoD);
+                    revCmd.Parameters.AddWithValue("@Reg", mov.Reg is > 0 ? (object)mov.Reg : DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
                 else if (grupoUp == "MANTENIMIENTO")
