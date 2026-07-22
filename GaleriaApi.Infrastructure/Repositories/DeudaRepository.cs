@@ -50,6 +50,17 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                  @Reg, @Piso, @Obs, GETDATE());
             """;
 
+        const string updateSaldoSql = """
+            UPDATE dbo.SituacionActual
+            SET SaldoSoles = ISNULL(SaldoSoles, 0) + @Monto
+            WHERE SituacionActualId = COALESCE(
+                (SELECT TOP(1) SituacionActualId FROM dbo.SituacionActual
+                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Tienda)) = @Puesto AND Reg = @Reg),
+                (SELECT TOP(1) SituacionActualId FROM dbo.SituacionActual
+                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Tienda)) = @Puesto
+                 ORDER BY Reg));
+            """;
+
         const string nextReciboSql = """
             SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
             FROM dbo.CtaCte WITH (UPDLOCK, HOLDLOCK)
@@ -101,6 +112,15 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 insertCmd.Parameters.AddWithValue("@Piso",      (object?)l.Piso ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("@Obs",       (object?)l.Obs  ?? DBNull.Value);
                 await insertCmd.ExecuteNonQueryAsync(cancellationToken);
+
+                // Reflejar la deuda en SituacionActual para que aparezca en Cobranza
+                await using var saldoCmd = new SqlCommand(updateSaldoSql, conn, tx);
+                saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                saldoCmd.Parameters.AddWithValue("@Puesto",    l.Puesto);
+                saldoCmd.Parameters.AddWithValue("@Reg",       l.Reg);
+                saldoCmd.Parameters.AddWithValue("@Monto",     l.Monto);
+                await saldoCmd.ExecuteNonQueryAsync(cancellationToken);
+
                 inserted++;
             }
             await tx.CommitAsync(cancellationToken);
