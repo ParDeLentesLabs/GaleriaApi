@@ -91,12 +91,12 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
 
         using var connection = CreateConnection();
         using var command = new SqlCommand(
-            @"SELECT DISTINCT p.ModuloId
-              FROM dbo.RolPermisos rp
-              INNER JOIN dbo.Permisos p ON p.PermisoId = rp.PermisoId
-              WHERE rp.RolId = @RoleId
-                AND p.ModuloId IS NOT NULL
-                AND ISNULL(p.Habilitado, 1) = 1;",
+            @"SELECT DISTINCT rm.ModuloId
+              FROM dbo.RoleModulos rm
+              INNER JOIN dbo.Modulos m ON m.ModuloId = rm.ModuloId
+              WHERE rm.RoleId = @RoleId
+                AND ISNULL(m.Habilitado, 1) = 1
+                AND m.ParentModuloId IS NOT NULL;",
             connection)
         {
             CommandType = CommandType.Text
@@ -124,6 +124,7 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
 
         try
         {
+            // 1. Actualiza RolPermisos (sistema de permisos RBAC)
             using (var deleteCommand = new SqlCommand(
                 @"DELETE rp
                   FROM dbo.RolPermisos rp
@@ -157,6 +158,43 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
                 insertCommand.Parameters.AddWithValue("@RoleId", roleId);
                 insertCommand.Parameters.AddWithValue("@ModuloId", moduloId);
                 await insertCommand.ExecuteNonQueryAsync();
+            }
+
+            // 2. Actualiza RoleModulos (tabla usada por sp_Modulos_ListarPorUsuario para construir el menú)
+            using (var deleteRoleModulosCommand = new SqlCommand(
+                @"DELETE FROM dbo.RoleModulos WHERE RoleId = @RoleId;",
+                connection,
+                (SqlTransaction)transaction))
+            {
+                deleteRoleModulosCommand.Parameters.AddWithValue("@RoleId", roleId);
+                await deleteRoleModulosCommand.ExecuteNonQueryAsync();
+            }
+
+            foreach (var moduloId in moduloIds.Distinct().Where(x => x > 0))
+            {
+                // Inserta el módulo seleccionado y su padre (si existe) en un solo statement.
+                // El padre es necesario para que ConstruirMenuJerarquico pueda armar el árbol de navegación.
+                using var insertRoleModulosCommand = new SqlCommand(
+                    @"INSERT INTO dbo.RoleModulos (RoleId, ModuloId, PermiteVer, FechaAsignacion)
+                      SELECT @RoleId, ids.ModuloId, 1, SYSUTCDATETIME()
+                      FROM (
+                          SELECT @ModuloId AS ModuloId
+                          UNION ALL
+                          SELECT m.ParentModuloId
+                          FROM dbo.Modulos m
+                          WHERE m.ModuloId = @ModuloId
+                            AND m.ParentModuloId IS NOT NULL
+                      ) AS ids
+                      WHERE NOT EXISTS (
+                          SELECT 1 FROM dbo.RoleModulos rm2
+                          WHERE rm2.RoleId = @RoleId AND rm2.ModuloId = ids.ModuloId
+                      );",
+                    connection,
+                    (SqlTransaction)transaction);
+
+                insertRoleModulosCommand.Parameters.AddWithValue("@RoleId", roleId);
+                insertRoleModulosCommand.Parameters.AddWithValue("@ModuloId", moduloId);
+                await insertRoleModulosCommand.ExecuteNonQueryAsync();
             }
 
             await transaction.CommitAsync();
