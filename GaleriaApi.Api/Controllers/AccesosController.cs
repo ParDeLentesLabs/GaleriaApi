@@ -32,6 +32,13 @@ public sealed class AccesosController : ControllerBase
         return response.Success ? Ok(response) : BadRequest(response);
     }
 
+    [HttpGet("roles/modulos/matriz")]
+    public async Task<ActionResult<ApiResponse<List<RolMatrizDto>>>> ObtenerMatrizModulos()
+    {
+        var response = await _accesosService.ObtenerMatrizModulosAsync();
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
     [HttpGet("roles/{rolId:int}/modulos")]
     public async Task<ActionResult<ApiResponse<List<int>>>> ListarModulosPorRol(int rolId)
     {
