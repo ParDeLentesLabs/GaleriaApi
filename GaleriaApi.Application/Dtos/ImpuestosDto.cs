@@ -63,3 +63,11 @@ public sealed class ResumenImpuestoPeriodoDto
     public decimal TotalImpuestoRenta { get; init; }
     public int CantidadTiendas { get; init; }
 }
+
+public sealed class CargarHistoricosResultadoDto
+{
+    public int PeriodosCreados { get; init; }
+    public int PeriodosOmitidos { get; init; }
+    public int PeriodosCalculados { get; init; }
+    public IReadOnlyList<string> Detalle { get; init; } = [];
+}

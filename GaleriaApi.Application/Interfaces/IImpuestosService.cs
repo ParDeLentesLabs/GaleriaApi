@@ -13,4 +13,5 @@ public interface IImpuestosService
 
     Task<ResumenImpuestoPeriodoDto> GenerarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);
     Task<ResumenImpuestoPeriodoDto> ObtenerResumenPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+    Task<CargarHistoricosResultadoDto> CargarHistoricosAsync(int empresaId, CancellationToken ct = default);
 }

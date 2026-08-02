@@ -16,4 +16,10 @@ public interface ILocalComercialService
     Task<LocalComercialPropietarioDto> AgregarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default);
     Task<LocalComercialPropietarioDto?> ActualizarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, LocalComercialPropietarioSaveDto dto, CancellationToken cancellationToken = default);
     Task<bool> EliminarPropietarioAsync(int usuarioId, int empresaId, int tiendaId, int propietarioId, CancellationToken cancellationToken = default);
+
+    // Documentos
+    Task<IReadOnlyList<TiendaDocumentoDto>> ListarDocumentosAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken ct = default);
+    Task<TiendaDocumentoDto> SubirDocumentoAsync(int usuarioId, int empresaId, int tiendaId, Stream contenido, string nombreOriginal, string contentType, long tamanioBytes, string tipo, CancellationToken ct = default);
+    Task<(TiendaDocumentoDto doc, Stream stream)?> ObtenerArchivoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default);
+    Task<bool> EliminarDocumentoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default);
 }

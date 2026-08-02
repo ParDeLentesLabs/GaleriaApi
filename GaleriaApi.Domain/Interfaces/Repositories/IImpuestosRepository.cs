@@ -18,4 +18,5 @@ public interface IImpuestosRepository
     Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);
     Task GenerarArrendamientoAsync(int periodoId, int empresaId, decimal porcentajeRenta, CancellationToken ct = default);
     Task<decimal> ObtenerTotalImpuestoPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+    Task<IReadOnlyList<(int Anio, int Mes)>> ListarMesesConMovimientoAsync(int empresaId, CancellationToken ct = default);
 }

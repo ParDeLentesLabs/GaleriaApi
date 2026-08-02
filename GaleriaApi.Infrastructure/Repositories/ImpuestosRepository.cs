@@ -237,6 +237,29 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         return (decimal)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    public async Task<IReadOnlyList<(int Anio, int Mes)>> ListarMesesConMovimientoAsync(int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT DISTINCT YEAR(Fecha) AS Anio, MONTH(Fecha) AS Mes
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND Op = 'I'
+              AND (Estado IS NULL OR Estado = 0)
+              AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
+            ORDER BY Anio, Mes;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var list = new List<(int, int)>();
+        while (await r.ReadAsync(ct))
+            list.Add((r.GetInt32(0), r.GetInt32(1)));
+        return list;
+    }
+
     // ── Mappers ───────────────────────────────────────────────────────────
     private static ConstanteImpuesto MapConstante(SqlDataReader r) => new()
     {

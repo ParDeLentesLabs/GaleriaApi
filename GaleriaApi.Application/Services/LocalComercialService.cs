@@ -3,6 +3,8 @@ using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace GaleriaApi.Application.Services;
 
@@ -11,12 +13,25 @@ public sealed class LocalComercialService : ILocalComercialService
     private readonly ILocalComercialRepository _localRepository;
     private readonly IEmpresaRepository _empresaRepository;
     private readonly IPadronService _padronService;
+    private readonly ITiendaDocumentoRepository _documentoRepository;
+    private readonly IConfiguracionGaleriaRepository _configuracionRepository;
+    private readonly string _basePath;
 
-    public LocalComercialService(ILocalComercialRepository localRepository, IEmpresaRepository empresaRepository, IPadronService padronService)
+    public LocalComercialService(
+        ILocalComercialRepository localRepository,
+        IEmpresaRepository empresaRepository,
+        IPadronService padronService,
+        ITiendaDocumentoRepository documentoRepository,
+        IConfiguracionGaleriaRepository configuracionRepository,
+        IHostEnvironment env,
+        IConfiguration configuration)
     {
         _localRepository = localRepository;
         _empresaRepository = empresaRepository;
         _padronService = padronService;
+        _documentoRepository = documentoRepository;
+        _configuracionRepository = configuracionRepository;
+        _basePath = Path.Combine(env.ContentRootPath, configuration["UploadSettings:BasePath"] ?? "uploads");
     }
 
     public async Task<IReadOnlyList<LocalComercialDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -245,5 +260,154 @@ public sealed class LocalComercialService : ILocalComercialService
         Celular            = p.Celular,
         Direccion          = p.Direccion,
         Orden              = p.Orden,
+    };
+
+    // ── Documentos ────────────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<TiendaDocumentoDto>> ListarDocumentosAsync(int usuarioId, int empresaId, int tiendaId, CancellationToken ct = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, ct);
+        var items = await _documentoRepository.ListarPorTiendaAsync(tiendaId, empresaId, ct);
+        return items.Select(MapDocumentoToDto).ToList();
+    }
+
+    public async Task<TiendaDocumentoDto> SubirDocumentoAsync(int usuarioId, int empresaId, int tiendaId, Stream contenido, string nombreOriginal, string contentType, long tamanioBytes, string tipo, CancellationToken ct = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        await ValidarTiendaDeEmpresaAsync(tiendaId, empresaId, ct);
+
+        var config = await _configuracionRepository.ObtenerPorEmpresaAsync(empresaId, ct);
+        var maxMB = config?.DocTamanioMaximoMB ?? 10;
+        var maxImagenes = config?.DocMaxImagenes ?? 10;
+        var maxPDFs = config?.DocMaxPDFs ?? 1;
+        var tiposPermitidos = (config?.DocTiposImagenPermitidos ?? "jpg,jpeg,png,webp")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (tamanioBytes > maxMB * 1024L * 1024L)
+            throw new InvalidOperationException($"El archivo excede el tamaño máximo permitido de {maxMB} MB.");
+
+        var esPdf = contentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase);
+        var ext = esPdf ? "pdf" : ObtenerExtensionDeContentType(contentType);
+
+        if (esPdf)
+        {
+            if (tipo.Equals("PRINCIPAL", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("El documento principal debe ser una imagen, no un PDF.");
+        }
+        else
+        {
+            if (!tiposPermitidos.Contains(ext, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Tipo de imagen no permitido. Se aceptan: {string.Join(", ", tiposPermitidos)}.");
+        }
+
+        if (tipo.Equals("PRINCIPAL", StringComparison.OrdinalIgnoreCase))
+        {
+            var existentes = await _documentoRepository.ContarPorTipoAsync(tiendaId, "PRINCIPAL", ct);
+            if (existentes > 0)
+                throw new InvalidOperationException("Ya existe un documento principal para esta tienda. Elimínelo primero.");
+        }
+        else
+        {
+            if (esPdf)
+            {
+                var pdfsExistentes = await ContarDocumentosPorContentTypeAsync(tiendaId, empresaId, "application/pdf", ct);
+                if (pdfsExistentes >= maxPDFs)
+                    throw new InvalidOperationException($"Se alcanzó el límite de {maxPDFs} PDF(s) por tienda.");
+            }
+            else
+            {
+                var imagenesExistentes = await _documentoRepository.ContarPorTipoAsync(tiendaId, "ADJUNTO", ct);
+                if (imagenesExistentes >= maxImagenes)
+                    throw new InvalidOperationException($"Se alcanzó el límite de {maxImagenes} imágenes adjuntas por tienda.");
+            }
+        }
+
+        var nombreArchivo = $"{Guid.NewGuid():N}.{ext}";
+        var rutaRelativa = Path.Combine("tiendas", empresaId.ToString(), tiendaId.ToString(), nombreArchivo).Replace('\\', '/');
+        var rutaAbsoluta = Path.Combine(_basePath, "tiendas", empresaId.ToString(), tiendaId.ToString(), nombreArchivo);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(rutaAbsoluta)!);
+        await using (var fs = File.Create(rutaAbsoluta))
+            await contenido.CopyToAsync(fs, ct);
+
+        var doc = new TiendaDocumento
+        {
+            TiendaId       = tiendaId,
+            UsuarioId      = usuarioId,
+            Tipo           = tipo.ToUpperInvariant(),
+            NombreOriginal = nombreOriginal,
+            NombreArchivo  = nombreArchivo,
+            RutaRelativa   = rutaRelativa,
+            ContentType    = contentType,
+            TamanioBytes   = tamanioBytes,
+            FechaCreacion  = DateTime.UtcNow,
+        };
+
+        var id = await _documentoRepository.CrearAsync(doc, ct);
+        doc.TiendaDocumentoId = id;
+        return MapDocumentoToDto(doc);
+    }
+
+    public async Task<(TiendaDocumentoDto doc, Stream stream)?> ObtenerArchivoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+
+        var doc = await _documentoRepository.ObtenerPorIdAsync(docId, tiendaId, empresaId, ct);
+        if (doc is null) return null;
+
+        var rutaAbsoluta = Path.Combine(_basePath, doc.RutaRelativa.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(rutaAbsoluta)) return null;
+
+        var stream = File.OpenRead(rutaAbsoluta);
+        return (MapDocumentoToDto(doc), stream);
+    }
+
+    public async Task<bool> EliminarDocumentoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+
+        var doc = await _documentoRepository.ObtenerPorIdAsync(docId, tiendaId, empresaId, ct);
+        if (doc is null) return false;
+
+        var eliminado = await _documentoRepository.EliminarAsync(docId, tiendaId, empresaId, ct);
+        if (eliminado)
+        {
+            var rutaAbsoluta = Path.Combine(_basePath, doc.RutaRelativa.Replace('/', Path.DirectorySeparatorChar));
+            try { File.Delete(rutaAbsoluta); } catch (IOException) { }
+        }
+        return eliminado;
+    }
+
+    private async Task<int> ContarDocumentosPorContentTypeAsync(int tiendaId, int empresaId, string contentType, CancellationToken ct)
+    {
+        var todos = await _documentoRepository.ListarPorTiendaAsync(tiendaId, empresaId, ct);
+        return todos.Count(d => d.ContentType.Equals(contentType, StringComparison.OrdinalIgnoreCase) && d.Tipo == "ADJUNTO");
+    }
+
+    private static string ObtenerExtensionDeContentType(string contentType) => contentType.ToLowerInvariant() switch
+    {
+        "image/jpeg"    => "jpg",
+        "image/jpg"     => "jpg",
+        "image/png"     => "png",
+        "image/webp"    => "webp",
+        "image/gif"     => "gif",
+        "image/bmp"     => "bmp",
+        "image/tiff"    => "tiff",
+        _               => contentType.Contains('/') ? contentType.Split('/')[1] : "bin",
+    };
+
+    private static TiendaDocumentoDto MapDocumentoToDto(TiendaDocumento d) => new()
+    {
+        TiendaDocumentoId = d.TiendaDocumentoId,
+        TiendaId          = d.TiendaId,
+        UsuarioId         = d.UsuarioId,
+        Tipo              = d.Tipo,
+        NombreOriginal    = d.NombreOriginal,
+        NombreArchivo     = d.NombreArchivo,
+        RutaRelativa      = d.RutaRelativa,
+        ContentType       = d.ContentType,
+        TamanioBytes      = d.TamanioBytes,
+        FechaCreacion     = d.FechaCreacion,
     };
 }
