@@ -549,11 +549,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             const string updatePadronSql = """
                 UPDATE dbo.Padron
-                SET CancelaAlquiler = CASE
-                    WHEN ISNULL((SELECT SaldoDolares FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
-                    THEN 'CANCELADO'
-                    ELSE CancelaAlquiler
-                END
+                SET CancelaAlquiler = 'CANCELADO'
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
                   AND (@Reg IS NULL OR Reg = @Reg)
@@ -586,11 +582,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             const string updatePadronSql = """
                 UPDATE dbo.Padron
-                SET CancelaMantenimiento = CASE
-                    WHEN ISNULL((SELECT SaldoSoles FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
-                    THEN 'CANCELADO'
-                    ELSE CancelaMantenimiento
-                END
+                SET CancelaMantenimiento = 'CANCELADO'
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
                   AND (@Reg IS NULL OR Reg = @Reg)
