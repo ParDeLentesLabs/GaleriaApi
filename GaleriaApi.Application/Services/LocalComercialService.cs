@@ -303,21 +303,30 @@ public sealed class LocalComercialService : ILocalComercialService
 
         if (tipo.Equals("PRINCIPAL", StringComparison.OrdinalIgnoreCase))
         {
-            var existentes = await _documentoRepository.ContarPorTipoAsync(tiendaId, "PRINCIPAL", ct);
-            if (existentes > 0)
+            var existentes = await _documentoRepository.ListarPorTiendaAsync(tiendaId, empresaId, ct);
+            var principalActivo = existentes.Where(d => d.Tipo == "PRINCIPAL")
+                .Any(d => File.Exists(Path.Combine(_basePath, d.RutaRelativa.Replace('/', Path.DirectorySeparatorChar))));
+            if (principalActivo)
                 throw new InvalidOperationException("Ya existe un documento principal para esta tienda. Elimínelo primero.");
         }
         else
         {
+            var todos = await _documentoRepository.ListarPorTiendaAsync(tiendaId, empresaId, ct);
             if (esPdf)
             {
-                var pdfsExistentes = await ContarDocumentosPorContentTypeAsync(tiendaId, empresaId, "application/pdf", ct);
+                var pdfsExistentes = todos.Count(d =>
+                    d.ContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase) &&
+                    d.Tipo == "ADJUNTO" &&
+                    File.Exists(Path.Combine(_basePath, d.RutaRelativa.Replace('/', Path.DirectorySeparatorChar))));
                 if (pdfsExistentes >= maxPDFs)
                     throw new InvalidOperationException($"Se alcanzó el límite de {maxPDFs} PDF(s) por tienda.");
             }
             else
             {
-                var imagenesExistentes = await _documentoRepository.ContarPorTipoAsync(tiendaId, "ADJUNTO", ct);
+                var imagenesExistentes = todos.Count(d =>
+                    d.Tipo == "ADJUNTO" &&
+                    !d.ContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(Path.Combine(_basePath, d.RutaRelativa.Replace('/', Path.DirectorySeparatorChar))));
                 if (imagenesExistentes >= maxImagenes)
                     throw new InvalidOperationException($"Se alcanzó el límite de {maxImagenes} imágenes adjuntas por tienda.");
             }
@@ -379,11 +388,6 @@ public sealed class LocalComercialService : ILocalComercialService
         return eliminado;
     }
 
-    private async Task<int> ContarDocumentosPorContentTypeAsync(int tiendaId, int empresaId, string contentType, CancellationToken ct)
-    {
-        var todos = await _documentoRepository.ListarPorTiendaAsync(tiendaId, empresaId, ct);
-        return todos.Count(d => d.ContentType.Equals(contentType, StringComparison.OrdinalIgnoreCase) && d.Tipo == "ADJUNTO");
-    }
 
     private static string ObtenerExtensionDeContentType(string contentType) => contentType.ToLowerInvariant() switch
     {
