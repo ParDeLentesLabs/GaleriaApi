@@ -86,10 +86,12 @@ jobs:
             docker rm galeriaapi-release || true
 
             echo "Run new container on port 5092"
+            mkdir -p /apps/galeria-uploads/release
             docker run -d \
               -p 5092:8080 \
               --name galeriaapi-release \
               --restart unless-stopped \
+              -v /apps/galeria-uploads/release:/app/uploads \
               -e ASPNETCORE_ENVIRONMENT=Staging \
               -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
               -e GoogleAuth__ClientId="$GOOGLE_CLIENT_ID" \
