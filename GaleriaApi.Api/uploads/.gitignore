@@ -1,0 +1,4 @@
+# Ignora todos los archivos subidos pero conserva la estructura de carpetas
+*
+!.gitignore
+!**/.gitkeep

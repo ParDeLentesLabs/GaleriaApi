@@ -6,6 +6,12 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.WebHost.ConfigureKestrel(serverOptions =>
+{
+    var maxMB = builder.Configuration.GetValue<int>("UploadSettings:MaxRequestBodyMB", 50);
+    serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
+});
+
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();

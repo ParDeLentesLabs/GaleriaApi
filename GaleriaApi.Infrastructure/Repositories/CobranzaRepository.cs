@@ -160,14 +160,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string? grupo,
         CancellationToken cancellationToken = default)
     {
-        var sql = """
+        var grupoFilter = grupo is not null ? " AND Grupo = @Grupo" : string.Empty;
+        var sql = $"""
             SELECT MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
                    Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                    FInicio, FFinal, Usuario, Estado, FechaCreacion
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
-              AND Codigo = @Tienda
-            """ + (grupo is not null ? " AND Grupo = @Grupo" : "") + """
+              AND Codigo = @Tienda{grupoFilter}
             ORDER BY FechaCreacion DESC;
             """;
 
@@ -549,11 +549,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             const string updatePadronSql = """
                 UPDATE dbo.Padron
-                SET CancelaAlquiler = CASE
-                    WHEN ISNULL((SELECT SaldoDolares FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
-                    THEN 'CANCELADO'
-                    ELSE CancelaAlquiler
-                END
+                SET CancelaAlquiler = 'CANCELADO'
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
                   AND (@Reg IS NULL OR Reg = @Reg)
@@ -586,11 +582,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             const string updatePadronSql = """
                 UPDATE dbo.Padron
-                SET CancelaMantenimiento = CASE
-                    WHEN ISNULL((SELECT SaldoSoles FROM dbo.SituacionActual WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda AND (@Reg IS NULL OR Reg = @Reg)), 0) <= 0
-                    THEN 'CANCELADO'
-                    ELSE CancelaMantenimiento
-                END
+                SET CancelaMantenimiento = 'CANCELADO'
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
                   AND (@Reg IS NULL OR Reg = @Reg)

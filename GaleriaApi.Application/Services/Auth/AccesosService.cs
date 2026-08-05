@@ -629,6 +629,41 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
+    public async Task<ApiResponse<List<RolMatrizDto>>> ObtenerMatrizModulosAsync()
+    {
+        try
+        {
+            var roles = await _rolRepository.ListarAsync();
+            var catalogo = await _moduloRepository.ListarCatalogoAsync();
+            var todosIds = catalogo.Select(x => x.ModuloId).Distinct().ToList();
+
+            var tareas = roles.Select(async rol =>
+            {
+                var esSuperAdmin = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+                var moduloIds = esSuperAdmin
+                    ? todosIds
+                    : (await _moduloRepository.ListarModuloIdsPorRolAsync(rol.RoleId)).Distinct().ToList();
+
+                return new RolMatrizDto
+                {
+                    RolId = rol.RoleId,
+                    Nombre = rol.Name,
+                    Descripcion = rol.Description,
+                    IsSuperAdmin = esSuperAdmin,
+                    ModuloIds = moduloIds
+                };
+            });
+
+            var resultado = await Task.WhenAll(tareas);
+            return ApiResponse<List<RolMatrizDto>>.SuccessResponse([.. resultado]);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error obteniendo matriz de modulos por rol");
+            return ApiResponse<List<RolMatrizDto>>.ErrorResponse("Error obteniendo matriz", [ex.Message]);
+        }
+    }
+
     public async Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarAuditoriaAsync(
         int? actorUsuarioId = null,
         string? accion = null,

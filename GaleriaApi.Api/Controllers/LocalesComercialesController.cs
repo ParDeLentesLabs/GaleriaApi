@@ -2,6 +2,7 @@ using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GaleriaApi.Api.Controllers;
@@ -202,6 +203,86 @@ public sealed class LocalesComercialesController : ControllerBase
         try
         {
             var deleted = await _service.EliminarPropietarioAsync(usuarioId, empresaId, id, propietarioId, cancellationToken);
+            return deleted ? NoContent() : NotFound();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    // ── Documentos ────────────────────────────────────────────────────────────
+
+    [HttpGet("{id:int}/documentos")]
+    public async Task<ActionResult<IReadOnlyList<TiendaDocumentoDto>>> GetDocumentos(int id, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var items = await _service.ListarDocumentosAsync(usuarioId, empresaId, id, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpPost("{id:int}/documentos")]
+    [DisableRequestSizeLimit]
+    public async Task<ActionResult<TiendaDocumentoDto>> UploadDocumento(int id, IFormFile archivo, [FromForm] string tipo = "ADJUNTO", CancellationToken cancellationToken = default)
+    {
+        if (archivo is null || archivo.Length == 0)
+            return BadRequest(new { message = "No se proporcionó ningún archivo." });
+
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            await using var stream = archivo.OpenReadStream();
+            var result = await _service.SubirDocumentoAsync(usuarioId, empresaId, id, stream, archivo.FileName, archivo.ContentType ?? "application/octet-stream", archivo.Length, tipo, cancellationToken);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpGet("{id:int}/documentos/{docId:int}/archivo")]
+    public async Task<IActionResult> GetDocumentoArchivo(int id, int docId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var result = await _service.ObtenerArchivoAsync(usuarioId, empresaId, id, docId, cancellationToken);
+            if (result is null) return NotFound();
+            return File(result.Value.stream, result.Value.doc.ContentType, result.Value.doc.NombreOriginal);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [HttpDelete("{id:int}/documentos/{docId:int}")]
+    public async Task<IActionResult> DeleteDocumento(int id, int docId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var deleted = await _service.EliminarDocumentoAsync(usuarioId, empresaId, id, docId, cancellationToken);
             return deleted ? NoContent() : NotFound();
         }
         catch (UnauthorizedAccessException)

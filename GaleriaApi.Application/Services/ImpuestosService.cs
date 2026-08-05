@@ -124,6 +124,53 @@ public sealed class ImpuestosService : IImpuestosService
         };
     }
 
+    public async Task<CargarHistoricosResultadoDto> CargarHistoricosAsync(int empresaId, CancellationToken ct = default)
+    {
+        var constantes = await _repo.ObtenerConstantesAsync(empresaId, ct)
+            ?? new ConstanteImpuesto { EmpresaId = empresaId };
+
+        var mesesConDatos    = await _repo.ListarMesesConMovimientoAsync(empresaId, ct);
+        var periodosExist    = await _repo.ListarPeriodosAsync(empresaId, ct);
+        var existentesSet    = periodosExist.Select(p => (p.Anio, p.Mes)).ToHashSet();
+
+        int creados = 0, omitidos = 0, calculados = 0;
+        var detalle = new List<string>();
+
+        foreach (var (anio, mes) in mesesConDatos)
+        {
+            if (existentesSet.Contains((anio, mes)))
+            {
+                omitidos++;
+                detalle.Add($"{_meses[mes]} {anio} — ya existía, omitido");
+                continue;
+            }
+
+            var entity = new PeriodoImpuesto
+            {
+                EmpresaId   = empresaId,
+                Anio        = anio,
+                Mes         = mes,
+                Descripcion = $"{_meses[mes]} {anio}",
+            };
+            entity.PeriodoId = await _repo.InsertarPeriodoAsync(entity, ct);
+            creados++;
+
+            await _repo.GenerarArrendamientoAsync(entity.PeriodoId, empresaId, constantes.PorcentajeRenta, ct);
+            calculados++;
+
+            await _repo.CerrarPeriodoAsync(entity.PeriodoId, empresaId, ct);
+            detalle.Add($"{_meses[mes]} {anio} — creado y calculado ✓");
+        }
+
+        return new CargarHistoricosResultadoDto
+        {
+            PeriodosCreados    = creados,
+            PeriodosOmitidos   = omitidos,
+            PeriodosCalculados = calculados,
+            Detalle            = detalle,
+        };
+    }
+
     private static ConstanteImpuestoDto MapConstante(ConstanteImpuesto e) => new()
     {
         ConstanteImpuestoId = e.ConstanteImpuestoId,

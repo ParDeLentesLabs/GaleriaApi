@@ -135,13 +135,23 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     {
         const string sql = """
             UPDATE dbo.Tienda
-            SET PisoId = @PisoId, PisoTexto = @PisoTexto, Codigo = @Codigo, Reg = @Reg,
-                Nombre = @Nombre, Ruc = @Ruc, Dni = @Dni, RepresentanteLegal = @RepresentanteLegal,
-                Telefono = @Telefono, Celular = @Celular, Direccion = @Direccion,
+            SET PisoId    = @PisoId,    PisoTexto = @PisoTexto, Codigo = @Codigo,
+                Reg       = ISNULL(@Reg, Reg),
+                Nombre    = @Nombre,
+                Ruc                = ISNULL(@Ruc,                Ruc),
+                Dni                = ISNULL(@Dni,                Dni),
+                RepresentanteLegal = ISNULL(@RepresentanteLegal, RepresentanteLegal),
+                Telefono           = ISNULL(@Telefono,           Telefono),
+                Celular            = ISNULL(@Celular,            Celular),
+                Direccion          = ISNULL(@Direccion,          Direccion),
+                TiendaLibre        = ISNULL(@TiendaLibre,        TiendaLibre),
                 Metraje = @Metraje, FechaInicio = @FechaInicio, FechaFin = @FechaFin,
                 PagoMensual = @PagoMensual, Moneda = @Moneda, Situacion = @Situacion,
-                Activo = @Activo, TiendaLibre = @TiendaLibre, Upe = @Upe,
-                CancelaAl = @CancelaAl, CancelaMa = @CancelaMa, Orden = @Orden, OrdenP = @OrdenP
+                Activo = @Activo, Upe = @Upe,
+                Orden     = ISNULL(@Orden,     Orden),
+                OrdenP    = ISNULL(@OrdenP,    OrdenP),
+                CancelaAl = ISNULL(@CancelaAl, CancelaAl),
+                CancelaMa = ISNULL(@CancelaMa, CancelaMa)
             WHERE TiendaId = @TiendaId AND EmpresaId = @EmpresaId;
             """;
 

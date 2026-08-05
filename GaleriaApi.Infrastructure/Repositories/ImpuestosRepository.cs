@@ -179,19 +179,19 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
             -- Eliminar cálculo previo del periodo
             DELETE FROM dbo.Arrendamiento WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId;
 
-            -- Insertar nuevo cálculo desde movimientos de alquiler del periodo
+            -- Insertar nuevo cálculo desde movimientos de alquiler activos del periodo
             INSERT INTO dbo.Arrendamiento
                 (EmpresaId, PeriodoId, Tienda, Nombre, Piso, MontoBruto, IGV, MontoNeto, ImpuestoRenta, Estado, FechaCalculo)
             SELECT
                 m.EmpresaId,
                 @PeriodoId,
-                m.Codigo                                                   AS Tienda,
-                ISNULL(p.Nombre,'')                                        AS Nombre,
-                ISNULL(m.Piso,'')                                          AS Piso,
-                SUM(ISNULL(m.MontoS,0) + ISNULL(m.Soles,0))               AS MontoBruto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @IGVRate)  AS IGV,
+                m.Codigo                                                       AS Tienda,
+                MAX(ISNULL(p.Nombre,''))                                       AS Nombre,
+                MAX(ISNULL(m.Piso,''))                                         AS Piso,
+                SUM(ISNULL(m.MontoS,0) + ISNULL(m.Soles,0))                   AS MontoBruto,
+                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @IGVRate)      AS IGV,
                 SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) / (1 + @IGVRate)) AS MontoNeto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @RentaRate) AS ImpuestoRenta,
+                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @RentaRate)    AS ImpuestoRenta,
                 'CALCULADO',
                 GETUTCDATE()
             FROM dbo.Movimiento m
@@ -201,11 +201,11 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                AND ISNULL(p.Activo,'S') <> 'N'
             WHERE m.EmpresaId = @EmpresaId
               AND m.Op = 'I'
-              AND (m.Estado IS NULL OR m.Estado = 0)
+              AND (m.Estado IS NULL OR m.Estado = 1)
               AND UPPER(ISNULL(m.Grupo,'')) LIKE '%ALQ%'
               AND YEAR(m.Fecha) = @Anio
               AND MONTH(m.Fecha) = @Mes
-            GROUP BY m.EmpresaId, m.Codigo, p.Nombre, m.Piso;
+            GROUP BY m.EmpresaId, m.Codigo;
             """;
 
         decimal igvRate   = 0.18m;
@@ -235,6 +235,29 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         cmd.Parameters.AddWithValue("@PeriodoId", periodoId);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         return (decimal)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    public async Task<IReadOnlyList<(int Anio, int Mes)>> ListarMesesConMovimientoAsync(int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT DISTINCT YEAR(Fecha) AS Anio, MONTH(Fecha) AS Mes
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND Op = 'I'
+              AND (Estado IS NULL OR Estado = 1)
+              AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
+            ORDER BY Anio, Mes;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var list = new List<(int, int)>();
+        while (await r.ReadAsync(ct))
+            list.Add((r.GetInt32(0), r.GetInt32(1)));
+        return list;
     }
 
     // ── Mappers ───────────────────────────────────────────────────────────
