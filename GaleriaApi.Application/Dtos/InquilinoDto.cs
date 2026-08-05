@@ -8,6 +8,7 @@ public sealed class InquilinoDto
     public string? Situacion { get; init; }
     public string? Ruc { get; init; }
     public string? Dni { get; init; }
+    public string? Ce { get; init; }
     public string? RepresentanteLegal { get; init; }
     public string? Telefono { get; init; }
     public string? Celular { get; init; }

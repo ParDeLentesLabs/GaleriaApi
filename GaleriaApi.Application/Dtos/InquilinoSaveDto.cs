@@ -17,6 +17,9 @@ public sealed class InquilinoSaveDto
     [MaxLength(20)]
     public string? Dni { get; init; }
 
+    [MaxLength(20)]
+    public string? Ce { get; init; }
+
     [MaxLength(200)]
     public string? RepresentanteLegal { get; init; }
 

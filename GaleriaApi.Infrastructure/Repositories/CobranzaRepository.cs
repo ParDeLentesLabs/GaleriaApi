@@ -160,14 +160,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string? grupo,
         CancellationToken cancellationToken = default)
     {
-        var sql = """
+        var grupoFilter = grupo is not null ? " AND Grupo = @Grupo" : string.Empty;
+        var sql = $"""
             SELECT MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
                    Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                    FInicio, FFinal, Usuario, Estado, FechaCreacion
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
-              AND Codigo = @Tienda
-            """ + (grupo is not null ? " AND Grupo = @Grupo" : "") + """
+              AND Codigo = @Tienda{grupoFilter}
             ORDER BY FechaCreacion DESC;
             """;
 
