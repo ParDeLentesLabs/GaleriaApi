@@ -20,7 +20,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
         // Muestra inquilinos de dbo.Inquilino + los que existen en Padron pero aún
         // no tienen registro en Inquilino (datos legados de FoxPro / altas directas en Padron).
         const string sql = """
-            SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni,
+            SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
                    Activo, Observaciones, FechaCreacion, FechaModificacion
             FROM dbo.Inquilino
@@ -35,6 +35,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
                 latest.Situacion,
                 latest.Ruc,
                 p.Dni,
+                NULL              AS Ce,
                 latest.RepresentanteLegal,
                 latest.Telefono,
                 latest.Celular,
@@ -78,7 +79,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
     public async Task<Inquilino?> ObtenerPorIdAsync(int inquilinoId, int empresaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni,
+            SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
                    Activo, Observaciones, FechaCreacion, FechaModificacion
             FROM dbo.Inquilino
@@ -102,11 +103,11 @@ public sealed class InquilinoRepository : IInquilinoRepository
     {
         const string sql = """
             INSERT INTO dbo.Inquilino
-                (EmpresaId, Nombre, Situacion, Ruc, Dni, RepresentanteLegal,
+                (EmpresaId, Nombre, Situacion, Ruc, Dni, Ce, RepresentanteLegal,
                  Telefono, Celular, Fax, Direccion, Activo, Observaciones, FechaCreacion)
             OUTPUT INSERTED.InquilinoId
             VALUES
-                (@EmpresaId, @Nombre, @Situacion, @Ruc, @Dni, @RepresentanteLegal,
+                (@EmpresaId, @Nombre, @Situacion, @Ruc, @Dni, @Ce, @RepresentanteLegal,
                  @Telefono, @Celular, @Fax, @Direccion, @Activo, @Observaciones, SYSUTCDATETIME());
             """;
 
@@ -127,6 +128,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
                 Situacion          = @Situacion,
                 Ruc                = @Ruc,
                 Dni                = @Dni,
+                Ce                 = @Ce,
                 RepresentanteLegal = @RepresentanteLegal,
                 Telefono           = @Telefono,
                 Celular            = @Celular,
@@ -199,6 +201,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
         cmd.Parameters.AddWithValue("@Situacion", (object?)i.Situacion ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Ruc", (object?)i.Ruc ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Dni", (object?)i.Dni ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Ce", (object?)i.Ce ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@RepresentanteLegal", (object?)i.RepresentanteLegal ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Telefono", (object?)i.Telefono ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Celular", (object?)i.Celular ?? DBNull.Value);
@@ -225,6 +228,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
         Situacion = r.IsDBNull(r.GetOrdinal("Situacion")) ? null : r.GetString(r.GetOrdinal("Situacion")),
         Ruc = r.IsDBNull(r.GetOrdinal("Ruc")) ? null : r.GetString(r.GetOrdinal("Ruc")),
         Dni = r.IsDBNull(r.GetOrdinal("Dni")) ? null : r.GetString(r.GetOrdinal("Dni")),
+        Ce = r.IsDBNull(r.GetOrdinal("Ce")) ? null : r.GetString(r.GetOrdinal("Ce")),
         RepresentanteLegal = r.IsDBNull(r.GetOrdinal("RepresentanteLegal")) ? null : r.GetString(r.GetOrdinal("RepresentanteLegal")),
         Telefono = r.IsDBNull(r.GetOrdinal("Telefono")) ? null : r.GetString(r.GetOrdinal("Telefono")),
         Celular = r.IsDBNull(r.GetOrdinal("Celular")) ? null : r.GetString(r.GetOrdinal("Celular")),

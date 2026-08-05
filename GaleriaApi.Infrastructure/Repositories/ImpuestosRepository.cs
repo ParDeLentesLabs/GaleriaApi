@@ -179,19 +179,19 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
             -- Eliminar cálculo previo del periodo
             DELETE FROM dbo.Arrendamiento WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId;
 
-            -- Insertar nuevo cálculo desde movimientos de alquiler del periodo
+            -- Insertar nuevo cálculo desde movimientos de alquiler activos del periodo
             INSERT INTO dbo.Arrendamiento
                 (EmpresaId, PeriodoId, Tienda, Nombre, Piso, MontoBruto, IGV, MontoNeto, ImpuestoRenta, Estado, FechaCalculo)
             SELECT
                 m.EmpresaId,
                 @PeriodoId,
-                m.Codigo                                                   AS Tienda,
-                ISNULL(p.Nombre,'')                                        AS Nombre,
-                ISNULL(m.Piso,'')                                          AS Piso,
-                SUM(ISNULL(m.MontoS,0) + ISNULL(m.Soles,0))               AS MontoBruto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @IGVRate)  AS IGV,
+                m.Codigo                                                       AS Tienda,
+                MAX(ISNULL(p.Nombre,''))                                       AS Nombre,
+                MAX(ISNULL(m.Piso,''))                                         AS Piso,
+                SUM(ISNULL(m.MontoS,0) + ISNULL(m.Soles,0))                   AS MontoBruto,
+                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @IGVRate)      AS IGV,
                 SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) / (1 + @IGVRate)) AS MontoNeto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @RentaRate) AS ImpuestoRenta,
+                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @RentaRate)    AS ImpuestoRenta,
                 'CALCULADO',
                 GETUTCDATE()
             FROM dbo.Movimiento m
@@ -201,11 +201,11 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                AND ISNULL(p.Activo,'S') <> 'N'
             WHERE m.EmpresaId = @EmpresaId
               AND m.Op = 'I'
-              AND (m.Estado IS NULL OR m.Estado = 0)
+              AND (m.Estado IS NULL OR m.Estado = 1)
               AND UPPER(ISNULL(m.Grupo,'')) LIKE '%ALQ%'
               AND YEAR(m.Fecha) = @Anio
               AND MONTH(m.Fecha) = @Mes
-            GROUP BY m.EmpresaId, m.Codigo, p.Nombre, m.Piso;
+            GROUP BY m.EmpresaId, m.Codigo;
             """;
 
         decimal igvRate   = 0.18m;
@@ -244,7 +244,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND Op = 'I'
-              AND (Estado IS NULL OR Estado = 0)
+              AND (Estado IS NULL OR Estado = 1)
               AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
             ORDER BY Anio, Mes;
             """;
