@@ -547,13 +547,22 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@MontoPago", montoEnDolares);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
+            // Solo marcar CANCELADO cuando el saldo quedó en cero (pago completo)
             const string updatePadronSql = """
-                UPDATE dbo.Padron
-                SET CancelaAlquiler = 'CANCELADO'
-                WHERE EmpresaId = @EmpresaId
-                  AND LTRIM(RTRIM(Puesto)) = @Tienda
-                  AND (@Reg IS NULL OR Reg = @Reg)
-                  AND ISNULL(Activo, '') <> 'N';
+                UPDATE p
+                SET p.CancelaAlquiler = CASE
+                        WHEN sa.SaldoDolares <= 0 THEN 'CANCELADO'
+                        ELSE p.CancelaAlquiler
+                    END
+                FROM dbo.Padron p
+                LEFT JOIN dbo.SituacionActual sa
+                       ON sa.EmpresaId = p.EmpresaId
+                      AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
+                      AND (@Reg IS NULL OR sa.Reg = p.Reg)
+                WHERE p.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(p.Puesto)) = @Tienda
+                  AND (@Reg IS NULL OR p.Reg = @Reg)
+                  AND ISNULL(p.Activo, '') <> 'N';
                 """;
 
             await using var padronCmd = new SqlCommand(updatePadronSql, connection, transaction);
@@ -580,13 +589,22 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@MontoPago", moneda == "SOLES" ? monto : monto * tipoCambio);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
+            // Solo marcar CANCELADO cuando el saldo de soles quedó en cero (pago completo)
             const string updatePadronSql = """
-                UPDATE dbo.Padron
-                SET CancelaMantenimiento = 'CANCELADO'
-                WHERE EmpresaId = @EmpresaId
-                  AND LTRIM(RTRIM(Puesto)) = @Tienda
-                  AND (@Reg IS NULL OR Reg = @Reg)
-                  AND ISNULL(Activo, '') <> 'N';
+                UPDATE p
+                SET p.CancelaMantenimiento = CASE
+                        WHEN sa.SaldoSoles <= 0 THEN 'CANCELADO'
+                        ELSE p.CancelaMantenimiento
+                    END
+                FROM dbo.Padron p
+                LEFT JOIN dbo.SituacionActual sa
+                       ON sa.EmpresaId = p.EmpresaId
+                      AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
+                      AND (@Reg IS NULL OR sa.Reg = p.Reg)
+                WHERE p.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(p.Puesto)) = @Tienda
+                  AND (@Reg IS NULL OR p.Reg = @Reg)
+                  AND ISNULL(p.Activo, '') <> 'N';
                 """;
 
             await using var padronCmd = new SqlCommand(updatePadronSql, connection, transaction);
