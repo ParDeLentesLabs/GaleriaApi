@@ -23,7 +23,7 @@ public sealed class DeudaLineaDto
     public DateTime Hasta { get; init; }
 
     [Required]
-    [Range(0.01, double.MaxValue, ErrorMessage = "El importe debe ser mayor a cero.")]
+    [Range(typeof(decimal), "0.01", "79228162514264337593543950335", ErrorMessage = "El importe debe ser mayor a cero.")]
     public decimal Importe { get; init; }
 
     [Required]
