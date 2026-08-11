@@ -21,7 +21,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
                    Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
                    Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
                    Orden, OrdenP, CreatedAt
             FROM dbo.Tienda
             WHERE EmpresaId = @EmpresaId
@@ -41,7 +41,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
                    Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
                    Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
                    Orden, OrdenP, CreatedAt
             FROM dbo.Tienda
             WHERE EmpresaId = @EmpresaId AND PisoId = @PisoId
@@ -62,7 +62,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
                    Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
                    Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
                    Orden, OrdenP, CreatedAt
             FROM dbo.Tienda
             WHERE TiendaId = @TiendaId;
@@ -86,7 +86,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             SELECT TOP 1 TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
                    Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
                    Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, CancelaAl, CancelaMa,
+                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
                    Orden, OrdenP, CreatedAt
             FROM dbo.Tienda
             WHERE EmpresaId = @EmpresaId AND Codigo = @Codigo;
@@ -114,13 +114,13 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                 (EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre, Ruc, Dni,
                  RepresentanteLegal, Telefono, Celular, Direccion, Metraje,
                  FechaInicio, FechaFin, PagoMensual, Moneda, Situacion, Activo,
-                 TiendaLibre, Upe, CancelaAl, CancelaMa, Orden, OrdenP, CreatedAt)
+                 TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa, Orden, OrdenP, CreatedAt)
             OUTPUT INSERTED.TiendaId
             VALUES
                 (@EmpresaId, @PisoId, @PisoTexto, @Codigo, @Reg, @Nombre, @Ruc, @Dni,
                  @RepresentanteLegal, @Telefono, @Celular, @Direccion, @Metraje,
                  @FechaInicio, @FechaFin, @PagoMensual, @Moneda, @Situacion, @Activo,
-                 @TiendaLibre, @Upe, @CancelaAl, @CancelaMa, @Orden, @OrdenP, @CreatedAt);
+                 @TiendaLibre, @Upe, @PartidaElectronica, @CancelaAl, @CancelaMa, @Orden, @OrdenP, @CreatedAt);
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -147,7 +147,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                 TiendaLibre        = ISNULL(@TiendaLibre,        TiendaLibre),
                 Metraje = @Metraje, FechaInicio = @FechaInicio, FechaFin = @FechaFin,
                 PagoMensual = @PagoMensual, Moneda = @Moneda, Situacion = @Situacion,
-                Activo = @Activo, Upe = @Upe,
+                Activo = @Activo, Upe = @Upe, PartidaElectronica = @PartidaElectronica,
                 Orden     = ISNULL(@Orden,     Orden),
                 OrdenP    = ISNULL(@OrdenP,    OrdenP),
                 CancelaAl = ISNULL(@CancelaAl, CancelaAl),
@@ -227,6 +227,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         Activo = r.IsDBNull(r.GetOrdinal("Activo")) ? null : r.GetString(r.GetOrdinal("Activo")),
         TiendaLibre = r.IsDBNull(r.GetOrdinal("TiendaLibre")) ? null : r.GetString(r.GetOrdinal("TiendaLibre")),
         Upe = r.IsDBNull(r.GetOrdinal("Upe")) ? null : r.GetString(r.GetOrdinal("Upe")),
+        PartidaElectronica = r.IsDBNull(r.GetOrdinal("PartidaElectronica")) ? null : r.GetString(r.GetOrdinal("PartidaElectronica")),
         CancelaAl = r.IsDBNull(r.GetOrdinal("CancelaAl")) ? null : r.GetString(r.GetOrdinal("CancelaAl")),
         CancelaMa = r.IsDBNull(r.GetOrdinal("CancelaMa")) ? null : r.GetString(r.GetOrdinal("CancelaMa")),
         Orden = r.IsDBNull(r.GetOrdinal("Orden")) ? null : r.GetInt32(r.GetOrdinal("Orden")),
@@ -257,6 +258,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         command.Parameters.AddWithValue("@Activo", (object?)local.Activo ?? DBNull.Value);
         command.Parameters.AddWithValue("@TiendaLibre", (object?)local.TiendaLibre ?? DBNull.Value);
         command.Parameters.AddWithValue("@Upe", (object?)local.Upe ?? DBNull.Value);
+        command.Parameters.AddWithValue("@PartidaElectronica", (object?)local.PartidaElectronica ?? DBNull.Value);
         command.Parameters.AddWithValue("@CancelaAl", (object?)local.CancelaAl ?? DBNull.Value);
         command.Parameters.AddWithValue("@CancelaMa", (object?)local.CancelaMa ?? DBNull.Value);
         command.Parameters.AddWithValue("@Orden", (object?)local.Orden ?? DBNull.Value);
@@ -269,7 +271,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<IReadOnlyList<LocalComercialPropietario>> ListarPropietariosAsync(int tiendaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT PropietarioId, TiendaId, Ruc, Dni, RepresentanteLegal,
+            SELECT PropietarioId, TiendaId, TipoPersona, RazonSocial, Ruc, Dni, RepresentanteLegal,
                    Telefono, Celular, Direccion, Orden, FechaCreacion
             FROM dbo.TiendaPropietarios
             WHERE TiendaId = @TiendaId
@@ -291,7 +293,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<LocalComercialPropietario?> ObtenerPropietarioAsync(int propietarioId, int tiendaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT PropietarioId, TiendaId, Ruc, Dni, RepresentanteLegal,
+            SELECT PropietarioId, TiendaId, TipoPersona, RazonSocial, Ruc, Dni, RepresentanteLegal,
                    Telefono, Celular, Direccion, Orden, FechaCreacion
             FROM dbo.TiendaPropietarios
             WHERE PropietarioId = @PropietarioId AND TiendaId = @TiendaId;
@@ -311,10 +313,10 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     {
         const string sql = """
             INSERT INTO dbo.TiendaPropietarios
-                (TiendaId, Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion, Orden, FechaCreacion)
+                (TiendaId, TipoPersona, RazonSocial, Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion, Orden, FechaCreacion)
             OUTPUT INSERTED.PropietarioId
             VALUES
-                (@TiendaId, @Ruc, @Dni, @RepresentanteLegal, @Telefono, @Celular, @Direccion, @Orden, @FechaCreacion);
+                (@TiendaId, @TipoPersona, @RazonSocial, @Ruc, @Dni, @RepresentanteLegal, @Telefono, @Celular, @Direccion, @Orden, @FechaCreacion);
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -329,7 +331,8 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     {
         const string sql = """
             UPDATE dbo.TiendaPropietarios
-            SET Ruc = @Ruc, Dni = @Dni, RepresentanteLegal = @RepresentanteLegal,
+            SET TipoPersona = @TipoPersona, RazonSocial = @RazonSocial,
+                Ruc = @Ruc, Dni = @Dni, RepresentanteLegal = @RepresentanteLegal,
                 Telefono = @Telefono, Celular = @Celular, Direccion = @Direccion, Orden = @Orden
             WHERE PropietarioId = @PropietarioId AND TiendaId = @TiendaId;
             """;
@@ -360,6 +363,8 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     {
         PropietarioId      = r.GetInt32(r.GetOrdinal("PropietarioId")),
         TiendaId           = r.GetInt32(r.GetOrdinal("TiendaId")),
+        TipoPersona        = r.IsDBNull(r.GetOrdinal("TipoPersona"))        ? null : r.GetString(r.GetOrdinal("TipoPersona")),
+        RazonSocial        = r.IsDBNull(r.GetOrdinal("RazonSocial"))        ? null : r.GetString(r.GetOrdinal("RazonSocial")),
         Ruc                = r.IsDBNull(r.GetOrdinal("Ruc"))                ? null : r.GetString(r.GetOrdinal("Ruc")),
         Dni                = r.IsDBNull(r.GetOrdinal("Dni"))                ? null : r.GetString(r.GetOrdinal("Dni")),
         RepresentanteLegal = r.IsDBNull(r.GetOrdinal("RepresentanteLegal")) ? null : r.GetString(r.GetOrdinal("RepresentanteLegal")),
@@ -373,6 +378,8 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     private static void AddPropietarioParameters(SqlCommand command, LocalComercialPropietario p)
     {
         command.Parameters.AddWithValue("@TiendaId",           p.TiendaId);
+        command.Parameters.AddWithValue("@TipoPersona",        (object?)p.TipoPersona        ?? DBNull.Value);
+        command.Parameters.AddWithValue("@RazonSocial",        (object?)p.RazonSocial        ?? DBNull.Value);
         command.Parameters.AddWithValue("@Ruc",                (object?)p.Ruc                ?? DBNull.Value);
         command.Parameters.AddWithValue("@Dni",                (object?)p.Dni                ?? DBNull.Value);
         command.Parameters.AddWithValue("@RepresentanteLegal", (object?)p.RepresentanteLegal ?? DBNull.Value);

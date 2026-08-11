@@ -12,4 +12,7 @@ public interface IGastoMantenimientoService
 
     Task<IReadOnlyList<PadronLuzItemDto>> ObtenerPadronConLecturasAsync(int empresaId, CancellationToken ct = default);
     Task ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
+
+    Task<IReadOnlyList<PadronAguaItemDto>> ObtenerPadronConLecturasAguaAsync(int empresaId, CancellationToken ct = default);
+    Task ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
 }

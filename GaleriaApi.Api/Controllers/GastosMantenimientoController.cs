@@ -94,6 +94,25 @@ public sealed class GastosMantenimientoController : ControllerBase
         return Ok(new { message = "Lecturas guardadas correctamente." });
     }
 
+    /// <summary>Padrón activo con lecturas de agua.</summary>
+    [HttpGet("padron-agua")]
+    public async Task<ActionResult<IReadOnlyList<PadronAguaItemDto>>> GetPadronAgua(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        var items = await _service.ObtenerPadronConLecturasAguaAsync(empresaId, ct);
+        return Ok(items);
+    }
+
+    /// <summary>Actualiza lecturas de agua en dbo.Padron (recalcula ConsumoAgua y Agua).</summary>
+    [HttpPut("lecturas-agua")]
+    public async Task<ActionResult> ActualizarLecturasAgua([FromBody] ActualizarLecturasDto dto, CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        if (dto.Lineas.Count == 0) return BadRequest(new { message = "No hay lecturas para guardar." });
+        await _service.ActualizarLecturasAguaAsync(empresaId, dto, ct);
+        return Ok(new { message = "Lecturas de agua guardadas correctamente." });
+    }
+
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)
     {
         usuarioId = 0; empresaId = 0; error = Unauthorized();

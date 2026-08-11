@@ -135,6 +135,7 @@ public sealed class LocalComercialService : ILocalComercialService
         Activo = dto.Activo,
         TiendaLibre = dto.TiendaLibre,
         Upe = dto.Upe?.Trim(),
+        PartidaElectronica = dto.PartidaElectronica?.Trim(),
         CancelaAl = dto.CancelaAl?.Trim(),
         CancelaMa = dto.CancelaMa?.Trim(),
         Orden = dto.Orden,
@@ -166,6 +167,7 @@ public sealed class LocalComercialService : ILocalComercialService
         Activo = l.Activo,
         TiendaLibre = l.TiendaLibre,
         Upe = l.Upe,
+        PartidaElectronica = l.PartidaElectronica,
         CancelaAl = l.CancelaAl,
         CancelaMa = l.CancelaMa,
         Orden = l.Orden,
@@ -191,6 +193,8 @@ public sealed class LocalComercialService : ILocalComercialService
         var propietario = new LocalComercialPropietario
         {
             TiendaId           = tiendaId,
+            TipoPersona        = dto.TipoPersona?.Trim() ?? "natural",
+            RazonSocial        = dto.RazonSocial?.Trim(),
             Ruc                = dto.Ruc?.Trim(),
             Dni                = dto.Dni?.Trim(),
             RepresentanteLegal = dto.RepresentanteLegal?.Trim(),
@@ -218,6 +222,8 @@ public sealed class LocalComercialService : ILocalComercialService
         {
             PropietarioId      = propietarioId,
             TiendaId           = tiendaId,
+            TipoPersona        = dto.TipoPersona?.Trim() ?? "natural",
+            RazonSocial        = dto.RazonSocial?.Trim(),
             Ruc                = dto.Ruc?.Trim(),
             Dni                = dto.Dni?.Trim(),
             RepresentanteLegal = dto.RepresentanteLegal?.Trim(),
@@ -253,6 +259,8 @@ public sealed class LocalComercialService : ILocalComercialService
     {
         PropietarioId      = p.PropietarioId,
         TiendaId           = p.TiendaId,
+        TipoPersona        = p.TipoPersona,
+        RazonSocial        = p.RazonSocial,
         Ruc                = p.Ruc,
         Dni                = p.Dni,
         RepresentanteLegal = p.RepresentanteLegal,

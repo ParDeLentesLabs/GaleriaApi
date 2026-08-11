@@ -14,6 +14,20 @@ public sealed class PadronLuzItemDto
     public string  MarcaLuz         { get; set; } = string.Empty;
 }
 
+public sealed class PadronAguaItemDto
+{
+    public string  Puesto               { get; set; } = string.Empty;
+    public string  PisoNombre           { get; set; } = string.Empty;
+    public string  Nombre               { get; set; } = string.Empty;
+    public int     Reg                  { get; set; }
+    public string  Situacion            { get; set; } = string.Empty;
+    public decimal LecturaAguaAnterior  { get; set; }
+    public decimal LecturaAguaActual    { get; set; }
+    public decimal ConsumoAgua          { get; set; }
+    public decimal Agua                 { get; set; }
+    public string  MarcaAgua            { get; set; } = string.Empty;
+}
+
 public sealed class ActualizarLecturaLineaDto
 {
     public string  Puesto          { get; set; } = string.Empty;
