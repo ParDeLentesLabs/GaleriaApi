@@ -24,6 +24,7 @@ public sealed class LocalComercialDto
     public string? Activo { get; init; }
     public string? TiendaLibre { get; init; }
     public string? Upe { get; init; }
+    public string? PartidaElectronica { get; init; }
     public string? CancelaAl { get; init; }
     public string? CancelaMa { get; init; }
     public int? Orden { get; init; }

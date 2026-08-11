@@ -34,3 +34,17 @@ public sealed class PadronLuzItem
     public decimal Luz             { get; set; }
     public string  MarcaLuz        { get; set; } = string.Empty;
 }
+
+public sealed class PadronAguaItem
+{
+    public string  Puesto                { get; set; } = string.Empty;
+    public string  PisoNombre            { get; set; } = string.Empty;
+    public string  Nombre                { get; set; } = string.Empty;
+    public int     Reg                   { get; set; }
+    public string  Situacion             { get; set; } = string.Empty;
+    public decimal LecturaAguaAnterior   { get; set; }
+    public decimal LecturaAguaActual     { get; set; }
+    public decimal ConsumoAgua           { get; set; }
+    public decimal Agua                  { get; set; }
+    public string  MarcaAgua             { get; set; } = string.Empty;
+}

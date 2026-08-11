@@ -26,4 +26,10 @@ public interface IGastoMantenimientoRepository
 
     /// <summary>Actualiza LecturaActual en Padron y recalcula Consumo y Luz para cada puesto.</summary>
     Task ActualizarLecturasAsync(int empresaId, decimal factor, IEnumerable<(string Puesto, decimal LecturaActual)> lineas, CancellationToken ct = default);
+
+    /// <summary>Padrón activo con campos de lectura de agua.</summary>
+    Task<IReadOnlyList<PadronAguaItem>> ObtenerPadronConLecturasAguaAsync(int empresaId, CancellationToken ct = default);
+
+    /// <summary>Actualiza LecturaAguaActual en Padron y recalcula ConsumoAgua y Agua para cada puesto.</summary>
+    Task ActualizarLecturasAguaAsync(int empresaId, decimal factor, IEnumerable<(string Puesto, decimal LecturaActual)> lineas, CancellationToken ct = default);
 }

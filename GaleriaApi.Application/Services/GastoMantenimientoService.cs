@@ -102,4 +102,29 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
         return _repo.ActualizarLecturasAsync(empresaId, dto.Factor, lineas, ct);
     }
+
+    public async Task<IReadOnlyList<PadronAguaItemDto>> ObtenerPadronConLecturasAguaAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        var items = await _repo.ObtenerPadronConLecturasAguaAsync(empresaId, ct);
+        return items.Select(i => new PadronAguaItemDto
+        {
+            Puesto               = i.Puesto,
+            PisoNombre           = i.PisoNombre,
+            Nombre               = i.Nombre,
+            Reg                  = i.Reg,
+            Situacion            = i.Situacion,
+            LecturaAguaAnterior  = i.LecturaAguaAnterior,
+            LecturaAguaActual    = i.LecturaAguaActual,
+            ConsumoAgua          = i.ConsumoAgua,
+            Agua                 = i.Agua,
+            MarcaAgua            = i.MarcaAgua,
+        }).ToList();
+    }
+
+    public Task ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
+    {
+        var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
+        return _repo.ActualizarLecturasAguaAsync(empresaId, dto.Factor, lineas, ct);
+    }
 }
