@@ -55,6 +55,9 @@ public sealed class LocalComercialSaveDto
     [MaxLength(20)]
     public string? Upe { get; init; }
 
+    [MaxLength(30)]
+    public string? PartidaElectronica { get; init; }
+
     [MaxLength(10)]
     public string? CancelaAl { get; init; }
 

@@ -325,4 +325,95 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             throw;
         }
     }
+
+    public async Task<IReadOnlyList<PadronAguaItem>> ObtenerPadronConLecturasAguaAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                p.Puesto,
+                COALESCE(p.PisoTexto, pi.Nombre, '') AS PisoNombre,
+                p.Nombre,
+                ISNULL(p.Reg, 0) AS Reg,
+                ISNULL(p.Situacion, '') AS Situacion,
+                ISNULL(p.LecturaAguaAnterior, 0) AS LecturaAguaAnterior,
+                ISNULL(p.LecturaAguaActual, 0)   AS LecturaAguaActual,
+                ISNULL(p.ConsumoAgua, 0)          AS ConsumoAgua,
+                ISNULL(p.Agua, 0)                 AS Agua,
+                ISNULL(p.MarcaAgua, '')            AS MarcaAgua
+            FROM dbo.Padron p
+            LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
+            WHERE p.EmpresaId = @EmpresaId
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+            ORDER BY p.Puesto;
+            """;
+
+        var items = new List<PadronAguaItem>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new PadronAguaItem
+            {
+                Puesto               = reader.GetString(0),
+                PisoNombre           = reader.GetString(1),
+                Nombre               = reader.GetString(2),
+                Reg                  = reader.GetInt32(3),
+                Situacion            = reader.GetString(4),
+                LecturaAguaAnterior  = reader.GetDecimal(5),
+                LecturaAguaActual    = reader.GetDecimal(6),
+                ConsumoAgua          = reader.GetDecimal(7),
+                Agua                 = reader.GetDecimal(8),
+                MarcaAgua            = reader.GetString(9),
+            });
+        }
+        return items;
+    }
+
+    public async Task ActualizarLecturasAguaAsync(
+        int empresaId, decimal factor,
+        IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
+        CancellationToken ct = default)
+    {
+        const string sql = """
+            UPDATE dbo.Padron SET
+                LecturaAguaAnterior = LecturaAguaActual,
+                LecturaAguaActual   = @LecturaActual,
+                ConsumoAgua         = CASE WHEN @LecturaActual >= ISNULL(LecturaAguaActual, 0)
+                                           THEN @LecturaActual - ISNULL(LecturaAguaActual, 0)
+                                           ELSE 0 END,
+                Agua                = CASE WHEN @LecturaActual >= ISNULL(LecturaAguaActual, 0)
+                                           THEN (@LecturaActual - ISNULL(LecturaAguaActual, 0)) * @Factor
+                                           ELSE 0 END,
+                FechaModificacion = GETDATE()
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var tx = conn.BeginTransaction();
+        try
+        {
+            foreach (var (puesto, lActual) in lineas)
+            {
+                await using var cmd = new SqlCommand(sql, conn, tx);
+                cmd.Parameters.AddWithValue("@LecturaActual", lActual);
+                cmd.Parameters.AddWithValue("@Factor",        factor);
+                cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
+                cmd.Parameters.AddWithValue("@Puesto",        puesto);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
+    }
 }
