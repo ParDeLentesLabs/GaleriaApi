@@ -195,7 +195,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                 'CALCULADO',
                 GETUTCDATE()
             FROM dbo.Movimiento m
-            LEFT JOIN dbo.Padron p
+            LEFT JOIN dbo.PadronActivo p
                 ON p.EmpresaId = m.EmpresaId
                AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(m.Codigo))
                AND ISNULL(p.Activo,'S') <> 'N'
