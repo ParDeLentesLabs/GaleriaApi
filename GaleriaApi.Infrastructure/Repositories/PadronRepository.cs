@@ -348,11 +348,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            -- Auto-assign Reg when not provided (web-created records).
-            -- FoxPro records already carry their own Reg; new records get MAX(Reg)+1.
+            -- Reg is the cross-table contract key (Padron ↔ CtaCte ↔ Movimiento ↔ SituacionActual).
+            -- FoxPro-imported records already carry a Reg value; new web records get the next
+            -- value from the SEQUENCE, which is atomic and never repeats (no race conditions).
             DECLARE @RegValue int = CASE
                 WHEN @Reg IS NOT NULL AND @Reg > 0 THEN @Reg
-                ELSE (SELECT ISNULL(MAX(Reg), 0) + 1 FROM dbo.Padron WHERE EmpresaId = @EmpresaId)
+                ELSE (SELECT NEXT VALUE FOR dbo.PadronRegSeq)
             END;
 
             INSERT INTO dbo.Padron (
@@ -615,7 +616,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            DECLARE @NewReg int = (SELECT COUNT(*) + 21 FROM dbo.Padron WHERE EmpresaId = @EmpresaId);
+            DECLARE @NewReg int = (SELECT NEXT VALUE FOR dbo.PadronRegSeq);
 
             INSERT INTO dbo.Padron (
                 Puesto,
