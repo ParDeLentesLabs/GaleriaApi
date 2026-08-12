@@ -17,55 +17,75 @@ public sealed class InquilinoRepository : IInquilinoRepository
 
     public async Task<IReadOnlyList<Inquilino>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
     {
-        // Muestra inquilinos de dbo.Inquilino + los que existen en Padron pero aún
-        // no tienen registro en Inquilino (datos legados de FoxPro / altas directas en Padron).
+        // Une dbo.Inquilino con registros legacy de Padron que aún no están en Inquilino.
+        // El CTE Dedup elimina duplicados: misma clave (DNI cuando existe, Nombre como fallback).
+        // Prioridad: registros de Inquilino (InquilinoId > 0) sobre los derivados de Padron.
         const string sql = """
+            WITH Todos AS (
+                SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
+                       RepresentanteLegal, Telefono, Celular, Fax, Direccion,
+                       Activo, Observaciones, FechaCreacion, FechaModificacion
+                FROM dbo.Inquilino
+                WHERE EmpresaId = @EmpresaId
+
+                UNION ALL
+
+                SELECT
+                    0                 AS InquilinoId,
+                    pa.EmpresaId,
+                    latest.Nombre,
+                    latest.Situacion,
+                    latest.Ruc,
+                    pa.Dni,
+                    NULL              AS Ce,
+                    latest.RepresentanteLegal,
+                    latest.Telefono,
+                    latest.Celular,
+                    latest.Fax,
+                    latest.Direccion,
+                    'S'               AS Activo,
+                    NULL              AS Observaciones,
+                    latest.FechaCreacion,
+                    latest.FechaModificacion
+                FROM (
+                    SELECT DISTINCT pa2.EmpresaId, pa2.Dni
+                    FROM dbo.PadronActivo pa2
+                    WHERE pa2.EmpresaId = @EmpresaId
+                      AND LTRIM(RTRIM(ISNULL(pa2.Dni, ''))) <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dbo.Inquilino i
+                          WHERE i.EmpresaId = @EmpresaId
+                            AND LTRIM(RTRIM(ISNULL(i.Dni, ''))) = LTRIM(RTRIM(pa2.Dni))
+                      )
+                ) pa
+                CROSS APPLY (
+                    SELECT TOP 1
+                        Nombre, Situacion, Ruc, RepresentanteLegal,
+                        Telefono, Celular, Fax, Direccion,
+                        FechaCreacion, FechaModificacion
+                    FROM dbo.PadronActivo p2
+                    WHERE p2.EmpresaId = pa.EmpresaId AND p2.Dni = pa.Dni
+                    ORDER BY p2.PadronId DESC
+                ) latest
+            ),
+            Dedup AS (
+                SELECT *,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(
+                            NULLIF(LTRIM(RTRIM(UPPER(ISNULL(Dni, '')))), ''),
+                            LTRIM(RTRIM(UPPER(ISNULL(Nombre, ''))))
+                        )
+                        ORDER BY
+                            CASE WHEN InquilinoId > 0 THEN 0 ELSE 1 END,
+                            InquilinoId DESC
+                    ) AS rn
+                FROM Todos
+            )
             SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
                    Activo, Observaciones, FechaCreacion, FechaModificacion
-            FROM dbo.Inquilino
-            WHERE EmpresaId = @EmpresaId
-
-            UNION ALL
-
-            SELECT
-                0                 AS InquilinoId,
-                p.EmpresaId,
-                latest.Nombre,
-                latest.Situacion,
-                latest.Ruc,
-                p.Dni,
-                NULL              AS Ce,
-                latest.RepresentanteLegal,
-                latest.Telefono,
-                latest.Celular,
-                latest.Fax,
-                latest.Direccion,
-                'S'               AS Activo,
-                NULL              AS Observaciones,
-                latest.FechaCreacion,
-                latest.FechaModificacion
-            FROM (
-                SELECT DISTINCT EmpresaId, Dni
-                FROM dbo.PadronActivo
-                WHERE EmpresaId = @EmpresaId
-                  AND LTRIM(RTRIM(ISNULL(Dni, ''))) <> ''
-                  AND NOT EXISTS (
-                      SELECT 1 FROM dbo.Inquilino i
-                      WHERE i.EmpresaId = EmpresaId
-                        AND LTRIM(RTRIM(ISNULL(i.Dni, ''))) = LTRIM(RTRIM(Dni))
-                  )
-            ) p
-            CROSS APPLY (
-                SELECT TOP 1
-                    Nombre, Situacion, Ruc, RepresentanteLegal,
-                    Telefono, Celular, Fax, Direccion,
-                    FechaCreacion, FechaModificacion
-                FROM dbo.PadronActivo p2
-                WHERE p2.EmpresaId = p.EmpresaId AND p2.Dni = p.Dni
-                ORDER BY p2.PadronId DESC
-            ) latest
-
+            FROM Dedup
+            WHERE rn = 1
             ORDER BY Nombre;
             """;
 
