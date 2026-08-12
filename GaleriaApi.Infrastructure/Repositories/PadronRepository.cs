@@ -348,6 +348,13 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default)
     {
         const string sql = """
+            -- Auto-assign Reg when not provided (web-created records).
+            -- FoxPro records already carry their own Reg; new records get MAX(Reg)+1.
+            DECLARE @RegValue int = CASE
+                WHEN @Reg IS NOT NULL AND @Reg > 0 THEN @Reg
+                ELSE (SELECT ISNULL(MAX(Reg), 0) + 1 FROM dbo.Padron WHERE EmpresaId = @EmpresaId)
+            END;
+
             INSERT INTO dbo.Padron (
                 Puesto,
                 PisoId,
@@ -431,7 +438,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @EmpresaId,
                 @FechaCreacion,
                 @FechaModificacion,
-                @Reg,
+                @RegValue,
                 @NumeroPartida,
                 @RepresentanteLegal,
                 @Fax,
