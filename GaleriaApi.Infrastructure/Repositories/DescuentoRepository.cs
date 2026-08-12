@@ -100,7 +100,7 @@ public sealed class DescuentoRepository : BaseRepository, IDescuentoRepository
         const string sql = """
             WITH padron_medio AS (
                 SELECT Puesto, Reg, Nombre, FechaInicio
-                FROM dbo.Padron
+                FROM dbo.PadronActivo
                 WHERE EmpresaId = @EmpresaId
                   AND FechaInicio IS NOT NULL
                   AND MONTH(FechaInicio) = @Mes

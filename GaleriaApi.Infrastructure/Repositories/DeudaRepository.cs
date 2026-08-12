@@ -101,7 +101,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
     {
         const string padronSql = """
             SELECT TOP 1 DNI, RUC, Nombre
-            FROM dbo.Padron
+            FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND ISNULL(Activo,'') <> 'N';

@@ -149,7 +149,7 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
                 s.Vencimiento,
                 COALESCE(s.Estado, '') AS Estado,
                 COALESCE(s.CreatedAt, CAST('1900-01-01' AS datetime)) AS CreatedAt
-            FROM dbo.Padron p
+            FROM dbo.PadronActivo p
             LEFT JOIN dbo.SituacionActual s
               ON s.EmpresaId = p.EmpresaId
                          AND s.Tienda = p.Puesto

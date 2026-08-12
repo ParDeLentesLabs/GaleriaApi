@@ -49,7 +49,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             string? rl = null;
             const string padronSql = """
                 SELECT TOP 1 RUC, RepresentanteLegal
-                FROM dbo.Padron
+                FROM dbo.PadronActivo
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
                   AND ISNULL(Activo,'') <> 'N';
@@ -554,7 +554,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                         WHEN sa.SaldoDolares <= 0 THEN 'CANCELADO'
                         ELSE p.CancelaAlquiler
                     END
-                FROM dbo.Padron p
+                FROM dbo.PadronActivo p
                 LEFT JOIN dbo.SituacionActual sa
                        ON sa.EmpresaId = p.EmpresaId
                       AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
@@ -596,7 +596,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                         WHEN sa.SaldoSoles <= 0 THEN 'CANCELADO'
                         ELSE p.CancelaMantenimiento
                     END
-                FROM dbo.Padron p
+                FROM dbo.PadronActivo p
                 LEFT JOIN dbo.SituacionActual sa
                        ON sa.EmpresaId = p.EmpresaId
                       AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
@@ -767,7 +767,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 cc.FInicio,
                 cc.FFinal
             FROM dbo.CtaCte cc
-            JOIN dbo.Padron p ON p.EmpresaId = cc.EmpresaId
+            JOIN dbo.PadronActivo p ON p.EmpresaId = cc.EmpresaId
                               AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(cc.Puesto))
                               AND p.Reg = cc.Reg
             WHERE cc.EmpresaId = @EmpresaId
@@ -794,7 +794,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 m.FInicio,
                 m.FFinal
             FROM dbo.Movimiento m
-            JOIN dbo.Padron p ON p.EmpresaId = m.EmpresaId
+            JOIN dbo.PadronActivo p ON p.EmpresaId = m.EmpresaId
                               AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(m.Codigo))
                               AND p.Reg = m.Reg
             WHERE m.EmpresaId = @EmpresaId
@@ -857,7 +857,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         const string sqlPadron = """
             SELECT TOP 1 DNI, Nombre
-            FROM dbo.Padron
+            FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND DNI IS NOT NULL
@@ -927,11 +927,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             SELECT TOP 1
                 p.Dni, p.Ruc, p.RepresentanteLegal,
                 p.FechaInicio, p.FechaFin, p.Moneda, p.PagoMensual, p.NumeroMeses
-            FROM dbo.Padron p
+            FROM dbo.PadronActivo p
             WHERE p.EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(p.Puesto)) = @Tienda
-              AND p.Reg = @Reg
-              AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N');
+              AND p.Reg = @Reg;
             """;
 
         await using (var cmd = new SqlCommand(padronSql, connection))
@@ -1157,11 +1156,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 d.DeudaSoles   - ISNULL(p.PagoSoles,   0) AS Soles,
                 d.DeudaDolares - ISNULL(p.PagoDolares,  0) AS Dolares
             FROM Debts d
-            JOIN dbo.Padron pad
+            JOIN dbo.PadronActivo pad
               ON pad.EmpresaId = @EmpresaId
              AND LTRIM(RTRIM(pad.Puesto)) = d.Puesto
              AND pad.Reg = d.Reg
-             AND (pad.Activo IS NULL OR UPPER(LTRIM(RTRIM(pad.Activo))) <> 'N')
             LEFT JOIN Payments p
               ON p.Puesto = d.Puesto AND p.Reg = d.Reg
             WHERE (d.DeudaSoles   - ISNULL(p.PagoSoles,   0)) > 0

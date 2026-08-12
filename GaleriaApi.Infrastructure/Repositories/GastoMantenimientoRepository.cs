@@ -23,7 +23,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 ISNULL(p.Situacion,'') AS Situacion,
                 ISNULL(p.Reg, 0)      AS Reg,
                 ISNULL(p.Libre, '')   AS Libre
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso pi WITH (NOLOCK) ON pi.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo,'') <> 'N'
@@ -249,7 +249,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 ISNULL(p.Consumo, 0)         AS Consumo,
                 ISNULL(p.Luz, 0)             AS Luz,
                 ISNULL(p.MarcaLuz, '')       AS MarcaLuz
-            FROM dbo.Padron p
+            FROM dbo.PadronActivo p
             LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo, '') <> 'N'
@@ -341,7 +341,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 ISNULL(p.ConsumoAgua, 0)          AS ConsumoAgua,
                 ISNULL(p.Agua, 0)                 AS Agua,
                 ISNULL(p.MarcaAgua, '')            AS MarcaAgua
-            FROM dbo.Padron p
+            FROM dbo.PadronActivo p
             LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo, '') <> 'N'

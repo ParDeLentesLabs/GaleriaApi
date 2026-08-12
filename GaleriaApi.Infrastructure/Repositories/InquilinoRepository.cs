@@ -47,7 +47,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
                 latest.FechaModificacion
             FROM (
                 SELECT DISTINCT EmpresaId, Dni
-                FROM dbo.Padron
+                FROM dbo.PadronActivo
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(ISNULL(Dni, ''))) <> ''
                   AND NOT EXISTS (
@@ -61,7 +61,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
                     Nombre, Situacion, Ruc, RepresentanteLegal,
                     Telefono, Celular, Fax, Direccion,
                     FechaCreacion, FechaModificacion
-                FROM dbo.Padron p2
+                FROM dbo.PadronActivo p2
                 WHERE p2.EmpresaId = p.EmpresaId AND p2.Dni = p.Dni
                 ORDER BY p2.PadronId DESC
             ) latest
