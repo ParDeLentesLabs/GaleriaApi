@@ -55,25 +55,35 @@ public sealed class InquilinoService : IInquilinoService
     {
         await ValidarAccesoAsync(usuarioId, empresaId);
 
-        var existentes = await _inquilinoRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
-        var padron = await _padronRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
+        var existentes = (await _inquilinoRepository.ListarPorEmpresaAsync(empresaId, cancellationToken)).ToList();
+        var padron     = await _padronRepository.ListarPorEmpresaAsync(empresaId, cancellationToken);
+
+        // Una persona puede tener múltiples filas en Padron (un contrato por fila).
+        // Deduplica por DNI cuando existe, o por Nombre como fallback, quedando con
+        // el registro más reciente (PadronId mayor) como representante.
+        var padronUnico = padron
+            .Where(r => !string.IsNullOrWhiteSpace(r.Nombre) &&
+                        !string.Equals(r.Nombre.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(r =>
+            {
+                var dni = r.Dni?.Trim();
+                return !string.IsNullOrEmpty(dni)
+                    ? "dni:" + dni.ToUpperInvariant()
+                    : "nom:" + NormalizarTexto(r.Nombre);
+            })
+            .Select(g => g.OrderByDescending(r => r.PadronId).First())
+            .ToList();
+
         var creados = 0;
 
-        foreach (var registro in padron)
+        foreach (var registro in padronUnico)
         {
-            var nombre = registro.Nombre?.Trim();
-            if (string.IsNullOrWhiteSpace(nombre))
-                continue;
-
-            if (string.Equals(nombre, "LIBRE", StringComparison.OrdinalIgnoreCase))
-                continue;
-
             if (existenInquilinoParecido(registro, existentes))
                 continue;
 
             var dto = new InquilinoSaveDto
             {
-                Nombre = nombre,
+                Nombre = registro.Nombre!.Trim(),
                 Situacion = string.IsNullOrWhiteSpace(registro.Situacion) ? "ACTUAL" : registro.Situacion.Trim(),
                 Ruc = registro.Ruc?.Trim(),
                 Dni = registro.Dni?.Trim(),
@@ -83,10 +93,13 @@ public sealed class InquilinoService : IInquilinoService
                 Fax = registro.Fax?.Trim(),
                 Direccion = registro.Direccion?.Trim(),
                 Activo = registro.Activo ? "S" : "N",
-                Observaciones = $"Sincronizado desde padrón: {registro.Puesto}" 
+                Observaciones = $"Sincronizado desde padrón: {registro.Puesto}"
             };
 
             await _inquilinoRepository.CrearAsync(empresaId, MapToEntity(dto), cancellationToken);
+
+            // Actualiza la lista en memoria para que iteraciones posteriores vean el nuevo registro
+            existentes.Add(new Inquilino { Nombre = dto.Nombre, Ruc = dto.Ruc, Dni = dto.Dni });
             creados++;
         }
 

@@ -50,7 +50,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.InquilinoId,
                 p.TiendaId,
                 p.Activo AS ActivoRaw
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
             WHERE p.EmpresaId = @EmpresaId
@@ -121,7 +121,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         var sanitizedPageSize = pageSize < 1 ? 25 : Math.Min(pageSize, 200);
         var countSql = $"""
             SELECT COUNT(1)
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
             {where};
@@ -164,7 +164,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                     p.TiendaId,
                     p.Activo AS ActivoRaw,
                     ROW_NUMBER() OVER ({orderBy}) AS RowNum
-                FROM dbo.Padron p WITH (NOLOCK)
+                FROM dbo.PadronActivo p WITH (NOLOCK)
                 LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
                 LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
                 {where}
@@ -210,7 +210,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
         var pisosSql = """
             SELECT DISTINCT CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             WHERE p.EmpresaId = @EmpresaId
             ORDER BY CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END;
@@ -318,7 +318,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.InquilinoId,
                 p.TiendaId,
                 p.Activo AS ActivoRaw
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
             WHERE p.EmpresaId = @EmpresaId
@@ -348,6 +348,14 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default)
     {
         const string sql = """
+            -- Reg is the cross-table contract key (Padron ↔ CtaCte ↔ Movimiento ↔ SituacionActual).
+            -- FoxPro-imported records already carry a Reg value; new web records get the next
+            -- value from the SEQUENCE, which is atomic and never repeats (no race conditions).
+            DECLARE @RegValue int = CASE
+                WHEN @Reg IS NOT NULL AND @Reg > 0 THEN @Reg
+                ELSE (SELECT NEXT VALUE FOR dbo.PadronRegSeq)
+            END;
+
             INSERT INTO dbo.Padron (
                 Puesto,
                 PisoId,
@@ -431,7 +439,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @EmpresaId,
                 @FechaCreacion,
                 @FechaModificacion,
-                @Reg,
+                @RegValue,
                 @NumeroPartida,
                 @RepresentanteLegal,
                 @Fax,
@@ -590,7 +598,9 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            DELETE FROM dbo.Padron
+            UPDATE dbo.Padron
+            SET BorradoLogico = 1,
+                FechaBorrado  = GETUTCDATE()
             WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
             """;
 
@@ -608,7 +618,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            DECLARE @NewReg int = (SELECT COUNT(*) + 21 FROM dbo.Padron WHERE EmpresaId = @EmpresaId);
+            DECLARE @NewReg int = (SELECT NEXT VALUE FOR dbo.PadronRegSeq);
 
             INSERT INTO dbo.Padron (
                 Puesto,
@@ -731,7 +741,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 '' AS Observaciones1,
                 p.PisoTexto,
                 p.TiendaId
-            FROM dbo.Padron p
+            FROM dbo.PadronActivo p
             WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
 
             SELECT CAST(SCOPE_IDENTITY() AS int);
@@ -765,7 +775,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                      THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50)))
                      ELSE '' END AS PisoNombre,
                 COALESCE(piso.Numero, 0) AS PisoOrden
-            FROM dbo.Padron p WITH (NOLOCK)
+            FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
             WHERE p.EmpresaId = @EmpresaId

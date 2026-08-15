@@ -131,7 +131,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                    ISNULL(DNI,'')                   AS DNI,
                    ISNULL(Telefono,'')              AS Telefono,
                    ISNULL(Activo,'S')               AS Activo
-            FROM dbo.Padron
+            FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND FechaFin IS NOT NULL{filtroFecha}
             ORDER BY FechaFin ASC;
@@ -241,7 +241,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                    ISNULL(p.CancelaMantenimiento,'PENDIENTE') AS Concepto,
                    NULL                         AS FechaVencimiento
             FROM dbo.SituacionActual sa
-            INNER JOIN dbo.Padron p
+            INNER JOIN dbo.PadronActivo p
                 ON p.EmpresaId = sa.EmpresaId
                AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(sa.Tienda))
                AND ISNULL(p.Activo,'S') <> 'N'
