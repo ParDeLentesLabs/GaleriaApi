@@ -81,9 +81,13 @@ jobs:
             docker stop galeriaapi-prod || true
             docker rm galeriaapi-prod || true
 
+            echo "Ensure uploads directory exists on host"
+            mkdir -p /apps/galeria-uploads/prod
+
             echo "Run new container on port 5090"
             docker run -d \
               -p 5090:8080 \
+              -v /apps/galeria-uploads/prod:/app/uploads \
               --name galeriaapi-prod \
               --restart unless-stopped \
               -e ASPNETCORE_ENVIRONMENT=Production \
