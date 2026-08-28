@@ -32,6 +32,7 @@ public static class DependencyInjection
         services.AddScoped<IConceptoEgresoService, ConceptoEgresoService>();
         services.AddScoped<IDescuentoService, DescuentoService>();
         services.AddScoped<IConfiguracionGaleriaService, ConfiguracionGaleriaService>();
+        services.AddScoped<ISaludSistemaService, SaludSistemaService>();
         return services;
     }
 }
