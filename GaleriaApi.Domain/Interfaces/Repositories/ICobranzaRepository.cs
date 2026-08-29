@@ -21,6 +21,17 @@ public interface ICobranzaRepository
         DateTime? fFinal,
         DateTime? fechaMod,
         string usuario,
+        IReadOnlyList<int>? deudaIds = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deudas mensuales pendientes de cobro (Movimiento con Recibo IS NULL, Estado=0, Op='I').
+    /// </summary>
+    Task<IReadOnlyList<DeudaPendiente>> ObtenerDeudasPendientesAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(

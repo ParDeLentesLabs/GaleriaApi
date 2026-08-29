@@ -83,6 +83,17 @@ public interface ICobranzaService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Deudas mensuales pendientes de cobro para la tienda (Movimiento con Recibo IS NULL).
+    /// </summary>
+    Task<IReadOnlyList<DeudaPendienteDto>> ObtenerDeudasPendientesAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Anula un recibo: marca Estado=0, revierte SituacionActual.
     /// Lanza InvalidOperationException si no existe o ya está anulado.
     /// </summary>
