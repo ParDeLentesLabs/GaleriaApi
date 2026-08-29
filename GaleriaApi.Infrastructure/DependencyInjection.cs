@@ -46,6 +46,7 @@ public static class DependencyInjection
         services.AddScoped<IDescuentoRepository, DescuentoRepository>();
         services.AddScoped<ITiendaDocumentoRepository, TiendaDocumentoRepository>();
         services.AddScoped<IConfiguracionGaleriaRepository, ConfiguracionGaleriaRepository>();
+        services.AddScoped<GaleriaApi.Application.Interfaces.ISaludSistemaRepository, SaludSistemaRepository>();
 
         // HttpClient para consumir peruapi.com (tipo de cambio SUNAT)
         services.AddHttpClient("PeruApi", client =>
