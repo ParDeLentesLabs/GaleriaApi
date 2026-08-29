@@ -53,6 +53,7 @@ public sealed class CobranzaService : ICobranzaService
             fFinal: dto.FFinal,
             fechaMod: dto.FechaMod,
             usuario: usuario,
+            deudaIds: dto.DeudaIds,
             cancellationToken: cancellationToken);
 
         return new CobranzaResultDto
@@ -80,6 +81,25 @@ public sealed class CobranzaService : ICobranzaService
             empresaId, tienda, grupo, cancellationToken);
 
         return items.Select(MapToDto).ToList();
+    }
+
+    public async Task<IReadOnlyList<DeudaPendienteDto>> ObtenerDeudasPendientesAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var items = await _cobranzaRepository.ObtenerDeudasPendientesAsync(
+            empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+
+        return items.Select(d => new DeudaPendienteDto(
+            d.MovimientoId, d.Fecha, d.FInicio, d.FFinal,
+            d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno
+        )).ToList();
     }
 
     public async Task<MovimientoDto?> ObtenerPorReciboAsync(

@@ -95,6 +95,32 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
+    /// <summary>Deudas mensuales pendientes de cobro para la tienda (Movimiento sin recibo).</summary>
+    [HttpGet("deudas-pendientes")]
+    public async Task<ActionResult<IReadOnlyList<DeudaPendienteDto>>> ObtenerDeudasPendientes(
+        [FromQuery] string tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string grupo = "ALQUILER",
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerDeudasPendientesAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     /// <summary>DNI principal (Padron) + DNIs usados en cobros anteriores para la tienda.</summary>
     [HttpGet("dnis-tienda")]
     public async Task<ActionResult<IReadOnlyList<DniTiendaDto>>> ObtenerDnisTienda(
