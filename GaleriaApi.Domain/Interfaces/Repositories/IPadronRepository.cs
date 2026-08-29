@@ -5,12 +5,12 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 public interface IPadronRepository
 {
     Task<IReadOnlyList<Padron>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default);
-    Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos)> ListarPaginadoPorEmpresaAsync(
+    Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos, IDictionary<string, int> ConteosSituacion)> ListarPaginadoPorEmpresaAsync(
         int empresaId,
         string? busqueda,
         string? piso,
         bool incluirInactivas,
-        bool soloMostrarActuales,
+        string? situacion,
         string? orderMode,
         int page,
         int pageSize,
