@@ -11,7 +11,7 @@ public interface IPadronService
         string? busqueda,
         string? piso,
         bool incluirInactivas,
-        bool soloMostrarActuales,
+        string? situacion,
         string? orderMode,
         int page,
         int pageSize,

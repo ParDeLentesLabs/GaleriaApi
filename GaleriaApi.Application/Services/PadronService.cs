@@ -32,7 +32,7 @@ public sealed class PadronService : IPadronService
         string? busqueda,
         string? piso,
         bool incluirInactivas,
-        bool soloMostrarActuales,
+        string? situacion,
         string? orderMode,
         int page,
         int pageSize,
@@ -40,12 +40,12 @@ public sealed class PadronService : IPadronService
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
-        var (items, totalCount, pisos) = await _padronRepository.ListarPaginadoPorEmpresaAsync(
+        var (items, totalCount, pisos, conteosSituacion) = await _padronRepository.ListarPaginadoPorEmpresaAsync(
             empresaId,
             busqueda,
             piso,
             incluirInactivas,
-            soloMostrarActuales,
+            situacion,
             orderMode,
             page,
             pageSize,
@@ -60,7 +60,8 @@ public sealed class PadronService : IPadronService
             Page = page < 1 ? 1 : page,
             PageSize = pageSize < 1 ? 25 : pageSize,
             TotalPages = totalPages,
-            Pisos = pisos
+            Pisos = pisos,
+            ConteosSituacion = conteosSituacion
         };
     }
 

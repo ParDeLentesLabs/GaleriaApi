@@ -74,12 +74,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return items;
     }
 
-    public async Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos)> ListarPaginadoPorEmpresaAsync(
+    public async Task<(IReadOnlyList<Padron> Items, int TotalCount, IReadOnlyList<string> Pisos, IDictionary<string, int> ConteosSituacion)> ListarPaginadoPorEmpresaAsync(
         int empresaId,
         string? busqueda,
         string? piso,
         bool incluirInactivas,
-        bool soloMostrarActuales,
+        string? situacion,
         string? orderMode,
         int page,
         int pageSize,
@@ -89,25 +89,29 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             ? "TIENDA"
             : orderMode.Trim().ToUpperInvariant();
 
-        var where = new StringBuilder("WHERE p.EmpresaId = @EmpresaId");
+        // Base WHERE — applied to conteos query (without situacion filter so KPIs reflect full scope)
+        var whereBase = new StringBuilder("WHERE p.EmpresaId = @EmpresaId");
         if (!string.IsNullOrWhiteSpace(busqueda))
         {
-            where.Append(" AND (UPPER(ISNULL(p.Puesto, '')) LIKE @Busqueda OR ISNULL(CONVERT(varchar(20), p.Reg), '') LIKE @Busqueda OR UPPER(ISNULL(i.Nombre, ISNULL(p.Nombre, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Ruc, ISNULL(p.Ruc, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Dni, ISNULL(p.Dni, ''))) LIKE @Busqueda OR UPPER(ISNULL(p.Situacion, '')) LIKE @Busqueda)");
+            whereBase.Append(" AND (UPPER(ISNULL(p.Puesto, '')) LIKE @Busqueda OR ISNULL(CONVERT(varchar(20), p.Reg), '') LIKE @Busqueda OR UPPER(ISNULL(i.Nombre, ISNULL(p.Nombre, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Ruc, ISNULL(p.Ruc, ''))) LIKE @Busqueda OR UPPER(ISNULL(i.Dni, ISNULL(p.Dni, ''))) LIKE @Busqueda OR UPPER(ISNULL(p.Situacion, '')) LIKE @Busqueda)");
         }
 
         if (!string.IsNullOrWhiteSpace(piso))
         {
-            where.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, '')))) = @Piso");
+            whereBase.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, '')))) = @Piso");
         }
 
         if (!incluirInactivas)
         {
-            where.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(p.Activo, '')))) NOT IN ('N', '0', 'FALSE')");
+            whereBase.Append(" AND UPPER(LTRIM(RTRIM(ISNULL(p.Activo, '')))) NOT IN ('N', '0', 'FALSE')");
         }
 
-        if (soloMostrarActuales)
+        // Full WHERE — adds situacion filter for data/count queries
+        var where = new StringBuilder(whereBase.ToString());
+        var normalizedSituacion = situacion?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(normalizedSituacion))
         {
-            where.Append(" AND UPPER(ISNULL(p.Situacion, '')) = 'ACTUAL'");
+            where.Append(" AND UPPER(ISNULL(p.Situacion, '')) = @Situacion");
         }
 
         var orderBy = normalizedOrderMode switch
@@ -216,8 +220,18 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             ORDER BY CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END;
             """;
 
+        var conteosSql = $"""
+            SELECT UPPER(ISNULL(p.Situacion, '')) AS Situacion, COUNT(1) AS Conteo
+            FROM dbo.PadronActivo p WITH (NOLOCK)
+            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            {whereBase}
+            GROUP BY UPPER(ISNULL(p.Situacion, ''));
+            """;
+
         var items = new List<Padron>();
         var pisos = new List<string>();
+        var conteosSituacion = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var totalCount = 0;
 
         await using var connection = CreateConnection();
@@ -228,14 +242,11 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             command.Parameters.AddWithValue("@EmpresaId", empresaId);
 
             if (!string.IsNullOrWhiteSpace(busqueda))
-            {
                 command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
-            }
-
             if (!string.IsNullOrWhiteSpace(piso))
-            {
                 command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
-            }
+            if (!string.IsNullOrEmpty(normalizedSituacion))
+                command.Parameters.AddWithValue("@Situacion", normalizedSituacion);
 
             var countResult = await command.ExecuteScalarAsync(cancellationToken);
             totalCount = countResult is null || countResult == DBNull.Value ? 0 : Convert.ToInt32(countResult);
@@ -248,14 +259,11 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             command.Parameters.AddWithValue("@EndRow", sanitizedPage * sanitizedPageSize);
 
             if (!string.IsNullOrWhiteSpace(busqueda))
-            {
                 command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
-            }
-
             if (!string.IsNullOrWhiteSpace(piso))
-            {
                 command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
-            }
+            if (!string.IsNullOrEmpty(normalizedSituacion))
+                command.Parameters.AddWithValue("@Situacion", normalizedSituacion);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -272,13 +280,29 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             while (await reader.ReadAsync(cancellationToken))
             {
                 if (!reader.IsDBNull(reader.GetOrdinal("PisoNombre")))
-                {
                     pisos.Add(reader.GetString(reader.GetOrdinal("PisoNombre")));
-                }
             }
         }
 
-        return (items, totalCount, pisos.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        await using (var command = new SqlCommand(conteosSql, connection))
+        {
+            command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+            if (!string.IsNullOrWhiteSpace(busqueda))
+                command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
+            if (!string.IsNullOrWhiteSpace(piso))
+                command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var sit = reader.IsDBNull(0) ? "" : reader.GetString(0);
+                var cnt = reader.GetInt32(1);
+                conteosSituacion[sit] = cnt;
+            }
+        }
+
+        return (items, totalCount, pisos.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), conteosSituacion);
     }
 
     public async Task<Padron?> ObtenerPendienteAsync(int empresaId, string puesto, string dni, CancellationToken cancellationToken = default)
@@ -351,9 +375,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             -- Reg is the cross-table contract key (Padron ↔ CtaCte ↔ Movimiento ↔ SituacionActual).
             -- FoxPro-imported records already carry a Reg value; new web records get the next
             -- value from the SEQUENCE, which is atomic and never repeats (no race conditions).
+            -- NEXT VALUE FOR cannot be used in a subquery (SQL Server restriction),
+            -- so we always advance the sequence and discard it when @Reg is already set.
+            DECLARE @NextReg int = NEXT VALUE FOR dbo.PadronRegSeq;
             DECLARE @RegValue int = CASE
                 WHEN @Reg IS NOT NULL AND @Reg > 0 THEN @Reg
-                ELSE (SELECT NEXT VALUE FOR dbo.PadronRegSeq)
+                ELSE @NextReg
             END;
 
             INSERT INTO dbo.Padron (

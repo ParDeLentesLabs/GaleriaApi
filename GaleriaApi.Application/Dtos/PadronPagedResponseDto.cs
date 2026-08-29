@@ -8,4 +8,5 @@ public sealed class PadronPagedResponseDto
     public int PageSize { get; init; }
     public int TotalPages { get; init; }
     public IReadOnlyList<string> Pisos { get; init; } = [];
+    public IDictionary<string, int> ConteosSituacion { get; init; } = new Dictionary<string, int>();
 }
