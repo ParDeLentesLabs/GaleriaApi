@@ -403,7 +403,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             SELECT ISNULL(MAX(
                 TRY_CAST(SUBSTRING(Recibo, CHARINDEX('-', Recibo) + 1, 10) AS int)
             ), 0) + 1
-            FROM dbo.Movimiento
+            FROM dbo.Movimiento WITH (UPDLOCK, HOLDLOCK)
             WHERE EmpresaId = @EmpresaId
               AND Op = 'I'
               AND Recibo LIKE @Prefix + '-%';
@@ -537,7 +537,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                               ELSE 0 END
                 WHERE EmpresaId = @EmpresaId
                   AND Tienda    = @Tienda
-                  AND (@Reg IS NULL OR Reg = @Reg);
+                  AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL);
                 """;
 
             await using var cmd = new SqlCommand(sql, connection, transaction);
@@ -547,18 +547,23 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@MontoPago", montoEnDolares);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
-            // Solo marcar CANCELADO cuando el saldo quedó en cero (pago completo)
+            // Solo marcar CANCELADO cuando el saldo quedó en cero (pago completo).
+            // Usamos EXISTS en vez de LEFT JOIN para evitar que sa.SaldoDolares sea NULL
+            // cuando SA.Reg IS NULL (registros FoxPro sin Reg), lo que dejaba el CASE en ELSE.
             const string updatePadronSql = """
                 UPDATE p
                 SET p.CancelaAlquiler = CASE
-                        WHEN sa.SaldoDolares <= 0 THEN 'CANCELADO'
+                        WHEN EXISTS (
+                            SELECT 1
+                            FROM dbo.SituacionActual sa
+                            WHERE sa.EmpresaId = @EmpresaId
+                              AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
+                              AND (@Reg IS NULL OR sa.Reg = @Reg OR sa.Reg IS NULL)
+                              AND sa.SaldoDolares <= 0
+                        ) THEN 'CANCELADO'
                         ELSE p.CancelaAlquiler
                     END
                 FROM dbo.PadronActivo p
-                LEFT JOIN dbo.SituacionActual sa
-                       ON sa.EmpresaId = p.EmpresaId
-                      AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
-                      AND (@Reg IS NULL OR sa.Reg = p.Reg)
                 WHERE p.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(p.Puesto)) = @Tienda
                   AND (@Reg IS NULL OR p.Reg = @Reg)
