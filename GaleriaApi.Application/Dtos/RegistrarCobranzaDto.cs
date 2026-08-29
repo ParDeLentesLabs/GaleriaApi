@@ -29,4 +29,10 @@ public sealed class RegistrarCobranzaDto
 
     /// <summary>Para MANTENIMIENTO: fecha del periodo cobrado (mes/año al que corresponde el pago).</summary>
     public DateTime? FechaMod { get; init; }
+
+    /// <summary>
+    /// IDs de Movimiento (deudas pendientes) que se saldan con este pago.
+    /// Si se envían, esas filas reciben el número de recibo generado.
+    /// </summary>
+    public IReadOnlyList<int>? DeudaIds { get; init; }
 }

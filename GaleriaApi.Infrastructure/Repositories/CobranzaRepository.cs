@@ -32,6 +32,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         DateTime? fFinal,
         DateTime? fechaMod,
         string usuario,
+        IReadOnlyList<int>? deudaIds = null,
         CancellationToken cancellationToken = default)
     {
         await using var connection = CreateConnection();
@@ -142,7 +143,25 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             var movimientoId = (int)(await insertCmd.ExecuteScalarAsync(cancellationToken))!;
 
             // 6. UPDATE SituacionActual
-            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, cancellationToken);
+            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, cancellationToken);
+
+            // 7. Marcar filas de deuda con el recibo generado (si se indicaron IDs)
+            if (deudaIds is { Count: > 0 })
+            {
+                var ids = string.Join(",", deudaIds);
+                var markSql = $"""
+                    UPDATE dbo.Movimiento
+                    SET Recibo = @Recibo, Estado = 1, FechaModificacion = GETDATE()
+                    WHERE MovimientoId IN ({ids})
+                      AND EmpresaId = @EmpresaId
+                      AND Recibo IS NULL
+                      AND Estado = 0;
+                    """;
+                await using var markCmd = new SqlCommand(markSql, connection, transaction);
+                markCmd.Parameters.AddWithValue("@Recibo", recibo);
+                markCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                await markCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
 
             await transaction.CommitAsync(cancellationToken);
             return (movimientoId, recibo);
@@ -497,6 +516,53 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         FechaCreacion = r.GetDateTime(17),
     };
 
+    public async Task<IReadOnlyList<GaleriaApi.Domain.Entities.DeudaPendiente>> ObtenerDeudasPendientesAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT MovimientoId, Fecha, FInicio, FFinal, MontoS, MontoD, ISNULL(Moneda,'SOLES'), Mes, Anno
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND Codigo    = @Tienda
+              AND (@Reg IS NULL OR Reg = @Reg)
+              AND Grupo     = @Grupo
+              AND Recibo IS NULL
+              AND ISNULL(Estado, 0) = 0
+              AND Op = 'I'
+            ORDER BY FInicio, MovimientoId;
+            """;
+
+        var items = new List<GaleriaApi.Domain.Entities.DeudaPendiente>();
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var cmd = new SqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda);
+        cmd.Parameters.AddWithValue("@Reg", reg.HasValue ? (object)reg.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
+
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            items.Add(new GaleriaApi.Domain.Entities.DeudaPendiente(
+                MovimientoId: r.GetInt32(0),
+                Fecha:        r.GetDateTime(1),
+                FInicio:      r.IsDBNull(2) ? null : r.GetDateTime(2),
+                FFinal:       r.IsDBNull(3) ? null : r.GetDateTime(3),
+                MontoS:       r.IsDBNull(4) ? null : r.GetDecimal(4),
+                MontoD:       r.IsDBNull(5) ? null : r.GetDecimal(5),
+                Moneda:       r.GetString(6),
+                Mes:          r.IsDBNull(7) ? null : r.GetInt32(7),
+                Anno:         r.IsDBNull(8) ? null : r.GetInt32(8)
+            ));
+        }
+        return items;
+    }
+
     private static async Task ActualizarSituacionActualAsync(
         SqlConnection connection,
         SqlTransaction transaction,
@@ -507,12 +573,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         decimal monto,
         string moneda,
         decimal tipoCambio,
+        decimal montoSoles,
         CancellationToken cancellationToken)
     {
         // Convertir monto a dólares para actualizar ACuenta (que está en dólares)
         decimal montoEnDolares = moneda == "SOLES" && tipoCambio > 0
             ? monto / tipoCambio
             : monto;
+
+        // montoSoles para descontar SaldoSoles
+        decimal montoEnSoles = montoSoles > 0 ? montoSoles
+            : moneda == "SOLES" ? monto
+            : tipoCambio > 0 ? monto * tipoCambio : monto;
 
         // Solo actualizamos SituacionActual para ALQUILER (MANTENIMIENTO tiene TotalSoles)
         bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
@@ -525,6 +597,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 SET
                     ACuenta       = ACuenta + @MontoPago,
                     SaldoDolares  = TotalDolares - (ACuenta + @MontoPago),
+                    SaldoSoles    = CASE WHEN SaldoSoles IS NOT NULL
+                                         THEN SaldoSoles - @MontoSoles
+                                         ELSE NULL END,
                     R1 = CASE WHEN TotalDolares > 0
                               THEN ROUND((ACuenta + @MontoPago) * Meses / TotalDolares, 4)
                               ELSE 0 END,
@@ -545,6 +620,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@Tienda", tienda);
             cmd.Parameters.AddWithValue("@Reg", regParameter);
             cmd.Parameters.AddWithValue("@MontoPago", montoEnDolares);
+            cmd.Parameters.AddWithValue("@MontoSoles", montoEnSoles);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
             // Solo marcar CANCELADO cuando el saldo quedó en cero (pago completo).
