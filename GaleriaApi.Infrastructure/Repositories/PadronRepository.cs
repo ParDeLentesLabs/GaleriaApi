@@ -382,6 +382,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 WHEN @Reg IS NOT NULL AND @Reg > 0 THEN @Reg
                 ELSE @NextReg
             END;
+            DECLARE @PadronNewId int;
 
             INSERT INTO dbo.Padron (
                 Puesto,
@@ -507,7 +508,44 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @TiendaId,
                 @InquilinoId
             );
-            SELECT CAST(SCOPE_IDENTITY() AS int);
+            SET @PadronNewId = SCOPE_IDENTITY();
+
+            -- Crear fila inicial en SituacionActual para contratos nuevos con monto definido.
+            -- Sin esta fila, ActualizarSituacionActualAsync no puede actualizar el saldo
+            -- y el check de CANCELADO nunca encuentra la fila (SaldoDolares no existe = 0 filas).
+            IF @PagoMensual IS NOT NULL AND @PagoMensual > 0
+               AND @NumeroMeses IS NOT NULL AND @NumeroMeses > 0
+            BEGIN
+                DECLARE @TotalAlq decimal(18,4) = @PagoMensual * @NumeroMeses;
+                IF NOT EXISTS (
+                    SELECT 1 FROM dbo.SituacionActual
+                    WHERE EmpresaId = @EmpresaId
+                      AND LTRIM(RTRIM(Tienda)) = LTRIM(RTRIM(@Puesto))
+                      AND Reg = @RegValue
+                )
+                BEGIN
+                    INSERT INTO dbo.SituacionActual
+                        (EmpresaId, Tienda, Reg, Nombre,
+                         FechaInicio, FechaFin, Meses, Mensual,
+                         TotalDolares, TotalSoles,
+                         ACuenta,
+                         SaldoDolares, SaldoSoles,
+                         Area, R1, R2, R3, R3Soles, R3Dolares, Periodo,
+                         Situacion, Estado, CreatedAt)
+                    VALUES
+                        (@EmpresaId, @Puesto, ISNULL(@RegValue, 0), @Nombre,
+                         @FechaInicio, @FechaFin, ISNULL(@NumeroMeses, 0), @PagoMensual,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         0,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         0, 0, 0, 0, 0, 0, 0,
+                         'ACTUAL', 'SALDO', GETDATE());
+                END
+            END
+
+            SELECT @PadronNewId;
             """;
 
         await using var connection = CreateConnection();
