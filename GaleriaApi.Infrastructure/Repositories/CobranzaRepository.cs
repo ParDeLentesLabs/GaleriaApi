@@ -151,7 +151,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 var ids = string.Join(",", deudaIds);
                 var markSql = $"""
                     UPDATE dbo.Movimiento
-                    SET Recibo = @Recibo, Estado = 1, FechaModificacion = GETDATE()
+                    SET Recibo = @Recibo, Estado = 1, FechaMod = GETDATE()
                     WHERE MovimientoId IN ({ids})
                       AND EmpresaId = @EmpresaId
                       AND Recibo IS NULL
@@ -592,6 +592,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         if (esAlquiler)
         {
+            // Actualiza SA si existe; si no existe (tiendas web nuevas sin SA previa),
+            // la crea desde los datos del contrato activo en Padron (self-healing).
             const string sql = """
                 UPDATE dbo.SituacionActual
                 SET
@@ -613,6 +615,44 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE EmpresaId = @EmpresaId
                   AND Tienda    = @Tienda
                   AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL);
+
+                IF @@ROWCOUNT = 0
+                BEGIN
+                    INSERT INTO dbo.SituacionActual
+                        (EmpresaId, Tienda, Reg, Nombre,
+                         FechaInicio, FechaFin, Meses, Mensual,
+                         TotalDolares, TotalSoles,
+                         ACuenta, SaldoDolares, SaldoSoles,
+                         Situacion, Estado, CreatedAt)
+                    SELECT TOP 1
+                        @EmpresaId,
+                        LTRIM(RTRIM(Puesto)),
+                        Reg,
+                        Nombre,
+                        FechaInicio,
+                        FechaFin,
+                        NumeroMeses,
+                        PagoMensual,
+                        CASE WHEN UPPER(ISNULL(Moneda,'')) = 'DOLARES'
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE NULL END,
+                        CASE WHEN UPPER(ISNULL(Moneda,'')) <> 'DOLARES'
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE NULL END,
+                        @MontoPago,
+                        CASE WHEN UPPER(ISNULL(Moneda,'')) = 'DOLARES'
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) - @MontoPago
+                             ELSE NULL END,
+                        CASE WHEN UPPER(ISNULL(Moneda,'')) <> 'DOLARES'
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) - @MontoSoles
+                             ELSE NULL END,
+                        'ACTUAL',
+                        'SALDO',
+                        GETDATE()
+                    FROM dbo.PadronActivo
+                    WHERE EmpresaId = @EmpresaId
+                      AND LTRIM(RTRIM(Puesto)) = @Tienda
+                      AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)
+                      AND ISNULL(Activo,'') <> 'N';
+                END
                 """;
 
             await using var cmd = new SqlCommand(sql, connection, transaction);
@@ -623,13 +663,36 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@MontoSoles", montoEnSoles);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
-            // Solo marcar CANCELADO cuando el saldo quedó en cero (pago completo).
-            // Usamos EXISTS en vez de LEFT JOIN para evitar que sa.SaldoDolares sea NULL
-            // cuando SA.Reg IS NULL (registros FoxPro sin Reg), lo que dejaba el CASE en ELSE.
+            // Marcar CANCELADO cuando:
+            // a) Todas las deudas mensuales generadas (Movimiento.Mes IS NOT NULL) están pagadas, O
+            // b) SituacionActual.SaldoDolares <= 0 (datos FoxPro sin deudas por fila).
+            // La condición (a) funciona para tiendas nuevas sin fila en SituacionActual.
             const string updatePadronSql = """
                 UPDATE p
                 SET p.CancelaAlquiler = CASE
+                        WHEN NOT EXISTS (
+                            -- Quedan cuotas pendientes generadas por Deuda Alquiler
+                            SELECT 1
+                            FROM dbo.Movimiento m
+                            WHERE m.EmpresaId = @EmpresaId
+                              AND LTRIM(RTRIM(m.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND UPPER(LTRIM(RTRIM(m.Grupo))) = 'ALQUILER'
+                              AND m.Op = 'I'
+                              AND m.Recibo IS NULL
+                              AND ISNULL(m.Estado, 0) = 0
+                              AND m.Mes IS NOT NULL
+                        ) AND EXISTS (
+                            -- Hay al menos una cuota generada (pagada o pendiente)
+                            SELECT 1
+                            FROM dbo.Movimiento m2
+                            WHERE m2.EmpresaId = @EmpresaId
+                              AND LTRIM(RTRIM(m2.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND UPPER(LTRIM(RTRIM(m2.Grupo))) = 'ALQUILER'
+                              AND m2.Op = 'I'
+                              AND m2.Mes IS NOT NULL
+                        ) THEN 'CANCELADO'
                         WHEN EXISTS (
+                            -- Fallback FoxPro: SituacionActual muestra saldo cero
                             SELECT 1
                             FROM dbo.SituacionActual sa
                             WHERE sa.EmpresaId = @EmpresaId
