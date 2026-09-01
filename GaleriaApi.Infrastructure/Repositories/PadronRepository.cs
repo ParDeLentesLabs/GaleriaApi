@@ -530,15 +530,17 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                          TotalDolares, TotalSoles,
                          ACuenta,
                          SaldoDolares, SaldoSoles,
+                         Area, R1, R2, R3, R3Soles, R3Dolares, Periodo,
                          Situacion, Estado, CreatedAt)
                     VALUES
-                        (@EmpresaId, @Puesto, @RegValue, @Nombre,
-                         @FechaInicio, @FechaFin, @NumeroMeses, @PagoMensual,
-                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE NULL END,
-                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE NULL END,
+                        (@EmpresaId, @Puesto, ISNULL(@RegValue, 0), @Nombre,
+                         @FechaInicio, @FechaFin, ISNULL(@NumeroMeses, 0), @PagoMensual,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE 0 END,
                          0,
-                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE NULL END,
-                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE NULL END,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) = 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         CASE WHEN UPPER(ISNULL(@Moneda,'')) <> 'DOLARES' THEN @TotalAlq ELSE 0 END,
+                         0, 0, 0, 0, 0, 0, 0,
                          'ACTUAL', 'SALDO', GETDATE());
                 END
             END
