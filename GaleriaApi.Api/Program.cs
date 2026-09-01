@@ -2,6 +2,7 @@ using System.Text;
 using GaleriaApi.Application;
 using GaleriaApi.Infrastructure;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -78,6 +79,48 @@ if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
+
+app.UseExceptionHandler(errorApp =>
+{
+    errorApp.Run(async context =>
+    {
+        var feature = context.Features.Get<IExceptionHandlerFeature>();
+        if (feature is null) return;
+
+        var ex = feature.Error;
+        var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
+
+        logger.LogError(ex,
+            "[EXCEPCION NO MANEJADA] {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
+            context.Request.Method,
+            context.Request.Path,
+            context.Request.QueryString,
+            ex.GetType().FullName,
+            ex.Message);
+
+        context.Response.StatusCode = 500;
+        context.Response.ContentType = "application/json";
+
+        object body;
+        if (app.Environment.IsDevelopment())
+        {
+            body = new
+            {
+                error = "Error interno del servidor",
+                type = ex.GetType().FullName,
+                message = ex.Message,
+                innerException = ex.InnerException?.Message,
+                stackTrace = ex.StackTrace
+            };
+        }
+        else
+        {
+            body = new { error = "Error interno del servidor" };
+        }
+
+        await context.Response.WriteAsJsonAsync(body);
+    });
+});
 
 app.UseCors(CorsPolicyName);
 if (!app.Environment.IsDevelopment())
