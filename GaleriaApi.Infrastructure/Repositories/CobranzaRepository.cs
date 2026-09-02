@@ -623,6 +623,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                          FechaInicio, FechaFin, Meses, Mensual,
                          TotalDolares, TotalSoles,
                          ACuenta, SaldoDolares, SaldoSoles,
+                         Area, R1, R2, R3, R3Soles, R3Dolares, Periodo,
                          Situacion, Estado, CreatedAt)
                     SELECT TOP 1
                         @EmpresaId,
@@ -631,19 +632,20 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                         Nombre,
                         FechaInicio,
                         FechaFin,
-                        NumeroMeses,
+                        ISNULL(NumeroMeses, 0),
                         PagoMensual,
                         CASE WHEN UPPER(ISNULL(Moneda,'')) = 'DOLARES'
-                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE NULL END,
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE 0 END,
                         CASE WHEN UPPER(ISNULL(Moneda,'')) <> 'DOLARES'
-                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE NULL END,
+                             THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) ELSE 0 END,
                         @MontoPago,
                         CASE WHEN UPPER(ISNULL(Moneda,'')) = 'DOLARES'
                              THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) - @MontoPago
-                             ELSE NULL END,
+                             ELSE 0 END,
                         CASE WHEN UPPER(ISNULL(Moneda,'')) <> 'DOLARES'
                              THEN ISNULL(PagoMensual,0) * ISNULL(NumeroMeses,0) - @MontoSoles
-                             ELSE NULL END,
+                             ELSE 0 END,
+                        0, 0, 0, 0, 0, 0, 0,
                         'ACTUAL',
                         'SALDO',
                         GETDATE()
