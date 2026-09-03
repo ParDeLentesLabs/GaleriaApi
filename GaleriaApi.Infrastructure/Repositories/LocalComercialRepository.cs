@@ -18,14 +18,25 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<IReadOnlyList<LocalComercial>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
-                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
-                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
-                   Orden, OrdenP, CreatedAt
-            FROM dbo.Tienda
-            WHERE EmpresaId = @EmpresaId
-            ORDER BY ISNULL(Orden, 9999), Codigo;
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+                   t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
+                   t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
+                   COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
+                   t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
+                   t.Orden, t.OrdenP, t.CreatedAt
+            FROM dbo.Tienda t
+            OUTER APPLY (
+                SELECT TOP 1
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                         WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
+                         ELSE 'LIBRE' END AS Situacion
+                FROM dbo.Padron p
+                WHERE p.TiendaId = t.TiendaId
+                  AND p.BorradoLogico = 0
+                  AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+            ) pad
+            WHERE t.EmpresaId = @EmpresaId
+            ORDER BY ISNULL(t.Orden, 9999), t.Codigo;
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -38,14 +49,25 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<IReadOnlyList<LocalComercial>> ListarPorPisoAsync(int empresaId, int pisoId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
-                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
-                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
-                   Orden, OrdenP, CreatedAt
-            FROM dbo.Tienda
-            WHERE EmpresaId = @EmpresaId AND PisoId = @PisoId
-            ORDER BY ISNULL(Orden, 9999), Codigo;
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+                   t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
+                   t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
+                   COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
+                   t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
+                   t.Orden, t.OrdenP, t.CreatedAt
+            FROM dbo.Tienda t
+            OUTER APPLY (
+                SELECT TOP 1
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                         WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
+                         ELSE 'LIBRE' END AS Situacion
+                FROM dbo.Padron p
+                WHERE p.TiendaId = t.TiendaId
+                  AND p.BorradoLogico = 0
+                  AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+            ) pad
+            WHERE t.EmpresaId = @EmpresaId AND t.PisoId = @PisoId
+            ORDER BY ISNULL(t.Orden, 9999), t.Codigo;
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -59,13 +81,24 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<LocalComercial?> ObtenerPorIdAsync(int tiendaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
-                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
-                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
-                   Orden, OrdenP, CreatedAt
-            FROM dbo.Tienda
-            WHERE TiendaId = @TiendaId;
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+                   t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
+                   t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
+                   COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
+                   t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
+                   t.Orden, t.OrdenP, t.CreatedAt
+            FROM dbo.Tienda t
+            OUTER APPLY (
+                SELECT TOP 1
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                         WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
+                         ELSE 'LIBRE' END AS Situacion
+                FROM dbo.Padron p
+                WHERE p.TiendaId = t.TiendaId
+                  AND p.BorradoLogico = 0
+                  AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+            ) pad
+            WHERE t.TiendaId = @TiendaId;
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -83,13 +116,24 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<LocalComercial?> ObtenerPorCodigoAsync(int empresaId, string codigo, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT TOP 1 TiendaId, EmpresaId, PisoId, PisoTexto, Codigo, Reg, Nombre,
-                   Ruc, Dni, RepresentanteLegal, Telefono, Celular, Direccion,
-                   Metraje, FechaInicio, FechaFin, PagoMensual, Moneda,
-                   Situacion, Activo, TiendaLibre, Upe, PartidaElectronica, CancelaAl, CancelaMa,
-                   Orden, OrdenP, CreatedAt
-            FROM dbo.Tienda
-            WHERE EmpresaId = @EmpresaId AND Codigo = @Codigo;
+            SELECT TOP 1 t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+                   t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
+                   t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
+                   COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
+                   t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
+                   t.Orden, t.OrdenP, t.CreatedAt
+            FROM dbo.Tienda t
+            OUTER APPLY (
+                SELECT TOP 1
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                         WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
+                         ELSE 'LIBRE' END AS Situacion
+                FROM dbo.Padron p
+                WHERE p.TiendaId = t.TiendaId
+                  AND p.BorradoLogico = 0
+                  AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+            ) pad
+            WHERE t.EmpresaId = @EmpresaId AND t.Codigo = @Codigo;
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -146,7 +190,8 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                 Direccion          = ISNULL(@Direccion,          Direccion),
                 TiendaLibre        = ISNULL(@TiendaLibre,        TiendaLibre),
                 Metraje = @Metraje, FechaInicio = @FechaInicio, FechaFin = @FechaFin,
-                PagoMensual = @PagoMensual, Moneda = @Moneda, Situacion = @Situacion,
+                PagoMensual = @PagoMensual, Moneda = @Moneda,
+                Situacion = ISNULL(@Situacion, Situacion),
                 Activo = @Activo, Upe = @Upe, PartidaElectronica = @PartidaElectronica,
                 Orden     = ISNULL(@Orden,     Orden),
                 OrdenP    = ISNULL(@OrdenP,    OrdenP),
