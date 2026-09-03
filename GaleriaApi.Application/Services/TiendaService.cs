@@ -13,9 +13,9 @@ public sealed class TiendaService : ITiendaService
         _tiendaRepository = tiendaRepository;
     }
 
-    public async Task<IReadOnlyList<TiendaDto>> GetAllAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<TiendaDto>> GetAllAsync(int empresaId, CancellationToken cancellationToken = default)
     {
-        var tiendas = await _tiendaRepository.GetAllAsync(cancellationToken);
+        var tiendas = await _tiendaRepository.GetAllAsync(empresaId, cancellationToken);
 
         return tiendas
             .Select(x => new TiendaDto
