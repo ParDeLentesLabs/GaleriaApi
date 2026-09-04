@@ -70,35 +70,41 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
 
         const string sql = """
             SELECT
-                SituacionActualId,
-                EmpresaId,
-                Tienda,
-                Reg,
-                Nombre,
-                Area,
-                Situacion,
-                FechaInicio,
-                FechaFin,
-                Meses,
-                Mensual,
-                TotalSoles,
-                TotalDolares,
-                ACuenta,
-                SaldoSoles,
-                SaldoDolares,
-                R1,
-                R2,
-                R3,
-                R3Soles,
-                R3Dolares,
-                Periodo,
-                Vencimiento,
-                Estado,
-                CreatedAt
-            FROM dbo.SituacionActual
-            WHERE EmpresaId = @EmpresaId
-                            AND (Tienda = @Tienda OR (@TiendaNumero IS NOT NULL AND TRY_CAST(Tienda AS INT) = @TiendaNumero))
-            ORDER BY Reg;
+                sa.SituacionActualId,
+                sa.EmpresaId,
+                sa.Tienda,
+                sa.Reg,
+                sa.Nombre,
+                sa.Area,
+                sa.Situacion,
+                sa.FechaInicio,
+                sa.FechaFin,
+                sa.Meses,
+                sa.Mensual,
+                sa.TotalSoles,
+                sa.TotalDolares,
+                sa.ACuenta,
+                sa.SaldoSoles,
+                sa.SaldoDolares,
+                sa.R1,
+                sa.R2,
+                sa.R3,
+                sa.R3Soles,
+                sa.R3Dolares,
+                sa.Periodo,
+                sa.Vencimiento,
+                sa.Estado,
+                sa.CreatedAt,
+                COALESCE(p.Moneda, '') AS Moneda
+            FROM dbo.SituacionActual sa
+            LEFT JOIN dbo.PadronActivo p
+              ON p.EmpresaId = sa.EmpresaId
+             AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(sa.Tienda))
+             AND (p.Reg = sa.Reg OR (p.Reg IS NULL AND sa.Reg IS NULL))
+             AND ISNULL(p.Activo, '') <> 'N'
+            WHERE sa.EmpresaId = @EmpresaId
+              AND (sa.Tienda = @Tienda OR (@TiendaNumero IS NOT NULL AND TRY_CAST(sa.Tienda AS INT) = @TiendaNumero))
+            ORDER BY sa.Reg;
             """;
 
         var items = new List<SituacionActual>();
@@ -232,6 +238,9 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
 
     private static SituacionActual Map(SqlDataReader reader)
     {
+        int monedaOrdinal = -1;
+        try { monedaOrdinal = reader.GetOrdinal("Moneda"); } catch { /* column absent in some queries */ }
+
         return new SituacionActual
         {
             SituacionActualId = reader.GetInt32(reader.GetOrdinal("SituacionActualId")),
@@ -258,7 +267,8 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
             Periodo = reader.GetInt32(reader.GetOrdinal("Periodo")),
             Vencimiento = reader.IsDBNull(reader.GetOrdinal("Vencimiento")) ? null : reader.GetDateTime(reader.GetOrdinal("Vencimiento")),
             Estado = reader.GetString(reader.GetOrdinal("Estado")),
-            CreatedAt = reader.GetDateTime(reader.GetOrdinal("CreatedAt"))
+            CreatedAt = reader.GetDateTime(reader.GetOrdinal("CreatedAt")),
+            Moneda = monedaOrdinal >= 0 && !reader.IsDBNull(monedaOrdinal) ? reader.GetString(monedaOrdinal) : null
         };
     }
 }

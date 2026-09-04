@@ -59,17 +59,13 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     {
         const string sql = """
             SELECT
-                MIN(LTRIM(RTRIM(CConcepto))) AS CConcepto,
-                LTRIM(RTRIM(Concepto))       AS Concepto
-            FROM dbo.CtaCte WITH (NOLOCK)
+                LTRIM(RTRIM(Codigo)) AS CConcepto,
+                LTRIM(RTRIM(COALESCE(NULLIF(Cuenta,''), Codigo))) AS Concepto
+            FROM dbo.ConceptoEgreso WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
-              AND CConcepto IS NOT NULL
-              AND CConcepto <> ''
-              AND Concepto  IS NOT NULL
-              AND Concepto  <> ''
-              AND UPPER(LTRIM(RTRIM(Concepto))) <> 'ANULADO'
-            GROUP BY LTRIM(RTRIM(Concepto))
+              AND Activo = 1
+              AND Codigo IS NOT NULL AND Codigo <> ''
             ORDER BY Concepto;
             """;
 
@@ -157,11 +153,25 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             INSERT INTO dbo.CtaCte
                 (EmpresaId, Puesto, Fecha, Recibo, Concepto, CConcepto,
                  Mes, Anno, Moneda, MontoD, FechaVen, Grupo,
-                 Reg, Piso, Hasta, FechaCreacion)
+                 Reg, Piso, Hasta, Estado, FechaCreacion)
             VALUES
                 (@EmpresaId, @Puesto, @Fecha, @Recibo, @Concepto, @CConcepto,
                  @Mes, @Anno, 'MN', @MontoD, @FechaVen, 'MANTENIMIENTO',
-                 @Reg, @Piso, @Hasta, GETDATE());
+                 @Reg, @Piso, @Hasta, 0, GETDATE());
+            """;
+
+        // Registers the charge as a pending debt in Movimiento so Cobranza can read and settle it.
+        const string insertMovSql = """
+            INSERT INTO dbo.Movimiento
+                (EmpresaId, Op, Concepto, Codigo, Reg, Piso,
+                 Fecha, FechaVen1, FInicio, FFinal,
+                 MontoS, MontoD, Moneda, Grupo,
+                 Mes, Anno, Estado, FechaCreacion)
+            VALUES
+                (@EmpresaId, 'I', @Concepto, @Puesto, @Reg, @Piso,
+                 @Fecha, @FechaVen, @Fecha, @Hasta,
+                 @MontoD, NULL, 'SOLES', 'MANTENIMIENTO',
+                 @Mes, @Anno, 0, GETDATE());
             """;
 
         const string updateSaldoSql = """
@@ -210,6 +220,21 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 insertCmd.Parameters.AddWithValue("@Piso",      linea.Piso);
                 insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
                 await insertCmd.ExecuteNonQueryAsync(ct);
+
+                // Registrar en Movimiento como deuda pendiente (Estado=0) para que Cobranza la detecte
+                await using var movCmd = new SqlCommand(insertMovSql, conn, transaction);
+                movCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                movCmd.Parameters.AddWithValue("@Concepto",  req.Concepto);
+                movCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
+                movCmd.Parameters.AddWithValue("@Reg",       linea.Reg > 0 ? (object)linea.Reg : DBNull.Value);
+                movCmd.Parameters.AddWithValue("@Piso",      string.IsNullOrWhiteSpace(linea.Piso) ? DBNull.Value : (object)linea.Piso);
+                movCmd.Parameters.AddWithValue("@Fecha",     req.FechaEmision.Date);
+                movCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
+                movCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
+                movCmd.Parameters.AddWithValue("@MontoD",    linea.Monto);
+                movCmd.Parameters.AddWithValue("@Mes",       req.Mes.ToString());
+                movCmd.Parameters.AddWithValue("@Anno",      req.Anno);
+                await movCmd.ExecuteNonQueryAsync(ct);
 
                 // Reflejar la deuda generada en el saldo pendiente de SituacionActual
                 await using var saldoCmd = new SqlCommand(updateSaldoSql, conn, transaction);
