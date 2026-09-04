@@ -68,8 +68,10 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     public async Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, CancellationToken ct = default)
     {
-        // Recibos anulados: Estado = 1 o Neg = 'ANULADO' según el sistema legacy
-        var where = "WHERE EmpresaId = @EmpresaId AND (Estado = 1 OR UPPER(ISNULL(Neg,'')) = 'ANULADO')";
+        // Recibos anulados: AnularReciboAsync / AnularEgresoCajaAsync dejan Estado = 0 y FechaAnu.
+        // Estado = 1 es un recibo VÁLIDO (no anulado). Se exige Serie para no confundir con las
+        // cuotas generadas (Estado = 0, sin Serie). Neg guarda "Neg" (pago > saldo), no 'ANULADO'.
+        var where = "WHERE EmpresaId = @EmpresaId AND Op IN ('I','EC') AND Serie IS NOT NULL AND (FechaAnu IS NOT NULL OR ISNULL(Estado,0) = 0)";
         if (fechaDesde.HasValue) where += " AND Fecha >= @FechaDesde";
         if (fechaHasta.HasValue) where += " AND Fecha <= @FechaHasta";
 
@@ -83,7 +85,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                    ISNULL(Moneda,'')   AS Moneda,
                    ISNULL(Afiliado,'') AS Afiliado,
                    ISNULL(Usuario,'')  AS Usuario,
-                   FechaCreacion       AS FechaAnulacion
+                   FechaAnu            AS FechaAnulacion
             FROM dbo.Movimiento
             {where}
             ORDER BY Fecha DESC;
@@ -340,7 +342,10 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND Op = 'I'
-              AND ISNULL(Estado,0) <> 1
+              -- Solo recibos válidos: Estado = 1 y con Serie. Antes se usaba Estado <> 1, que
+              -- excluía los cobros reales y sumaba las cuotas pendientes (cargos) como ingreso.
+              AND ISNULL(Estado,0) = 1
+              AND Serie IS NOT NULL
               AND YEAR(Fecha) = @Anio
             GROUP BY YEAR(Fecha), MONTH(Fecha), ISNULL(Grupo,'')
             ORDER BY Mes, ISNULL(Grupo,'');

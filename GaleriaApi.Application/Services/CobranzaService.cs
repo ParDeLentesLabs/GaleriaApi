@@ -36,7 +36,7 @@ public sealed class CobranzaService : ICobranzaService
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
             throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
 
-        var (movimientoId, recibo) = await _cobranzaRepository.RegistrarPagoAsync(
+        var (movimientoId, recibo, monedaFinal, afiliadoFinal) = await _cobranzaRepository.RegistrarPagoAsync(
             empresaId: empresaId,
             tienda: dto.Tienda.Trim(),
             reg: dto.Reg,
@@ -63,7 +63,9 @@ public sealed class CobranzaService : ICobranzaService
             Tienda       = dto.Tienda,
             Grupo        = grupoValido,
             Monto        = dto.Monto,
-            Moneda       = dto.Moneda,
+            // Moneda y nombre definitivos (los impone el repositorio desde el contrato)
+            Moneda       = monedaFinal,
+            Afiliado     = afiliadoFinal,
             Fecha        = DateTime.Today,
         };
     }

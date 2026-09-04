@@ -183,7 +183,8 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 command.Parameters.AddWithValue("@FFinal", linea.Hasta);
                 command.Parameters.AddWithValue("@MontoS", esDolares ? DBNull.Value : (object)linea.Importe);
                 command.Parameters.AddWithValue("@MontoD", esDolares ? (object)linea.Importe : DBNull.Value);
-                command.Parameters.AddWithValue("@Moneda", linea.Moneda);
+                // Normalizar: Padron.Moneda llega como 'Soles'/'Dolares' y el resto del sistema compara con 'SOLES'/'DOLARES'
+                command.Parameters.AddWithValue("@Moneda", linea.Moneda.Trim().ToUpperInvariant());
                 command.Parameters.AddWithValue("@DNI", (object?)dni ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Afiliado", (object?)afiliado ?? DBNull.Value);
                 command.Parameters.AddWithValue("@RUC", (object?)ruc ?? DBNull.Value);
