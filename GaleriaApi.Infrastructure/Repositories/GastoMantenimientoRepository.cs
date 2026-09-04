@@ -59,17 +59,13 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     {
         const string sql = """
             SELECT
-                MIN(LTRIM(RTRIM(CConcepto))) AS CConcepto,
-                LTRIM(RTRIM(Concepto))       AS Concepto
-            FROM dbo.CtaCte WITH (NOLOCK)
+                LTRIM(RTRIM(Codigo)) AS CConcepto,
+                LTRIM(RTRIM(COALESCE(NULLIF(Cuenta,''), Codigo))) AS Concepto
+            FROM dbo.ConceptoEgreso WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
-              AND CConcepto IS NOT NULL
-              AND CConcepto <> ''
-              AND Concepto  IS NOT NULL
-              AND Concepto  <> ''
-              AND UPPER(LTRIM(RTRIM(Concepto))) <> 'ANULADO'
-            GROUP BY LTRIM(RTRIM(Concepto))
+              AND Activo = 1
+              AND Codigo IS NOT NULL AND Codigo <> ''
             ORDER BY Concepto;
             """;
 
@@ -157,11 +153,25 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             INSERT INTO dbo.CtaCte
                 (EmpresaId, Puesto, Fecha, Recibo, Concepto, CConcepto,
                  Mes, Anno, Moneda, MontoD, FechaVen, Grupo,
-                 Reg, Piso, Hasta, FechaCreacion)
+                 Reg, Piso, Hasta, Estado, FechaCreacion)
             VALUES
                 (@EmpresaId, @Puesto, @Fecha, @Recibo, @Concepto, @CConcepto,
                  @Mes, @Anno, 'MN', @MontoD, @FechaVen, 'MANTENIMIENTO',
-                 @Reg, @Piso, @Hasta, GETDATE());
+                 @Reg, @Piso, @Hasta, 0, GETDATE());
+            """;
+
+        // Registers the charge as a pending debt in Movimiento so Cobranza can read and settle it.
+        const string insertMovSql = """
+            INSERT INTO dbo.Movimiento
+                (EmpresaId, Op, Concepto, Codigo, Reg, Piso,
+                 Fecha, FechaVen1, FInicio, FFinal,
+                 MontoS, MontoD, Moneda, Grupo,
+                 Mes, Anno, Estado, FechaCreacion)
+            VALUES
+                (@EmpresaId, 'I', @Concepto, @Puesto, @Reg, @Piso,
+                 @Fecha, @FechaVen, @Fecha, @Hasta,
+                 @MontoD, NULL, 'SOLES', 'MANTENIMIENTO',
+                 @Mes, @Anno, 0, GETDATE());
             """;
 
         const string updateSaldoSql = """
@@ -210,6 +220,21 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 insertCmd.Parameters.AddWithValue("@Piso",      linea.Piso);
                 insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
                 await insertCmd.ExecuteNonQueryAsync(ct);
+
+                // Registrar en Movimiento como deuda pendiente (Estado=0) para que Cobranza la detecte
+                await using var movCmd = new SqlCommand(insertMovSql, conn, transaction);
+                movCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                movCmd.Parameters.AddWithValue("@Concepto",  req.Concepto);
+                movCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
+                movCmd.Parameters.AddWithValue("@Reg",       linea.Reg > 0 ? (object)linea.Reg : DBNull.Value);
+                movCmd.Parameters.AddWithValue("@Piso",      string.IsNullOrWhiteSpace(linea.Piso) ? DBNull.Value : (object)linea.Piso);
+                movCmd.Parameters.AddWithValue("@Fecha",     req.FechaEmision.Date);
+                movCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
+                movCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
+                movCmd.Parameters.AddWithValue("@MontoD",    linea.Monto);
+                movCmd.Parameters.AddWithValue("@Mes",       req.Mes.ToString());
+                movCmd.Parameters.AddWithValue("@Anno",      req.Anno);
+                await movCmd.ExecuteNonQueryAsync(ct);
 
                 // Reflejar la deuda generada en el saldo pendiente de SituacionActual
                 await using var saldoCmd = new SqlCommand(updateSaldoSql, conn, transaction);
@@ -283,12 +308,12 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     }
 
     public async Task ActualizarLecturasAsync(
-        int empresaId, decimal factor,
+        int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
     {
         // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual
-        const string sql = """
+        const string sqlUpdate = """
             UPDATE dbo.Padron SET
                 LecturaAnterior = LecturaActual,
                 LecturaActual   = @LecturaActual,
@@ -303,6 +328,40 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
               AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
             """;
 
+        const string sqlMerge = """
+            MERGE dbo.PadronLectura AS tgt
+            USING (
+                SELECT p.PadronId,
+                       p.LecturaAnterior,
+                       p.LecturaActual,
+                       p.Consumo,
+                       p.Luz,
+                       ISNULL(p.MarcaLuz, '') AS MarcaLuz
+                FROM dbo.Padron p
+                WHERE p.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(@Puesto))
+            ) AS src ON tgt.PadronId = src.PadronId
+                     AND tgt.Anno = @Anno
+                     AND tgt.Mes  = @Mes
+            WHEN MATCHED THEN
+                UPDATE SET
+                    tgt.LecturaAnterior   = src.LecturaAnterior,
+                    tgt.LecturaActual     = src.LecturaActual,
+                    tgt.Consumo           = src.Consumo,
+                    tgt.Luz               = src.Luz,
+                    tgt.MarcaLuz          = src.MarcaLuz,
+                    tgt.FechaModificacion = GETDATE()
+            WHEN NOT MATCHED BY TARGET THEN
+                INSERT (PadronId, Anno, Mes,
+                        LecturaAnterior, LecturaActual, Consumo, Luz, MarcaLuz,
+                        FechaCreacion, FechaModificacion)
+                VALUES (src.PadronId, @Anno, @Mes,
+                        src.LecturaAnterior, src.LecturaActual, src.Consumo, src.Luz, src.MarcaLuz,
+                        GETDATE(), GETDATE());
+            """;
+
+        var mesStr = mes.ToString();
+
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
@@ -310,12 +369,19 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         {
             foreach (var (puesto, lActual) in lineas)
             {
-                await using var cmd = new SqlCommand(sql, conn, tx);
+                await using var cmd = new SqlCommand(sqlUpdate, conn, tx);
                 cmd.Parameters.AddWithValue("@LecturaActual", lActual);
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
                 await cmd.ExecuteNonQueryAsync(ct);
+
+                await using var merge = new SqlCommand(sqlMerge, conn, tx);
+                merge.Parameters.AddWithValue("@EmpresaId", empresaId);
+                merge.Parameters.AddWithValue("@Puesto",    puesto);
+                merge.Parameters.AddWithValue("@Anno",      anno);
+                merge.Parameters.AddWithValue("@Mes",       mesStr);
+                await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
         }
@@ -336,8 +402,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 p.Nombre,
                 ISNULL(p.Reg, 0) AS Reg,
                 ISNULL(p.Situacion, '') AS Situacion,
-                ISNULL(p.LecturaAguaAnterior, 0) AS LecturaAguaAnterior,
-                ISNULL(p.LecturaAguaActual, 0)   AS LecturaAguaActual,
+                ISNULL(p.LecturaAnterior1, 0) AS LecturaAguaAnterior,
+                ISNULL(p.LecturaActual1, 0)   AS LecturaAguaActual,
                 ISNULL(p.ConsumoAgua, 0)          AS ConsumoAgua,
                 ISNULL(p.Agua, 0)                 AS Agua,
                 ISNULL(p.MarcaAgua, '')            AS MarcaAgua
@@ -375,24 +441,58 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     }
 
     public async Task ActualizarLecturasAguaAsync(
-        int empresaId, decimal factor,
+        int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
     {
-        const string sql = """
+        const string sqlUpdate = """
             UPDATE dbo.Padron SET
-                LecturaAguaAnterior = LecturaAguaActual,
-                LecturaAguaActual   = @LecturaActual,
-                ConsumoAgua         = CASE WHEN @LecturaActual >= ISNULL(LecturaAguaActual, 0)
-                                           THEN @LecturaActual - ISNULL(LecturaAguaActual, 0)
-                                           ELSE 0 END,
-                Agua                = CASE WHEN @LecturaActual >= ISNULL(LecturaAguaActual, 0)
-                                           THEN (@LecturaActual - ISNULL(LecturaAguaActual, 0)) * @Factor
-                                           ELSE 0 END,
+                LecturaAnterior1 = LecturaActual1,
+                LecturaActual1   = @LecturaActual,
+                ConsumoAgua      = CASE WHEN @LecturaActual >= ISNULL(LecturaActual1, 0)
+                                        THEN @LecturaActual - ISNULL(LecturaActual1, 0)
+                                        ELSE 0 END,
+                Agua             = CASE WHEN @LecturaActual >= ISNULL(LecturaActual1, 0)
+                                        THEN (@LecturaActual - ISNULL(LecturaActual1, 0)) * @Factor
+                                        ELSE 0 END,
                 FechaModificacion = GETDATE()
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
             """;
+
+        const string sqlMerge = """
+            MERGE dbo.PadronLectura AS tgt
+            USING (
+                SELECT p.PadronId,
+                       p.LecturaAnterior1,
+                       p.LecturaActual1,
+                       p.ConsumoAgua,
+                       p.Agua,
+                       ISNULL(p.MarcaAgua, '') AS MarcaAgua
+                FROM dbo.Padron p
+                WHERE p.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(@Puesto))
+            ) AS src ON tgt.PadronId = src.PadronId
+                     AND tgt.Anno = @Anno
+                     AND tgt.Mes  = @Mes
+            WHEN MATCHED THEN
+                UPDATE SET
+                    tgt.LecturaAnteriorAgua = src.LecturaAnterior1,
+                    tgt.LecturaActualAgua   = src.LecturaActual1,
+                    tgt.ConsumoAgua         = src.ConsumoAgua,
+                    tgt.Agua                = src.Agua,
+                    tgt.MarcaAgua           = src.MarcaAgua,
+                    tgt.FechaModificacion   = GETDATE()
+            WHEN NOT MATCHED BY TARGET THEN
+                INSERT (PadronId, Anno, Mes,
+                        LecturaAnteriorAgua, LecturaActualAgua, ConsumoAgua, Agua, MarcaAgua,
+                        FechaCreacion, FechaModificacion)
+                VALUES (src.PadronId, @Anno, @Mes,
+                        src.LecturaAnterior1, src.LecturaActual1, src.ConsumoAgua, src.Agua, src.MarcaAgua,
+                        GETDATE(), GETDATE());
+            """;
+
+        var mesStr = mes.ToString();
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
@@ -401,12 +501,19 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         {
             foreach (var (puesto, lActual) in lineas)
             {
-                await using var cmd = new SqlCommand(sql, conn, tx);
+                await using var cmd = new SqlCommand(sqlUpdate, conn, tx);
                 cmd.Parameters.AddWithValue("@LecturaActual", lActual);
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
                 await cmd.ExecuteNonQueryAsync(ct);
+
+                await using var merge = new SqlCommand(sqlMerge, conn, tx);
+                merge.Parameters.AddWithValue("@EmpresaId", empresaId);
+                merge.Parameters.AddWithValue("@Puesto",    puesto);
+                merge.Parameters.AddWithValue("@Anno",      anno);
+                merge.Parameters.AddWithValue("@Mes",       mesStr);
+                await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
         }

@@ -37,6 +37,8 @@ public sealed class ActualizarLecturaLineaDto
 public sealed class ActualizarLecturasDto
 {
     public decimal Factor  { get; set; } = 1m;
+    public int     Anno    { get; set; } = DateTime.Today.Year;
+    public int     Mes     { get; set; } = DateTime.Today.Month;
     public List<ActualizarLecturaLineaDto> Lineas { get; set; } = [];
 }
 

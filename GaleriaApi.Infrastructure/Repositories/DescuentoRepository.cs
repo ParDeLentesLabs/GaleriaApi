@@ -160,18 +160,18 @@ public sealed class DescuentoRepository : BaseRepository, IDescuentoRepository
         const string merge = """
             MERGE dbo.Descuento AS t
             USING (SELECT @EmpresaId, @Tienda, @Reg, @Inquilino, @FechaInicio,
-                          @DescuentoMant, @DescuentoArb, @Total, @PagoMensual, @TotalMensual)
+                          @DescuentoMant, @DescuentoArb, @PagoMensual, @TotalMensual)
               AS s(EmpresaId, Tienda, Reg, Inquilino, FechaInicio,
-                   DescuentoMant, DescuentoArb, Total, PagoMensual, TotalMensual)
+                   DescuentoMant, DescuentoArb, PagoMensual, TotalMensual)
             ON t.EmpresaId = s.EmpresaId AND t.Reg = s.Reg
             WHEN MATCHED THEN
                 UPDATE SET Tienda=s.Tienda, Inquilino=s.Inquilino, FechaInicio=s.FechaInicio,
-                           DescuentoMant=s.DescuentoMant, DescuentoArb=s.DescuentoArb, Total=s.Total,
+                           DescuentoMant=s.DescuentoMant, DescuentoArb=s.DescuentoArb,
                            PagoMensual=s.PagoMensual, TotalMensual=s.TotalMensual, Activo=1,
                            FechaModificacion=GETDATE()
             WHEN NOT MATCHED THEN
-                INSERT (EmpresaId, Tienda, Reg, Inquilino, FechaInicio, DescuentoMant, DescuentoArb, Total, PagoMensual, TotalMensual, Activo, FechaCreacion)
-                VALUES (s.EmpresaId, s.Tienda, s.Reg, s.Inquilino, s.FechaInicio, s.DescuentoMant, s.DescuentoArb, s.Total, s.PagoMensual, s.TotalMensual, 1, GETDATE());
+                INSERT (EmpresaId, Tienda, Reg, Inquilino, FechaInicio, DescuentoMant, DescuentoArb, PagoMensual, TotalMensual, Activo, FechaCreacion)
+                VALUES (s.EmpresaId, s.Tienda, s.Reg, s.Inquilino, s.FechaInicio, s.DescuentoMant, s.DescuentoArb, s.PagoMensual, s.TotalMensual, 1, GETDATE());
             """;
 
         await using var conn = CreateConnection();
@@ -191,7 +191,6 @@ public sealed class DescuentoRepository : BaseRepository, IDescuentoRepository
                 cmd.Parameters.AddWithValue("@FechaInicio",  d.FechaInicio.HasValue ? (object)d.FechaInicio.Value : DBNull.Value);
                 cmd.Parameters.AddWithValue("@DescuentoMant", d.DescuentoMant);
                 cmd.Parameters.AddWithValue("@DescuentoArb",  d.DescuentoArb);
-                cmd.Parameters.AddWithValue("@Total",        d.DescuentoMant + d.DescuentoArb);
                 cmd.Parameters.AddWithValue("@PagoMensual",  d.PagoMensual.HasValue  ? (object)d.PagoMensual.Value  : DBNull.Value);
                 cmd.Parameters.AddWithValue("@TotalMensual", d.TotalMensual.HasValue ? (object)d.TotalMensual.Value : DBNull.Value);
                 afectados += await cmd.ExecuteNonQueryAsync(ct);

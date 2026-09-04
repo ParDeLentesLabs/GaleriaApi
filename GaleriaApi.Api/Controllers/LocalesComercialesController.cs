@@ -232,6 +232,7 @@ public sealed class LocalesComercialesController : ControllerBase
 
     [HttpPost("{id:int}/documentos")]
     [DisableRequestSizeLimit]
+    [RequestFormLimits(MultipartBodyLengthLimit = long.MaxValue)]
     public async Task<ActionResult<TiendaDocumentoDto>> UploadDocumento(int id, IFormFile archivo, [FromForm] string tipo = "ADJUNTO", CancellationToken cancellationToken = default)
     {
         if (archivo is null || archivo.Length == 0)

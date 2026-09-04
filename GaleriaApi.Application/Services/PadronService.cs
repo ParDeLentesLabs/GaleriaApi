@@ -268,11 +268,6 @@ public sealed class PadronService : IPadronService
         }
 
         var tiendaPorPuesto = await _localComercialRepository.ObtenerPorCodigoAsync(empresaId, puestoNormalizado, cancellationToken);
-        if (tiendaPorPuesto is null)
-        {
-            throw new InvalidOperationException($"No se encontró una tienda asociada al puesto {puestoNormalizado}.");
-        }
-
-        return tiendaPorPuesto.TiendaId;
+        return tiendaPorPuesto?.TiendaId;
     }
 }

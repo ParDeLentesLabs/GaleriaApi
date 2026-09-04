@@ -11,6 +11,7 @@ public sealed class Padron
     public string? PisoTexto { get; set; }
     public string Nombre { get; set; } = string.Empty;
     public string? Situacion { get; set; }
+    public string EstadoContrato { get; set; } = "LIBRE";
     public string? Ruc { get; set; }
     public string? Dni { get; set; }
     public string? RepresentanteLegal { get; set; }
