@@ -72,7 +72,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             string? neg = null;
             const string saldoSql = """
                 SELECT CASE WHEN @EsAlquiler = 1
-                            THEN ISNULL(SaldoDolares, 0)
+                            THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
+                                      THEN ISNULL(SaldoDolares, 0)
+                                      ELSE ISNULL(SaldoSoles, 0) END
                             ELSE ISNULL(SaldoSoles, 0)
                        END
                 FROM dbo.SituacionActual
@@ -89,9 +91,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             }
 
             // 4. Determinar montos por campo
-            decimal? montoD = moneda == "DOLARES" ? monto : null;
-            decimal? montoS = moneda == "SOLES" ? monto : null;
-            decimal? soles = moneda == "DOLARES" && tipoCambio > 0 ? montoSoles : null;
+            bool esSoles = string.Equals(moneda, "SOLES", StringComparison.OrdinalIgnoreCase);
+            bool esDolares = string.Equals(moneda, "DOLARES", StringComparison.OrdinalIgnoreCase);
+            decimal? montoD = esDolares ? monto : null;
+            decimal? montoS = esSoles ? monto : null;
+            decimal? soles = esDolares && tipoCambio > 0 ? montoSoles : null;
             decimal? tc = tipoCambio > 0 ? tipoCambio : null;
             string ccodigo = esAlquiler ? "E001" : "E006";
             // Serie = parte antes del guión en el recibo (ej. "CO" de "CO-00001")
@@ -161,6 +165,28 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 markCmd.Parameters.AddWithValue("@Recibo", recibo);
                 markCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 await markCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // 7b. MANTENIMIENTO: marcar automáticamente todas las deudas pendientes del registro
+            if (string.Equals(grupo, "MANTENIMIENTO", StringComparison.OrdinalIgnoreCase))
+            {
+                const string autoMarkMantSql = """
+                    UPDATE dbo.Movimiento
+                    SET Recibo = @Recibo, Estado = 1, FechaMod = GETDATE()
+                    WHERE EmpresaId = @EmpresaId
+                      AND Codigo    = @Tienda
+                      AND Reg       = @Reg
+                      AND Grupo     = 'MANTENIMIENTO'
+                      AND Op        = 'I'
+                      AND Recibo IS NULL
+                      AND ISNULL(Estado,0) = 0;
+                    """;
+                await using var autoMarkCmd = new SqlCommand(autoMarkMantSql, connection, transaction);
+                autoMarkCmd.Parameters.AddWithValue("@Recibo", recibo);
+                autoMarkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                autoMarkCmd.Parameters.AddWithValue("@Tienda", tienda);
+                autoMarkCmd.Parameters.AddWithValue("@Reg", reg);
+                await autoMarkCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -556,8 +582,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 MontoS:       r.IsDBNull(4) ? null : r.GetDecimal(4),
                 MontoD:       r.IsDBNull(5) ? null : r.GetDecimal(5),
                 Moneda:       r.GetString(6),
-                Mes:          r.IsDBNull(7) ? null : r.GetInt32(7),
-                Anno:         r.IsDBNull(8) ? null : r.GetInt32(8)
+                Mes:          r.IsDBNull(7) ? null : (int.TryParse(r.GetString(7), out var mes) ? mes : (int?)null),
+                Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null)
             ));
         }
         return items;
@@ -576,14 +602,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         decimal montoSoles,
         CancellationToken cancellationToken)
     {
-        // Convertir monto a dólares para actualizar ACuenta (que está en dólares)
-        decimal montoEnDolares = moneda == "SOLES" && tipoCambio > 0
+        bool pagoEnSoles = string.Equals(moneda, "SOLES", StringComparison.OrdinalIgnoreCase);
+
+        // Convertir monto a dólares para actualizar ACuenta (sólo aplica a contratos en dólares)
+        decimal montoEnDolares = pagoEnSoles && tipoCambio > 0
             ? monto / tipoCambio
+            : pagoEnSoles
+            ? 0m   // Soles sin TC: no acumular ACuenta en dólares
             : monto;
 
         // montoSoles para descontar SaldoSoles
         decimal montoEnSoles = montoSoles > 0 ? montoSoles
-            : moneda == "SOLES" ? monto
+            : pagoEnSoles ? monto
             : tipoCambio > 0 ? monto * tipoCambio : monto;
 
         // Solo actualizamos SituacionActual para ALQUILER (MANTENIMIENTO tiene TotalSoles)
@@ -598,7 +628,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 UPDATE dbo.SituacionActual
                 SET
                     ACuenta       = ACuenta + @MontoPago,
-                    SaldoDolares  = TotalDolares - (ACuenta + @MontoPago),
+                    SaldoDolares  = CASE WHEN TotalDolares > 0
+                                         THEN TotalDolares - (ACuenta + @MontoPago)
+                                         ELSE 0 END,
                     SaldoSoles    = CASE WHEN SaldoSoles IS NOT NULL
                                          THEN SaldoSoles - @MontoSoles
                                          ELSE NULL END,
@@ -694,12 +726,13 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                               AND m2.Mes IS NOT NULL
                         ) THEN 'CANCELADO'
                         WHEN EXISTS (
-                            -- Fallback FoxPro: SituacionActual muestra saldo cero
+                            -- Fallback FoxPro: contrato en dólares con saldo cero (solo aplica a contratos dollar)
                             SELECT 1
                             FROM dbo.SituacionActual sa
                             WHERE sa.EmpresaId = @EmpresaId
                               AND sa.Tienda    = LTRIM(RTRIM(p.Puesto))
                               AND (@Reg IS NULL OR sa.Reg = @Reg OR sa.Reg IS NULL)
+                              AND sa.TotalDolares > 0
                               AND sa.SaldoDolares <= 0
                         ) THEN 'CANCELADO'
                         ELSE p.CancelaAlquiler
@@ -732,7 +765,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             cmd.Parameters.AddWithValue("@Tienda", tienda);
             cmd.Parameters.AddWithValue("@Reg", regParameter);
-            cmd.Parameters.AddWithValue("@MontoPago", moneda == "SOLES" ? monto : monto * tipoCambio);
+            cmd.Parameters.AddWithValue("@MontoPago", pagoEnSoles ? monto : monto * tipoCambio);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
             // Solo marcar CANCELADO cuando el saldo de soles quedó en cero (pago completo)

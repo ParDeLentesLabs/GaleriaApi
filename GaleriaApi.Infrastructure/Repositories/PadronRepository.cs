@@ -580,7 +580,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 NumeroCarnet = @NumeroCarnet,
                 RepresentanteLegal = @RepresentanteLegal,
                 Fax = @Fax,
-                Reg = @Reg,
+                Reg = ISNULL(@Reg, Reg),
                 Orden = @Orden,
                 OrdenPuesto = @OrdenPuesto,
                 Metraje = @Metraje,

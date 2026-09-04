@@ -13,7 +13,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     public async Task<IReadOnlyList<MovimientoCajaDto>> ObtenerMovimientoCajaAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, string? grupo, CancellationToken ct = default)
     {
-        var where = "WHERE EmpresaId = @EmpresaId AND Op = 'I'";
+        var where = "WHERE EmpresaId = @EmpresaId AND Op = 'I' AND ISNULL(Estado,0) = 1 AND Serie IS NOT NULL";
         if (fechaDesde.HasValue)  where += " AND Fecha >= @FechaDesde";
         if (fechaHasta.HasValue)  where += " AND Fecha <= @FechaHasta";
         if (!string.IsNullOrWhiteSpace(grupo)) where += " AND Grupo = @Grupo";

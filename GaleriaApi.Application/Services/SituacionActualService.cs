@@ -82,7 +82,8 @@ public sealed class SituacionActualService : ISituacionActualService
             Periodo = item.Periodo,
             Vencimiento = item.Vencimiento,
             Estado = item.Estado,
-            CreatedAt = item.CreatedAt
+            CreatedAt = item.CreatedAt,
+            Moneda = item.Moneda
         };
     }
 }

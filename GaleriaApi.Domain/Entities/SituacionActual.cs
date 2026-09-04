@@ -27,4 +27,5 @@ public sealed class SituacionActual
     public DateTime? Vencimiento { get; set; }
     public string Estado { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
+    public string? Moneda { get; set; }
 }
