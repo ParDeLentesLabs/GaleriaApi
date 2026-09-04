@@ -82,6 +82,9 @@ jobs:
             docker stop galeriaapi-release || true
             docker rm galeriaapi-release || true
 
+            echo "Reset BuildKit to clear any hung daemon state from previous builds"
+            docker builder prune -f || true
+
             echo "Build Docker image"
             docker build -t galeriaapi:release-${{ github.sha }} .
 

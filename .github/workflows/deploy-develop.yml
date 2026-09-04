@@ -78,6 +78,9 @@ jobs:
             docker stop galeriaapi-dev || true
             docker rm galeriaapi-dev || true
 
+            echo "Reset BuildKit to clear any hung daemon state from previous builds"
+            docker builder prune -f || true
+
             echo "Build Docker image"
             docker build -t galeriaapi:develop-${{ github.sha }} .
 
