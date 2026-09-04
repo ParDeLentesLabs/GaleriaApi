@@ -18,13 +18,15 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<IReadOnlyList<LocalComercial>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, COALESCE(t.PisoTexto, pe.Nombre) AS PisoTexto,
+                   t.Codigo, t.Reg, t.Nombre,
                    t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
                    t.Orden, t.OrdenP, t.CreatedAt
             FROM dbo.Tienda t
+            LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
                     CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
@@ -49,13 +51,15 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<IReadOnlyList<LocalComercial>> ListarPorPisoAsync(int empresaId, int pisoId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, COALESCE(t.PisoTexto, pe.Nombre) AS PisoTexto,
+                   t.Codigo, t.Reg, t.Nombre,
                    t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
                    t.Orden, t.OrdenP, t.CreatedAt
             FROM dbo.Tienda t
+            LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
                     CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
@@ -81,13 +85,15 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<LocalComercial?> ObtenerPorIdAsync(int tiendaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+            SELECT t.TiendaId, t.EmpresaId, t.PisoId, COALESCE(t.PisoTexto, pe.Nombre) AS PisoTexto,
+                   t.Codigo, t.Reg, t.Nombre,
                    t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
                    t.Orden, t.OrdenP, t.CreatedAt
             FROM dbo.Tienda t
+            LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
                     CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
@@ -116,13 +122,15 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
     public async Task<LocalComercial?> ObtenerPorCodigoAsync(int empresaId, string codigo, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT TOP 1 t.TiendaId, t.EmpresaId, t.PisoId, t.PisoTexto, t.Codigo, t.Reg, t.Nombre,
+            SELECT TOP 1 t.TiendaId, t.EmpresaId, t.PisoId, COALESCE(t.PisoTexto, pe.Nombre) AS PisoTexto,
+                   t.Codigo, t.Reg, t.Nombre,
                    t.Ruc, t.Dni, t.RepresentanteLegal, t.Telefono, t.Celular, t.Direccion,
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
                    t.Orden, t.OrdenP, t.CreatedAt
             FROM dbo.Tienda t
+            LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
                     CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
