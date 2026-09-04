@@ -4,47 +4,120 @@ on:
   workflow_dispatch:
 
 jobs:
-  check:
+  check-develop:
+    name: "VPS DEVELOP"
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check Docker status on VPS
+      - name: Check Docker + system state on DEVELOP VPS
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
-            echo "===== MEMORIA Y SWAP ====="
-            free -h
+            echo "============================================================"
+            echo "  VPS DEVELOP — $(hostname) — $(date)"
+            echo "============================================================"
+
             echo ""
+            echo "--- MEMORIA Y SWAP ---"
+            free -h
             echo "Swap configurado:"
             cat /proc/swaps 2>/dev/null || echo "(ninguno)"
 
             echo ""
-            echo "===== DISCO ====="
-            df -h /
+            echo "--- DISCO ---"
+            df -h / /var/lib/docker 2>/dev/null || df -h /
 
             echo ""
-            echo "===== DOCKER VERSION ====="
+            echo "--- CPU ---"
+            nproc
+            cat /proc/cpuinfo | grep "model name" | head -1
+
+            echo ""
+            echo "--- DOCKER VERSION ---"
             docker --version
+            docker info --format 'ServerVersion={{.ServerVersion}} | CgroupDriver={{.CgroupDriver}} | StorageDriver={{.Driver}} | MemTotal={{.MemTotal}}'
 
             echo ""
-            echo "===== DOCKER DAEMON INFO ====="
-            docker info --format '{{.ServerVersion}} | CgroupDriver={{.CgroupDriver}} | StorageDriver={{.Driver}} | MemTotal={{.MemTotal}}'
-
-            echo ""
-            echo "===== BUILDKIT STATE ====="
+            echo "--- BUILDKIT STATE ---"
             docker builder ls
 
             echo ""
-            echo "===== CONTAINERS GALERIAAPI ====="
+            echo "--- CONTAINERS GALERIAAPI ---"
             docker ps -a --filter name=galeriaapi --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}\t{{.Image}}'
 
             echo ""
-            echo "===== IMAGES GALERIAAPI ====="
+            echo "--- IMAGES GALERIAAPI ---"
             docker images "galeriaapi*" --format 'table {{.Repository}}\t{{.Tag}}\t{{.CreatedSince}}\t{{.Size}}'
 
             echo ""
-            echo "===== PROCESOS DOCKER/BUILDKIT ====="
-            ps aux | grep -E "docker|buildkit" | grep -v grep | awk '{print $1, $2, $3, $4, $11}' || true
+            echo "--- DOCKER BUILD CACHE SIZE ---"
+            docker builder du 2>/dev/null || echo "(no disponible)"
+
+            echo ""
+            echo "--- PROCESOS DOCKER/BUILDKIT ---"
+            ps aux | grep -E "docker|buildkit" | grep -v grep | awk '{print $1,$2,$3,$4,$11}' || true
+
+            echo ""
+            echo "--- OOM KILLS RECIENTES (kernel log) ---"
+            dmesg --level=err,crit 2>/dev/null | grep -i "oom\|killed" | tail -10 || journalctl -k --priority=err --no-pager 2>/dev/null | grep -i "oom\|killed" | tail -10 || echo "(sin acceso a kernel log)"
+
+  check-qa:
+    name: "VPS QA (RELEASE)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Docker + system state on QA VPS
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST_RELEASE }}
+          username: ${{ secrets.SSH_USER_RELEASE }}
+          key: ${{ secrets.SSH_PRIVATE_KEY_RELEASE }}
+          script: |
+            echo "============================================================"
+            echo "  VPS QA — $(hostname) — $(date)"
+            echo "============================================================"
+
+            echo ""
+            echo "--- MEMORIA Y SWAP ---"
+            free -h
+            echo "Swap configurado:"
+            cat /proc/swaps 2>/dev/null || echo "(ninguno)"
+
+            echo ""
+            echo "--- DISCO ---"
+            df -h / /var/lib/docker 2>/dev/null || df -h /
+
+            echo ""
+            echo "--- CPU ---"
+            nproc
+            cat /proc/cpuinfo | grep "model name" | head -1
+
+            echo ""
+            echo "--- DOCKER VERSION ---"
+            docker --version
+            docker info --format 'ServerVersion={{.ServerVersion}} | CgroupDriver={{.CgroupDriver}} | StorageDriver={{.Driver}} | MemTotal={{.MemTotal}}'
+
+            echo ""
+            echo "--- BUILDKIT STATE ---"
+            docker builder ls
+
+            echo ""
+            echo "--- CONTAINERS GALERIAAPI ---"
+            docker ps -a --filter name=galeriaapi --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}\t{{.Image}}'
+
+            echo ""
+            echo "--- IMAGES GALERIAAPI ---"
+            docker images "galeriaapi*" --format 'table {{.Repository}}\t{{.Tag}}\t{{.CreatedSince}}\t{{.Size}}'
+
+            echo ""
+            echo "--- DOCKER BUILD CACHE SIZE ---"
+            docker builder du 2>/dev/null || echo "(no disponible)"
+
+            echo ""
+            echo "--- PROCESOS DOCKER/BUILDKIT ---"
+            ps aux | grep -E "docker|buildkit" | grep -v grep | awk '{print $1,$2,$3,$4,$11}' || true
+
+            echo ""
+            echo "--- OOM KILLS RECIENTES (kernel log) ---"
+            dmesg --level=err,crit 2>/dev/null | grep -i "oom\|killed" | tail -10 || journalctl -k --priority=err --no-pager 2>/dev/null | grep -i "oom\|killed" | tail -10 || echo "(sin acceso a kernel log)"
