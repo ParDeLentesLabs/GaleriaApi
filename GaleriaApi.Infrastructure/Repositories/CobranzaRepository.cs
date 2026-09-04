@@ -15,7 +15,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         _configuration = configuration;
     }
 
-    public async Task<(int MovimientoId, string Recibo)> RegistrarPagoAsync(
+    public async Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoAsync(
         int empresaId,
         string tienda,
         int reg,
@@ -42,33 +42,52 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         try
         {
             // 1. Generar número de recibo correlativo para cobros
-            var prefix = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase) ? "CO" : "CM";
+            bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
+            var prefix = esAlquiler ? "CO" : "CM";
             var recibo = await GenerarReciboAsync(connection, transaction, empresaId, prefix, cancellationToken);
 
-            // 2. Lookup RUC y RepresentanteLegal desde Padron
+            // 2. Datos del contrato desde Padron (RUC, Rep. Legal, Moneda, Nombre, DNI).
+            //    Se prioriza el Reg indicado para no mezclar contratos de la misma tienda.
             string? ruc = null;
             string? rl = null;
+            string? monedaContrato = null;
+            string? nombreContrato = null;
+            string? dniContrato = null;
             const string padronSql = """
-                SELECT TOP 1 RUC, RepresentanteLegal
+                SELECT TOP 1 RUC, RepresentanteLegal, Moneda, Nombre, DNI
                 FROM dbo.PadronActivo
                 WHERE EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(Puesto)) = @Tienda
-                  AND ISNULL(Activo,'') <> 'N';
+                  AND ISNULL(Activo,'') <> 'N'
+                ORDER BY CASE WHEN @Reg IS NOT NULL AND Reg = @Reg THEN 0 ELSE 1 END, Reg DESC;
                 """;
             await using (var padronCmd = new SqlCommand(padronSql, connection, transaction))
             {
                 padronCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 padronCmd.Parameters.AddWithValue("@Tienda", tienda);
+                padronCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
                 await using var pr = await padronCmd.ExecuteReaderAsync(cancellationToken);
                 if (await pr.ReadAsync(cancellationToken))
                 {
-                    ruc = pr.IsDBNull(0) ? null : pr.GetString(0);
-                    rl  = pr.IsDBNull(1) ? null : pr.GetString(1);
+                    ruc            = pr.IsDBNull(0) ? null : pr.GetString(0);
+                    rl             = pr.IsDBNull(1) ? null : pr.GetString(1);
+                    monedaContrato = pr.IsDBNull(2) ? null : pr.GetString(2);
+                    nombreContrato = pr.IsDBNull(3) ? null : pr.GetString(3);
+                    dniContrato    = pr.IsDBNull(4) ? null : pr.GetString(4);
                 }
             }
 
+            // Regla de negocio (quien paga es el cliente; nosotros registramos):
+            //  - ALQUILER se cobra en la moneda del contrato; MANTENIMIENTO siempre en soles.
+            //    Lo que envíe el cliente HTTP no puede cambiar la moneda del contrato.
+            //  - El nombre del recibo es el del inquilino registrado en el padrón.
+            moneda = esAlquiler
+                ? NormalizarMoneda(string.IsNullOrWhiteSpace(monedaContrato) ? moneda : monedaContrato)
+                : "SOLES";
+            if (!string.IsNullOrWhiteSpace(nombreContrato)) afiliado = nombreContrato.Trim();
+            if (string.IsNullOrWhiteSpace(dni) && !string.IsNullOrWhiteSpace(dniContrato)) dni = dniContrato.Trim();
+
             // 3. Calcular Neg: "Neg" si el pago excede el saldo actual
-            bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
             string? neg = null;
             const string saldoSql = """
                 SELECT CASE WHEN @EsAlquiler = 1
@@ -132,7 +151,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             insertCmd.Parameters.AddWithValue("@MontoD", (object?)montoD ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@TC", (object?)tc ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@Soles", (object?)soles ?? DBNull.Value);
-            insertCmd.Parameters.AddWithValue("@Moneda", moneda);
+            // Normalizar a mayúsculas: el frontend/reportes comparan contra 'SOLES'/'DOLARES'
+            insertCmd.Parameters.AddWithValue("@Moneda", moneda.Trim().ToUpperInvariant());
             insertCmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
             insertCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
             insertCmd.Parameters.AddWithValue("@Piso", (object?)piso ?? DBNull.Value);
@@ -148,10 +168,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             var movimientoId = (int)(await insertCmd.ExecuteScalarAsync(cancellationToken))!;
 
-            // 6. UPDATE SituacionActual
-            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, cancellationToken);
-
-            // 7. Marcar filas de deuda con el recibo generado (si se indicaron IDs)
+            // 6. Marcar filas de deuda con el recibo generado (si se indicaron IDs).
+            //    Debe ir ANTES de actualizar SituacionActual/Padron: la evaluación de
+            //    CANCELADO busca cuotas con Recibo IS NULL; si se marcaran después, el
+            //    contrato quedaría PENDIENTE aunque se haya pagado todo (contratos en soles
+            //    no tienen el fallback por TotalDolares).
             if (deudaIds is { Count: > 0 })
             {
                 var ids = string.Join(",", deudaIds);
@@ -169,7 +190,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 await markCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            // 7b. MANTENIMIENTO: marcar automáticamente todas las deudas pendientes del registro
+            // 6b. MANTENIMIENTO: marcar automáticamente todas las deudas pendientes del registro
             if (string.Equals(grupo, "MANTENIMIENTO", StringComparison.OrdinalIgnoreCase))
             {
                 const string autoMarkMantSql = """
@@ -191,8 +212,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 await autoMarkCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            // 7. UPDATE SituacionActual + flags CANCELADO en Padron (con las cuotas ya marcadas)
+            await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, cancellationToken);
+
             await transaction.CommitAsync(cancellationToken);
-            return (movimientoId, recibo);
+            return (movimientoId, recibo, moneda, afiliado);
         }
         catch
         {
@@ -466,6 +490,15 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     private static string ResolveEgresoCajaSerie(string grupo)
         => string.Equals(grupo, "ALQUILER", StringComparison.OrdinalIgnoreCase) ? "EC" : "EC1";
 
+    /// <summary>Normaliza cualquier variante ('Soles', 'MN', 'Dolares', 'ME', 'US$') a SOLES | DOLARES.</summary>
+    private static string NormalizarMoneda(string? moneda)
+    {
+        var v = (moneda ?? string.Empty).Trim().ToUpperInvariant();
+        if (v.Length == 0) return "SOLES";
+        if (v == "ME" || v == "$" || v.StartsWith('D') || v.StartsWith("US")) return "DOLARES";
+        return "SOLES";
+    }
+
     private static async Task<string> GenerarReciboEgresoCajaAsync(
         SqlConnection connection,
         SqlTransaction transaction,
@@ -552,7 +585,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT MovimientoId, Fecha, FInicio, FFinal, MontoS, MontoD, ISNULL(Moneda,'SOLES'), Mes, Anno
+            SELECT MovimientoId, Fecha, FInicio, FFinal, MontoS, MontoD, UPPER(ISNULL(Moneda,'SOLES')), Mes, Anno
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND Codigo    = @Tienda
@@ -1242,6 +1275,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND (@FechaDesde IS NULL OR m.Fecha >= @FechaDesde)
               AND (@FechaHasta IS NULL OR m.Fecha <= @FechaHasta)
               AND (@Usuario    IS NULL OR LTRIM(RTRIM(m.Usuario)) = @Usuario)
+              -- Excluir cuotas generadas (Deuda Alquiler / Gastos Mant.): son cargos, no cobros.
+              -- Se identifican por Mes informado y sin Serie (los recibos siempre llevan Serie).
+              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL)
             ORDER BY m.Fecha DESC;
             """;
 
@@ -1323,7 +1359,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('SOLES','MN')
                              THEN ISNULL(m.MontoS, 0) ELSE 0 END)                     AS PagoSoles,
                     SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('DOLARES','ME','DOLAR')
-                             THEN ISNULL(m.MontoS, 0) ELSE 0 END)                     AS PagoDolares
+                             THEN ISNULL(m.MontoD, 0) ELSE 0 END)                     AS PagoDolares
                 FROM dbo.Movimiento m
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Op = 'I'

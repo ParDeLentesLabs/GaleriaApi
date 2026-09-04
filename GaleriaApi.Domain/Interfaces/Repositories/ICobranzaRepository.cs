@@ -4,7 +4,11 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 
 public interface ICobranzaRepository
 {
-    Task<(int MovimientoId, string Recibo)> RegistrarPagoAsync(
+    /// <summary>
+    /// Registra un cobro. Devuelve además la moneda y el nombre definitivos: la moneda la
+    /// impone el contrato (ALQUILER) o es SOLES (MANTENIMIENTO); el nombre es el del padrón.
+    /// </summary>
+    Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoAsync(
         int empresaId,
         string tienda,
         int reg,
