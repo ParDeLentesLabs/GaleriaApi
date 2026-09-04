@@ -78,12 +78,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             ELSE ISNULL(SaldoSoles, 0)
                        END
                 FROM dbo.SituacionActual
-                WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                  AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL);
                 """;
             await using (var saldoCmd = new SqlCommand(saldoSql, connection, transaction))
             {
                 saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 saldoCmd.Parameters.AddWithValue("@Tienda", tienda);
+                saldoCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
                 saldoCmd.Parameters.AddWithValue("@EsAlquiler", esAlquiler ? 1 : 0);
                 var saldoObj = await saldoCmd.ExecuteScalarAsync(cancellationToken);
                 if (saldoObj is decimal saldoActual && monto > saldoActual)
