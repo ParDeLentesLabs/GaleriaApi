@@ -444,7 +444,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Observaciones1,
                 PisoTexto,
                 TiendaId,
-                InquilinoId
+                InquilinoId,
+                EstadoContrato
             )
             VALUES (
                 @Puesto,
@@ -506,7 +507,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 @Observaciones1,
                 @PisoTexto,
                 @TiendaId,
-                @InquilinoId
+                @InquilinoId,
+                'ACTIVO'
             );
             SET @PadronNewId = SCOPE_IDENTITY();
 
@@ -588,6 +590,9 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Moneda = @Moneda,
                 Libre = @Libre,
                 Situacion = @Situacion,
+                EstadoContrato = CASE WHEN @Situacion = 'ACTUAL'  THEN 'ACTIVO'
+                                      WHEN @Situacion = 'VENCIDO' THEN 'VENCIDO'
+                                      ELSE 'LIBRE' END,
                 MontoAlquiler = @MontoAlquiler,
                 PagoMensual = @PagoMensual,
                 CancelaAlquiler = @CancelaAlquiler,
@@ -744,7 +749,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 Upe,
                 Observaciones1,
                 PisoTexto,
-                TiendaId
+                TiendaId,
+                EstadoContrato
             )
             SELECT
                 p.Puesto,
@@ -805,7 +811,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.Upe,
                 '' AS Observaciones1,
                 p.PisoTexto,
-                p.TiendaId
+                p.TiendaId,
+                'ACTIVO' AS EstadoContrato
             FROM dbo.PadronActivo p
             WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
 
@@ -876,7 +883,11 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     {
         const string sql = """
             UPDATE dbo.Padron
-            SET Situacion = @Situacion, FechaModificacion = GETDATE()
+            SET Situacion = @Situacion,
+                EstadoContrato = CASE WHEN @Situacion = 'ACTUAL'  THEN 'ACTIVO'
+                                      WHEN @Situacion = 'VENCIDO' THEN 'VENCIDO'
+                                      ELSE 'LIBRE' END,
+                FechaModificacion = GETDATE()
             WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
             """;
 
