@@ -22,9 +22,7 @@ public static class ContratoHelper
         var fin      = d.FechaFin;
         var hoy      = DateTime.Now;
 
-        var montoTexto  = esDolares
-            ? MontoTexto(monto, "DÓLARES")
-            : MontoTexto(monto, "SOLES");
+        var montoTexto  = MontoTexto(monto);
 
         var replacements = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -37,7 +35,7 @@ public static class ContratoHelper
             ["{{TIENDA_UPE}}"]           = d.Upe ?? d.Puesto,
             ["{{TIENDA_PISO}}"]          = d.PisoNombre ?? "",
             ["{{TIENDA_AREA}}"]          = d.Metraje.HasValue ? $"{d.Metraje:F2}" : "",
-            ["{{PLAZO_MESES_NUM}}"]      = meses > 0 ? $"0{meses}".PadLeft(2, '0') : "0",
+            ["{{PLAZO_MESES_NUM}}"]      = meses > 0 ? meses.ToString("D2") : "00",
             ["{{PLAZO_MESES_TEXTO}}"]    = NumeroPalabras(meses).ToUpper(),
             ["{{FECHA_INICIO_DIA}}"]     = inicio.HasValue ? inicio.Value.Day.ToString("D2") : "",
             ["{{FECHA_INICIO_MES}}"]     = inicio.HasValue ? _meses[inicio.Value.Month] : "",
@@ -60,7 +58,7 @@ public static class ContratoHelper
         return plantilla;
     }
 
-    // ── número a palabras (español, enteros hasta 999) ───────────────────────────
+    // ── número a palabras (español, enteros hasta 999 999) ──────────────────────
     private static readonly string[] _unidades =
         ["", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
          "diez", "once", "doce", "trece", "catorce", "quince", "dieciséis", "diecisiete",
@@ -93,17 +91,27 @@ public static class ContratoHelper
             };
             return resto == 0 ? cBase : $"{cBase} {NumeroPalabras(resto)}";
         }
+        if (n < 2000)
+        {
+            var resto = n % 1000;
+            return "mil" + (resto == 0 ? "" : " " + NumeroPalabras(resto));
+        }
+        if (n < 1_000_000)
+        {
+            var miles = n / 1000;
+            var resto = n % 1000;
+            return NumeroPalabras(miles) + " mil" + (resto == 0 ? "" : " " + NumeroPalabras(resto));
+        }
         return n.ToString();
     }
 
-    // ── importe a texto "ciento cincuenta y 00/100" ──────────────────────────────
-    public static string MontoTexto(decimal monto, string monedaNombre)
+    // ── importe a texto "Mil y 00/100" (la plantilla añade {{MONEDA_NOMBRE}} después) ──
+    public static string MontoTexto(decimal monto)
     {
         var entero   = (int)Math.Truncate(monto);
         var centavos = (int)Math.Round((monto - entero) * 100);
         var texto    = NumeroPalabras(entero);
-        // capitaliza primera letra
         texto = char.ToUpper(texto[0]) + texto[1..];
-        return $"{texto} y {centavos:D2}/100 {monedaNombre}";
+        return $"{texto} y {centavos:D2}/100";
     }
 }
