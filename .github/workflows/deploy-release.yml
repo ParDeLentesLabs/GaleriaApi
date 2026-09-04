@@ -78,12 +78,12 @@ jobs:
 
             git remote set-url origin "$REPO_URL"
 
-            echo "Build Docker image"
-            docker build -t galeriaapi:release-${{ github.sha }} .
-
-            echo "Stop old container"
+            echo "Stop old container before build to free memory"
             docker stop galeriaapi-release || true
             docker rm galeriaapi-release || true
+
+            echo "Build Docker image"
+            docker build -t galeriaapi:release-${{ github.sha }} .
 
             echo "Run new container on port 5092"
             mkdir -p /apps/galeria-uploads/release

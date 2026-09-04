@@ -74,12 +74,12 @@ jobs:
             git fetch origin develop
             git reset --hard origin/develop
 
-            echo "Build Docker image"
-            docker build -t galeriaapi:develop-${{ github.sha }} .
-
-            echo "Stop old container"
+            echo "Stop old container before build to free memory"
             docker stop galeriaapi-dev || true
             docker rm galeriaapi-dev || true
+
+            echo "Build Docker image"
+            docker build -t galeriaapi:develop-${{ github.sha }} .
 
             echo "Run new container on port 5091"
             mkdir -p /apps/galeria-uploads/develop

@@ -74,12 +74,12 @@ jobs:
             git fetch origin master
             git reset --hard origin/master
 
-            echo "Build Docker image"
-            docker build -t galeriaapi:prod-${{ github.sha }} .
-
-            echo "Stop old container"
+            echo "Stop old container before build to free memory"
             docker stop galeriaapi-prod || true
             docker rm galeriaapi-prod || true
+
+            echo "Build Docker image"
+            docker build -t galeriaapi:prod-${{ github.sha }} .
 
             echo "Ensure uploads directory exists on host"
             mkdir -p /apps/galeria-uploads/prod
