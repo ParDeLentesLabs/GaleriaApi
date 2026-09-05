@@ -87,7 +87,7 @@ public sealed class ImpuestosService : IImpuestosService
         var constantes = await _repo.ObtenerConstantesAsync(empresaId, ct)
             ?? new ConstanteImpuesto { EmpresaId = empresaId };
 
-        await _repo.GenerarArrendamientoAsync(periodoId, empresaId, constantes.PorcentajeRenta, ct);
+        await _repo.GenerarArrendamientoAsync(periodoId, empresaId, constantes.PorcentajeRenta, constantes.PorcentajeIGV, ct);
         return await ObtenerResumenPeriodoAsync(periodoId, empresaId, ct);
     }
 
@@ -155,7 +155,7 @@ public sealed class ImpuestosService : IImpuestosService
             entity.PeriodoId = await _repo.InsertarPeriodoAsync(entity, ct);
             creados++;
 
-            await _repo.GenerarArrendamientoAsync(entity.PeriodoId, empresaId, constantes.PorcentajeRenta, ct);
+            await _repo.GenerarArrendamientoAsync(entity.PeriodoId, empresaId, constantes.PorcentajeRenta, constantes.PorcentajeIGV, ct);
             calculados++;
 
             await _repo.CerrarPeriodoAsync(entity.PeriodoId, empresaId, ct);
