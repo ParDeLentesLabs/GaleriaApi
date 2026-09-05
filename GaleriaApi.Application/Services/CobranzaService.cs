@@ -29,8 +29,8 @@ public sealed class CobranzaService : ICobranzaService
         if (string.IsNullOrWhiteSpace(dto.Tienda))
             throw new ArgumentException("La tienda es obligatoria.");
 
-        if (dto.Monto < 0)
-            throw new ArgumentException("El monto no puede ser negativo.");
+        if (dto.Monto <= 0)
+            throw new ArgumentException("El monto del pago debe ser mayor a cero.");
 
         var grupoValido = dto.Grupo?.ToUpperInvariant();
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
