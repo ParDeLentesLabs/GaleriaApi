@@ -99,8 +99,10 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
 
     public async Task<int> GenerarLoteAsync(int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default)
     {
+        // Se lee tambien el Reg del contrato: si la linea no lo trae, la cuota quedaria
+        // con Reg nulo y no aparecería en Cobranzas, que filtra por contrato.
         const string padronSql = """
-            SELECT TOP 1 DNI, RUC, Nombre
+            SELECT TOP 1 DNI, RUC, Nombre, Reg
             FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
@@ -132,7 +134,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado)>(
+        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado, int? Reg)>(
             StringComparer.OrdinalIgnoreCase);
 
         foreach (var puesto in uniquePuestos)
@@ -146,9 +148,10 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 ? (
                     pr.IsDBNull(0) ? null : pr.GetString(0),
                     pr.IsDBNull(1) ? null : pr.GetString(1),
-                    pr.IsDBNull(2) ? null : pr.GetString(2)
+                    pr.IsDBNull(2) ? null : pr.GetString(2),
+                    pr.IsDBNull(3) ? (int?)null : pr.GetInt32(3)
                   )
-                : (null, null, null);
+                : (null, null, null, null);
         }
 
         const string markPendienteSql = """
@@ -167,16 +170,17 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             int inserted = 0;
             foreach (var linea in lineas)
             {
-                var (dni, ruc, afiliado) = padronMap.TryGetValue(linea.Tienda, out var pd)
+                var (dni, ruc, afiliado, regPadron) = padronMap.TryGetValue(linea.Tienda, out var pd)
                     ? pd
-                    : (null, null, null);
+                    : (null, null, null, null);
+                var reg = linea.Reg ?? regPadron;
 
                 bool esDolares = linea.Moneda.Equals("DOLARES", StringComparison.OrdinalIgnoreCase);
 
                 await using var command = new SqlCommand(insertSql, connection, tx);
                 command.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
                 command.Parameters.AddWithValue("@Codigo", linea.Tienda);
-                command.Parameters.AddWithValue("@Reg", (object?)linea.Reg ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Reg", (object?)reg ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Piso", (object?)linea.Piso ?? DBNull.Value);
                 command.Parameters.AddWithValue("@FechaVencimiento", linea.FechaVencimiento);
                 command.Parameters.AddWithValue("@FInicio", linea.Desde);
