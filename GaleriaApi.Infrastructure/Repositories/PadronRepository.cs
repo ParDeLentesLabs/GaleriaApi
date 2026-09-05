@@ -688,7 +688,9 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     public async Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            DECLARE @NewReg int = (SELECT NEXT VALUE FOR dbo.PadronRegSeq);
+            -- NEXT VALUE FOR no se puede usar dentro de una subconsulta (restriccion de
+            -- SQL Server): con el SELECT envolvente la renovacion fallaba con error 500.
+            DECLARE @NewReg int = NEXT VALUE FOR dbo.PadronRegSeq;
 
             INSERT INTO dbo.Padron (
                 Puesto,
