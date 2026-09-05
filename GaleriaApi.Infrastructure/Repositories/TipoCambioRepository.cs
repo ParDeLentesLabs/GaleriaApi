@@ -26,6 +26,27 @@ public sealed class TipoCambioRepository : BaseRepository, ITipoCambioRepository
         return await reader.ReadAsync(ct) ? Map(reader) : null;
     }
 
+    /// <summary>
+    /// Ultimo tipo de cambio publicado en o antes de la fecha. SUNAT no publica los fines de
+    /// semana ni feriados: en esos dias rige el ultimo tipo de cambio disponible.
+    /// </summary>
+    public async Task<TipoCambioSunat?> ObtenerUltimoHastaAsync(DateOnly fecha, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT TOP 1 TipoCambioId, Fecha, Compra, Venta, Moneda, Fuente, FechaRegistro
+            FROM dbo.TipoCambioSunat
+            WHERE Fecha <= @Fecha
+            ORDER BY Fecha DESC;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@Fecha", fecha.ToDateTime(TimeOnly.MinValue));
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? Map(reader) : null;
+    }
+
     public async Task<bool> ExistePorFechaAsync(DateOnly fecha, CancellationToken ct = default)
     {
         const string sql = "SELECT COUNT(1) FROM dbo.TipoCambioSunat WHERE Fecha = @Fecha;";

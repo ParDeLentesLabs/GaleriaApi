@@ -13,13 +13,25 @@ public sealed class GastosRepository : BaseRepository, IGastosRepository
     // ── Tipos de documento ────────────────────────────────────────────────────
     public async Task<IReadOnlyList<string>> ObtenerTiposDocumentoAsync(int empresaId, CancellationToken ct = default)
     {
+        // Tipos de documento del catalogo (dbo.Comprobante) mas los ya usados en gastos
+        // registrados. Sin la segunda parte, una empresa con el catalogo vacio no podia
+        // elegir ningun tipo y la pantalla de Gastos quedaba inutilizable.
         const string sql = """
-            SELECT DISTINCT LTRIM(RTRIM(Documento)) AS Documento
-            FROM dbo.Comprobante
-            WHERE EmpresaId = @EmpresaId
-              AND Documento IS NOT NULL
-              AND LTRIM(RTRIM(Documento)) <> ''
-            ORDER BY Documento
+            SELECT Documento FROM (
+                SELECT DISTINCT LTRIM(RTRIM(Documento)) AS Documento
+                FROM dbo.Comprobante
+                WHERE EmpresaId = @EmpresaId
+                  AND Documento IS NOT NULL
+                  AND LTRIM(RTRIM(Documento)) <> ''
+                UNION
+                SELECT DISTINCT LTRIM(RTRIM(Documento))
+                FROM dbo.Movimiento
+                WHERE EmpresaId = @EmpresaId
+                  AND UPPER(ISNULL(Op,'')) IN ('E','EC')
+                  AND Documento IS NOT NULL
+                  AND LTRIM(RTRIM(Documento)) <> ''
+            ) x
+            ORDER BY Documento;
             """;
 
         using var conn = CreateConnection();

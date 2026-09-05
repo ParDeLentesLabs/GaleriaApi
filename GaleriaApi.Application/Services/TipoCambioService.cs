@@ -26,7 +26,17 @@ public sealed class TipoCambioService : ITipoCambioService
     public async Task<ApiResponse<TipoCambioDto>> ObtenerHoyAsync(CancellationToken ct = default)
     {
         var hoy = DateOnly.FromDateTime(DateTime.Now);
-        return await SincronizarFechaAsync(hoy, ct);
+        var resultado = await SincronizarFechaAsync(hoy, ct);
+        if (resultado.Success) return resultado;
+
+        // SUNAT no publica sabados, domingos ni feriados: en esos dias rige el ultimo tipo de
+        // cambio publicado. Devolverlo evita que toda la aplicacion muestre un error de carga.
+        var ultimo = await _repo.ObtenerUltimoHastaAsync(hoy, ct);
+        if (ultimo is null) return resultado;
+
+        return ApiResponse<TipoCambioDto>.SuccessResponse(
+            MapToDto(ultimo),
+            $"Tipo de cambio del {ultimo.Fecha:dd/MM/yyyy} (ultimo publicado por SUNAT)");
     }
 
     public async Task<ApiResponse<TipoCambioDto>> SincronizarFechaAsync(DateOnly fecha, CancellationToken ct = default)
