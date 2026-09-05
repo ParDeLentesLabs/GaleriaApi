@@ -6,11 +6,18 @@ using GaleriaApi.Domain.Interfaces.Repositories;
 
 namespace GaleriaApi.Application.Services;
 
+/// <summary>
+/// Contrato de arrendamiento en Word con el formato del contrato original de la galería:
+/// A4, márgenes 2.5 cm laterales / 1.25 cm arriba-abajo, Arial Narrow 13 pt justificado,
+/// título centrado subrayado 16 pt, y firmas ARRENDADOR (izquierda) / ARRENDATARIO (derecha).
+/// </summary>
 public static class WordGenerator
 {
-    private const int FontSizePt  = 11;       // 11pt = 22 half-points
+    private const int FontSizePt  = 13;               // Arial Narrow 13 pt (sz = 26 medios puntos)
     private const int HalfPts     = FontSizePt * 2;
-    private const string FontName = "Arial";
+    private const int TituloHalf  = 16 * 2;
+    private const string FontName = "Arial Narrow";
+    private const string LineaFirma = "----------------------------------------------------";
 
     public static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas)
     {
@@ -27,155 +34,126 @@ public static class WordGenerator
     {
         var body = new Body();
 
-        // Márgenes de página (3 cm ≈ 1701 twips)
+        // A4 (11906 x 16838 twips); márgenes: 1.25 cm arriba/abajo (709), 2.5 cm laterales (1418)
         body.Append(new SectionProperties(
-            new PageMargin { Top = 1134, Right = 1134, Bottom = 1134, Left = 1134, Header = 720, Footer = 720 }
+            new PageSize   { Width = 11906, Height = 16838 },
+            new PageMargin { Top = 709, Right = 1418, Bottom = 709, Left = 1418, Header = 709, Footer = 709, Gutter = 0 }
         ));
 
-        // ── encabezado ────────────────────────────────────────────────────────────
-        body.InsertBefore(Parrafo("CONTRATO DE ARRENDAMIENTO",
-            bold: true, centered: true, fontSize: 14, underline: true), body.LastChild!);
+        var (idArrendatarioIntro, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
+        var rucArrendador = $"RUC. Nº {d.ArrendadorRuc}";
 
+        // ── título ────────────────────────────────────────────────────────────────
+        body.InsertBefore(ParrafoRuns(
+            [Run("CONTRATO DE ARRENDAMIENTO", bold: true, underline: true, halfPts: TituloHalf)],
+            centered: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
-        // Introducción con datos de las partes
-        var esDolares = string.Equals(d.Moneda, "DOLARES", StringComparison.OrdinalIgnoreCase)
-                     || string.Equals(d.Moneda, "Dólares", StringComparison.OrdinalIgnoreCase);
-
-        var idArrendatario = !string.IsNullOrWhiteSpace(d.Ruc)
-            ? $"RUC. N° {d.Ruc}"
-            : $"DNI N° {d.Dni}";
-
-        var intro = $"Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte " +
-                    $"{d.ArrendadorNombre} con RUC. N° {d.ArrendadorRuc}, domiciliado en {d.ArrendadorDireccion}, " +
-                    $"a quien en adelante se le denominará EL ARRENDADOR y de la otra parte " +
-                    $"{d.Nombre} con {idArrendatario}, " +
-                    $"con domicilio en {d.Direccion ?? ""}, " +
-                    $"a quien se denominará EL ARRENDATARIO, en los términos y condiciones siguientes:";
-
-        body.InsertBefore(Parrafo(intro, justified: true), body.LastChild!);
+        // ── introducción (nombres, documentos y roles en negrita) ─────────────────
+        body.InsertBefore(ParrafoRuns(
+            [
+                Run("Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte "),
+                Run($"{d.ArrendadorNombre} con {rucArrendador},", bold: true),
+                Run($" domiciliado en {d.ArrendadorDireccion ?? ""}, a quien en adelante se le denominará "),
+                Run("EL ARRENDADOR", bold: true),
+                Run(" y de la otra parte "),
+                Run($"{d.Nombre} con {idArrendatarioIntro},", bold: true),
+                Run($" con domicilio en {d.Direccion ?? ""}, a quien se denominará "),
+                Run("EL ARRENDATARIO,", bold: true),
+                Run(" en los términos y condiciones siguientes:"),
+            ],
+            justified: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── cláusulas ─────────────────────────────────────────────────────────────
         foreach (var c in clausulas)
         {
             var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d);
-            body.InsertBefore(ClausulaParrafo(c.Numero + ".- ", cuerpo), body.LastChild!);
+            body.InsertBefore(ParrafoRuns(
+                [Run($"{c.Numero}.- ", bold: true), Run(cuerpo)],
+                justified: true), body.LastChild!);
             body.InsertBefore(ParrafoVacio(), body.LastChild!);
         }
 
         // ── firmas ────────────────────────────────────────────────────────────────
-        body.InsertBefore(TablaFirmas(d), body.LastChild!);
+        for (var i = 0; i < 3; i++) body.InsertBefore(ParrafoVacio(), body.LastChild!);
+        body.InsertBefore(TablaFirmas(d, rucArrendador, idArrendatarioFirma), body.LastChild!);
 
         return new Document(body);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
-    private static Paragraph Parrafo(string text, bool bold = false, bool centered = false,
-        bool justified = false, int? fontSize = null, bool underline = false)
+    private static Run Run(string text, bool bold = false, bool underline = false, int? halfPts = null)
     {
-        var sz = (fontSize ?? FontSizePt) * 2;
+        // El esquema OOXML exige este orden dentro de w:rPr: rFonts, b, sz, szCs, u.
+        // Si se altera, Word abre el archivo con el aviso de "contenido ilegible".
         var rpr = new RunProperties();
-        rpr.Append(new RunFonts { Ascii = FontName, HighAnsi = FontName });
-        rpr.Append(new FontSize { Val = sz.ToString() });
+        rpr.Append(new RunFonts { Ascii = FontName, HighAnsi = FontName, ComplexScript = "Arial" });
         if (bold)      rpr.Append(new Bold());
+        rpr.Append(new FontSize { Val = (halfPts ?? HalfPts).ToString() });
+        rpr.Append(new FontSizeComplexScript { Val = (halfPts ?? HalfPts).ToString() });
         if (underline) rpr.Append(new Underline { Val = UnderlineValues.Single });
+        return new Run(rpr, new Text(text) { Space = SpaceProcessingModeValues.Preserve });
+    }
 
+    private static Paragraph ParrafoRuns(Run[] runs, bool centered = false, bool justified = false, int spacingAfter = 200)
+    {
+        // Orden exigido por el esquema dentro de w:pPr: spacing antes que jc.
         var ppr = new ParagraphProperties();
-        if (centered)  ppr.Append(new Justification { Val = JustificationValues.Center });
+        ppr.Append(new SpacingBetweenLines { After = spacingAfter.ToString(), Line = "276", LineRule = LineSpacingRuleValues.Auto });
+        if (centered)       ppr.Append(new Justification { Val = JustificationValues.Center });
         else if (justified) ppr.Append(new Justification { Val = JustificationValues.Both });
-        ppr.Append(new SpacingBetweenLines { After = "100", Line = "276", LineRule = LineSpacingRuleValues.Auto });
 
-        return new Paragraph(ppr, new Run(rpr, new Text(text) { Space = SpaceProcessingModeValues.Preserve }));
+        var p = new Paragraph(ppr);
+        foreach (var r in runs) p.Append(r);
+        return p;
     }
 
-    private static Paragraph ClausulaParrafo(string numero, string cuerpo)
+    private static Paragraph ParrafoVacio() =>
+        new(new ParagraphProperties(new SpacingBetweenLines { After = "0", Line = "276", LineRule = LineSpacingRuleValues.Auto }),
+            Run(""));
+
+    private static Table TablaFirmas(ContratoData d, string rucArrendador, string idArrendatarioFirma)
     {
-        var ppr = new ParagraphProperties(
-            new Justification { Val = JustificationValues.Both },
-            new SpacingBetweenLines { After = "100", Line = "276", LineRule = LineSpacingRuleValues.Auto }
-        );
-
-        // Número en negrita
-        var rprNum = new RunProperties(
-            new RunFonts { Ascii = FontName, HighAnsi = FontName },
-            new FontSize { Val = HalfPts.ToString() },
-            new Bold()
-        );
-
-        // Cuerpo normal
-        var rprBody = new RunProperties(
-            new RunFonts { Ascii = FontName, HighAnsi = FontName },
-            new FontSize { Val = HalfPts.ToString() }
-        );
-
-        return new Paragraph(
-            ppr,
-            new Run(rprNum,  new Text(numero)  { Space = SpaceProcessingModeValues.Preserve }),
-            new Run(rprBody, new Text(cuerpo)  { Space = SpaceProcessingModeValues.Preserve })
-        );
-    }
-
-    private static Paragraph ParrafoVacio()
-    {
-        var rpr = new RunProperties(
-            new RunFonts { Ascii = FontName, HighAnsi = FontName },
-            new FontSize { Val = HalfPts.ToString() }
-        );
-        var ppr = new ParagraphProperties(
-            new SpacingBetweenLines { After = "0" }
-        );
-        return new Paragraph(ppr, new Run(rpr, new Text("") { Space = SpaceProcessingModeValues.Preserve }));
-    }
-
-    private static Table TablaFirmas(ContratoData d)
-    {
-        var idArrendatario = !string.IsNullOrWhiteSpace(d.Ruc)
-            ? $"RUC N° {d.Ruc}"
-            : $"DNI N° {d.Dni}";
-
-        var celLeft  = CeldaFirma(d.Nombre, idArrendatario, "EL ARRENDATARIO");
-        var celRight = CeldaFirma(d.ArrendadorNombre, $"RUC N° {d.ArrendadorRuc}", "EL ARRENDADOR");
+        // Izquierda: EL ARRENDADOR (40 %). Derecha: EL ARRENDATARIO (60 %), como los cuadros del contrato original.
+        var celIzq = CeldaFirma(d.ArrendadorNombre, rucArrendador, "EL ARRENDADOR", 3630);
+        var celDer = CeldaFirma(d.Nombre, idArrendatarioFirma, "EL ARRENDATARIO", 5440);
 
         return new Table(
             new TableProperties(
                 new TableWidth { Type = TableWidthUnitValues.Pct, Width = "5000" },
-                new TableBorders(
+                new TableBorders(   // orden del esquema: top, left, bottom, right, insideH, insideV
                     new TopBorder    { Val = BorderValues.None },
-                    new BottomBorder { Val = BorderValues.None },
                     new LeftBorder   { Val = BorderValues.None },
+                    new BottomBorder { Val = BorderValues.None },
                     new RightBorder  { Val = BorderValues.None },
                     new InsideHorizontalBorder { Val = BorderValues.None },
                     new InsideVerticalBorder   { Val = BorderValues.None }
                 )
             ),
             new TableGrid(
-                new GridColumn { Width = "4500" },
-                new GridColumn { Width = "4500" }
+                new GridColumn { Width = "3630" },
+                new GridColumn { Width = "5440" }
             ),
-            new TableRow(celLeft, celRight)
+            new TableRow(celIzq, celDer)
         );
     }
 
-    private static TableCell CeldaFirma(string nombre, string id, string rol)
+    private static TableCell CeldaFirma(string nombre, string documento, string rol, int anchoTwips)
     {
-        var linea    = "___________________________________";
-        var rpr      = () => new RunProperties(
-            new RunFonts { Ascii = FontName, HighAnsi = FontName },
-            new FontSize { Val = HalfPts.ToString() }
-        );
-        var rprBold  = () => { var r = rpr(); r.Append(new Bold()); return r; };
-        var ppr      = () => new ParagraphProperties(new Justification { Val = JustificationValues.Center });
-        var parrafo  = (string t, bool bold) => new Paragraph(ppr(), new Run(bold ? rprBold() : rpr(), new Text(t)));
+        Paragraph Centrado(string t) =>
+            new(new ParagraphProperties(
+                    new SpacingBetweenLines { After = "0", Line = "276", LineRule = LineSpacingRuleValues.Auto },
+                    new Justification { Val = JustificationValues.Center }),
+                Run(t, bold: true));
 
         return new TableCell(
-            new TableCellProperties(new TableCellWidth { Type = TableWidthUnitValues.Auto }),
-            parrafo("", false),
-            parrafo(linea, false),
-            parrafo(nombre, true),
-            parrafo(id, false),
-            parrafo(rol, true)
+            new TableCellProperties(new TableCellWidth { Type = TableWidthUnitValues.Dxa, Width = anchoTwips.ToString() }),
+            Centrado(LineaFirma),
+            Centrado(nombre),
+            Centrado(documento),
+            Centrado(rol)
         );
     }
 }

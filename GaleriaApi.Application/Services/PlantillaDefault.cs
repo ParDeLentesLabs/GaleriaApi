@@ -88,7 +88,7 @@ public static class PlantillaDefault
         new()
         {
             Numero = "DECIMO SEXTO",
-            Cuerpo = "Las partes declaran que en la celebración del presente contrato no ha mediado dolo, error, violencia e intimidación, así mismo cualquier otro hecho que pudiera ser considerado como causal de nulidad y/o anulabilidad, por lo que se ratifican en cada uno de los términos que contiene. El presente contrato se suscribe en la ciudad de Lima, Distrito de La Victoria, a los {{FECHA_ACTUAL_DIA}} días del mes de {{FECHA_ACTUAL_MES}} del año {{FECHA_ACTUAL_ANNO}}, en dos ejemplares de igual valor y contenido para ambas partes."
+            Cuerpo = "Las partes declaran que en la celebración del presente contrato no ha mediado dolo, error, violencia e intimidación, así mismo cualquier otro hecho que pudiera ser considerado como causal de nulidad y/o anulabilidad, por lo que se ratifican en cada uno de los términos que contiene. El presente contrato se suscribe en la ciudad de Lima, Distrito de La Victoria, primeros días del mes de {{FECHA_INICIO_MES}} del {{FECHA_INICIO_ANNO_TEXTO}}, en dos ejemplares de igual valor y contenido para ambas partes."
         },
     ];
 }

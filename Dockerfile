@@ -21,6 +21,15 @@ RUN dotnet publish "GaleriaApi.Api/GaleriaApi.Api.csproj" -c Release -o /app/pub
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
+# Fuentes para los PDF (QuestPDF/SkiaSharp). La imagen base (Ubuntu 24.04) no trae ninguna
+# fuente: sin esto el contrato en PDF cambia de aspecto respecto al Word.
+#  - fonts-liberation-sans-narrow: Liberation Sans Narrow, métricamente equivalente a Arial Narrow
+#    (fuente del contrato original). En Ubuntu 24.04 va en un paquete aparte de fonts-liberation.
+#  - fonts-liberation: Liberation Sans (equivalente a Arial) como respaldo.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fontconfig fonts-liberation fonts-liberation-sans-narrow \
+    && rm -rf /var/lib/apt/lists/*
+
 EXPOSE 8080
 ENV ASPNETCORE_URLS=http://+:8080
 
