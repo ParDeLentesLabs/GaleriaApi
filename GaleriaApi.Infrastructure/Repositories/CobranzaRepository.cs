@@ -15,6 +15,79 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         _configuration = configuration;
     }
 
+    // ── Pagos parciales de cuotas ────────────────────────────────────────────
+    // dbo.PagoCuota guarda cuánto de cada cuota cubrió cada recibo. Saldo de la cuota =
+    // Monto − SUM(PagoCuota.Monto no anulado); la cuota solo se cancela cuando llega a 0.
+    // Se crea al vuelo (igual que la tabla de métricas) para no depender de correr la
+    // migración 019 a mano en cada entorno.
+    private const string SqlCrearPagoCuota = """
+        CREATE TABLE dbo.PagoCuota (
+            PagoCuotaId int IDENTITY(1,1) NOT NULL CONSTRAINT PK_PagoCuota PRIMARY KEY,
+            EmpresaId   int            NOT NULL,
+            CuotaId     int            NOT NULL,
+            ReciboId    int            NOT NULL,
+            Recibo      nvarchar(20)   NULL,
+            Monto       decimal(18,2)  NOT NULL,
+            Moneda      nvarchar(10)   NOT NULL CONSTRAINT DF_PagoCuota_Moneda DEFAULT 'SOLES',
+            Fecha       datetime       NOT NULL CONSTRAINT DF_PagoCuota_Fecha  DEFAULT GETDATE(),
+            Usuario     nvarchar(100)  NULL,
+            Anulado     bit            NOT NULL CONSTRAINT DF_PagoCuota_Anulado DEFAULT 0,
+            FechaAnu    datetime       NULL
+        );
+        CREATE INDEX IX_PagoCuota_Cuota  ON dbo.PagoCuota (EmpresaId, CuotaId, Anulado);
+        CREATE INDEX IX_PagoCuota_Recibo ON dbo.PagoCuota (EmpresaId, ReciboId);
+        """;
+
+    // Backfill: las cuotas ya canceladas antes de existir el detalle quedan con su pago
+    // completo registrado, para que el saldo por cuota y el historial del cliente cuadren.
+    private const string SqlBackfillPagoCuota = """
+        INSERT INTO dbo.PagoCuota (EmpresaId, CuotaId, ReciboId, Recibo, Monto, Moneda, Fecha, Usuario, Anulado)
+        SELECT c.EmpresaId, c.MovimientoId, r.MovimientoId, c.Recibo,
+               CASE WHEN UPPER(ISNULL(c.Moneda,'SOLES')) = 'SOLES'
+                    THEN ISNULL(c.MontoS, ISNULL(c.MontoD, 0))
+                    ELSE ISNULL(NULLIF(c.MontoD, 0), ISNULL(c.MontoS, 0)) END,
+               UPPER(ISNULL(c.Moneda,'SOLES')), ISNULL(r.Fecha, c.Fecha), r.Usuario, 0
+        FROM dbo.Movimiento c
+        JOIN dbo.Movimiento r
+          ON r.EmpresaId = c.EmpresaId
+         AND LTRIM(RTRIM(r.Recibo)) = LTRIM(RTRIM(c.Recibo))
+         AND r.Serie IS NOT NULL
+        WHERE c.Serie IS NULL AND c.Mes IS NOT NULL AND c.Recibo IS NOT NULL
+          AND ISNULL(c.Estado, 0) = 1
+          AND NOT EXISTS (SELECT 1 FROM dbo.PagoCuota pc
+                          WHERE pc.EmpresaId = c.EmpresaId AND pc.CuotaId = c.MovimientoId);
+        """;
+
+    /// <summary>Monto de una cuota expresado en su propia moneda (SQL reutilizable).</summary>
+    private const string SqlMontoCuota = """
+        CASE WHEN UPPER(ISNULL({0}.Moneda,'SOLES')) = 'SOLES'
+             THEN ISNULL({0}.MontoS, ISNULL({0}.MontoD, 0))
+             ELSE ISNULL(NULLIF({0}.MontoD, 0), ISNULL({0}.MontoS, 0)) END
+        """;
+
+    /// <summary>
+    /// Crea dbo.PagoCuota la primera vez que se necesita (migración 019) y rellena los pagos
+    /// de las cuotas ya canceladas. El CREATE va en su propio lote: dejarlo dentro de un
+    /// IF junto a sentencias que usan la tabla hace que SQL Server falle con
+    /// "There is already an object named 'PagoCuota'" en la siguiente llamada.
+    /// </summary>
+    private static async Task AsegurarPagoCuotaAsync(
+        SqlConnection connection, SqlTransaction? transaction, CancellationToken cancellationToken)
+    {
+        const string existeSql = "SELECT CASE WHEN OBJECT_ID('dbo.PagoCuota', 'U') IS NULL THEN 0 ELSE 1 END;";
+        await using (var existeCmd = new SqlCommand(existeSql, connection, transaction))
+        {
+            var existe = Convert.ToInt32(await existeCmd.ExecuteScalarAsync(cancellationToken)) == 1;
+            if (existe) return;
+        }
+
+        await using (var crearCmd = new SqlCommand(SqlCrearPagoCuota, connection, transaction))
+            await crearCmd.ExecuteNonQueryAsync(cancellationToken);
+
+        await using (var backfillCmd = new SqlCommand(SqlBackfillPagoCuota, connection, transaction))
+            await backfillCmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoAsync(
         int empresaId,
         string tienda,
@@ -33,6 +106,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         DateTime? fechaMod,
         string usuario,
         IReadOnlyList<int>? deudaIds = null,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default)
     {
         await using var connection = CreateConnection();
@@ -53,13 +127,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             string? monedaContrato = null;
             string? nombreContrato = null;
             string? dniContrato = null;
+            // El nombre del recibo es el del inquilino (quien paga); Padron.Nombre suele traer
+            // el nombre del local ("LOCAL 1101"), así que se prioriza el del cliente.
             const string padronSql = """
-                SELECT TOP 1 RUC, RepresentanteLegal, Moneda, Nombre, DNI
-                FROM dbo.PadronActivo
-                WHERE EmpresaId = @EmpresaId
-                  AND LTRIM(RTRIM(Puesto)) = @Tienda
-                  AND ISNULL(Activo,'') <> 'N'
-                ORDER BY CASE WHEN @Reg IS NOT NULL AND Reg = @Reg THEN 0 ELSE 1 END, Reg DESC;
+                SELECT TOP 1 pa.RUC, pa.RepresentanteLegal, pa.Moneda,
+                       ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), pa.Nombre) AS Nombre,
+                       ISNULL(NULLIF(LTRIM(RTRIM(pa.DNI)), ''), i.Dni)       AS DNI
+                FROM dbo.PadronActivo pa
+                LEFT JOIN dbo.Inquilino i ON i.InquilinoId = pa.InquilinoId
+                WHERE pa.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(pa.Puesto)) = @Tienda
+                  AND ISNULL(pa.Activo,'') <> 'N'
+                ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END, pa.Reg DESC;
                 """;
             await using (var padronCmd = new SqlCommand(padronSql, connection, transaction))
             {
@@ -87,28 +166,63 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             if (!string.IsNullOrWhiteSpace(nombreContrato)) afiliado = nombreContrato.Trim();
             if (string.IsNullOrWhiteSpace(dni) && !string.IsNullOrWhiteSpace(dniContrato)) dni = dniContrato.Trim();
 
-            // 3. Calcular Neg: "Neg" si el pago excede el saldo actual
+            // 3. Calcular Neg: "Neg" si el pago excede lo que la tienda debe.
+            //    La deuda es la mayor entre el saldo de la cuenta corriente heredada y la suma
+            //    de saldos de las cuotas pendientes (las cuotas generadas por la web no
+            //    actualizan SituacionActual.TotalSoles, así que sin esto todo cobro de una
+            //    cuota nueva quedaba marcado como excedente).
+            await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
+
             string? neg = null;
-            const string saldoSql = """
-                SELECT CASE WHEN @EsAlquiler = 1
-                            THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
-                                      THEN ISNULL(SaldoDolares, 0)
-                                      ELSE ISNULL(SaldoSoles, 0) END
-                            ELSE ISNULL(SaldoSoles, 0)
-                       END
-                FROM dbo.SituacionActual
-                WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
-                  AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL);
+            var saldoSql = $"""
+                SELECT
+                    ISNULL((SELECT CASE WHEN @EsAlquiler = 1
+                                        THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
+                                                  THEN ISNULL(SaldoDolares, 0)
+                                                  ELSE ISNULL(SaldoSoles, 0) END
+                                        ELSE ISNULL(SaldoSoles, 0)
+                                   END
+                            FROM dbo.SituacionActual
+                            WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                              AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)), 0) AS SaldoCtaCte,
+                    ISNULL((SELECT SUM(c.SaldoCuota)
+                            FROM (
+                                SELECT {string.Format(SqlMontoCuota, "m")} - ISNULL(p.Pagado, 0) AS SaldoCuota
+                                FROM dbo.Movimiento m
+                                OUTER APPLY (
+                                    SELECT SUM(pc.Monto) AS Pagado
+                                    FROM dbo.PagoCuota pc
+                                    WHERE pc.EmpresaId = m.EmpresaId
+                                      AND pc.CuotaId   = m.MovimientoId
+                                      AND pc.Anulado   = 0
+                                ) p
+                                WHERE m.EmpresaId = @EmpresaId
+                                  AND m.Codigo    = @Tienda
+                                  AND (@Reg IS NULL OR m.Reg = @Reg)
+                                  AND m.Grupo     = @Grupo
+                                  AND m.Op        = 'I'
+                                  AND m.Serie IS NULL
+                                  AND m.Mes   IS NOT NULL
+                                  AND m.Recibo IS NULL
+                                  AND ISNULL(m.Estado, 0) = 0
+                            ) c), 0) AS SaldoCuotas;
                 """;
             await using (var saldoCmd = new SqlCommand(saldoSql, connection, transaction))
             {
                 saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 saldoCmd.Parameters.AddWithValue("@Tienda", tienda);
                 saldoCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
+                saldoCmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
                 saldoCmd.Parameters.AddWithValue("@EsAlquiler", esAlquiler ? 1 : 0);
-                var saldoObj = await saldoCmd.ExecuteScalarAsync(cancellationToken);
-                if (saldoObj is decimal saldoActual && monto > saldoActual)
-                    neg = "Neg";
+                await using var saldoReader = await saldoCmd.ExecuteReaderAsync(cancellationToken);
+                if (await saldoReader.ReadAsync(cancellationToken))
+                {
+                    var saldoCtaCte = saldoReader.IsDBNull(0) ? 0m : saldoReader.GetDecimal(0);
+                    var saldoCuotas = saldoReader.IsDBNull(1) ? 0m : saldoReader.GetDecimal(1);
+                    var deuda = Math.Max(saldoCtaCte, saldoCuotas);
+                    if (monto - deuda > ToleranciaMonto)
+                        neg = "Neg";
+                }
             }
 
             // 4. Determinar montos por campo
@@ -168,48 +282,54 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             var movimientoId = (int)(await insertCmd.ExecuteScalarAsync(cancellationToken))!;
 
-            // 6. Marcar filas de deuda con el recibo generado (si se indicaron IDs).
+            // 6. Aplicar el importe cobrado a las cuotas (admite pago parcial).
+            //    Cada aplicación queda en dbo.PagoCuota; la cuota solo se marca como
+            //    cancelada (Estado = 1 + Recibo) cuando su saldo llega a cero, de modo que
+            //    una cuota pagada a medias sigue apareciendo en Cobranzas con su saldo.
             //    Debe ir ANTES de actualizar SituacionActual/Padron: la evaluación de
             //    CANCELADO busca cuotas con Recibo IS NULL; si se marcaran después, el
             //    contrato quedaría PENDIENTE aunque se haya pagado todo (contratos en soles
             //    no tienen el fallback por TotalDolares).
-            if (deudaIds is { Count: > 0 })
-            {
-                var ids = string.Join(",", deudaIds);
-                var markSql = $"""
-                    UPDATE dbo.Movimiento
-                    SET Recibo = @Recibo, Estado = 1, FechaMod = GETDATE()
-                    WHERE MovimientoId IN ({ids})
-                      AND EmpresaId = @EmpresaId
-                      AND Recibo IS NULL
-                      AND Estado = 0;
-                    """;
-                await using var markCmd = new SqlCommand(markSql, connection, transaction);
-                markCmd.Parameters.AddWithValue("@Recibo", recibo);
-                markCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                await markCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
 
-            // 6b. MANTENIMIENTO: marcar automáticamente todas las deudas pendientes del registro
-            if (string.Equals(grupo, "MANTENIMIENTO", StringComparison.OrdinalIgnoreCase))
+            var aplicaciones = await ResolverAplicacionesAsync(
+                connection, transaction, empresaId, tienda, reg, grupo, monto,
+                deudaIds, asignaciones, cancellationToken);
+
+            foreach (var (cuotaId, montoAplicado, saldoQueda) in aplicaciones)
             {
-                const string autoMarkMantSql = """
-                    UPDATE dbo.Movimiento
-                    SET Recibo = @Recibo, Estado = 1, FechaMod = GETDATE()
-                    WHERE EmpresaId = @EmpresaId
-                      AND Codigo    = @Tienda
-                      AND Reg       = @Reg
-                      AND Grupo     = 'MANTENIMIENTO'
-                      AND Op        = 'I'
-                      AND Recibo IS NULL
-                      AND ISNULL(Estado,0) = 0;
+                const string insertPagoCuotaSql = """
+                    INSERT INTO dbo.PagoCuota
+                        (EmpresaId, CuotaId, ReciboId, Recibo, Monto, Moneda, Fecha, Usuario, Anulado)
+                    VALUES
+                        (@EmpresaId, @CuotaId, @ReciboId, @Recibo, @Monto, @Moneda, GETDATE(), @Usuario, 0);
                     """;
-                await using var autoMarkCmd = new SqlCommand(autoMarkMantSql, connection, transaction);
-                autoMarkCmd.Parameters.AddWithValue("@Recibo", recibo);
-                autoMarkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                autoMarkCmd.Parameters.AddWithValue("@Tienda", tienda);
-                autoMarkCmd.Parameters.AddWithValue("@Reg", reg);
-                await autoMarkCmd.ExecuteNonQueryAsync(cancellationToken);
+                await using (var pcCmd = new SqlCommand(insertPagoCuotaSql, connection, transaction))
+                {
+                    pcCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    pcCmd.Parameters.AddWithValue("@CuotaId", cuotaId);
+                    pcCmd.Parameters.AddWithValue("@ReciboId", movimientoId);
+                    pcCmd.Parameters.AddWithValue("@Recibo", recibo);
+                    pcCmd.Parameters.AddWithValue("@Monto", montoAplicado);
+                    pcCmd.Parameters.AddWithValue("@Moneda", moneda.Trim().ToUpperInvariant());
+                    pcCmd.Parameters.AddWithValue("@Usuario", (object?)usuario ?? DBNull.Value);
+                    await pcCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                // Cuota totalmente cubierta → se cancela y deja de listarse como pendiente.
+                if (saldoQueda <= ToleranciaMonto)
+                {
+                    const string cancelarCuotaSql = """
+                        UPDATE dbo.Movimiento
+                        SET Recibo = @Recibo, Estado = 1, FechaMod = GETDATE()
+                        WHERE MovimientoId = @CuotaId AND EmpresaId = @EmpresaId;
+                        """;
+                    await using var cancelCmd = new SqlCommand(cancelarCuotaSql, connection, transaction);
+                    cancelCmd.Parameters.AddWithValue("@Recibo", recibo);
+                    cancelCmd.Parameters.AddWithValue("@CuotaId", cuotaId);
+                    cancelCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    await cancelCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
             }
 
             // 7. UPDATE SituacionActual + flags CANCELADO en Padron (con las cuotas ya marcadas)
@@ -223,6 +343,114 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             await transaction.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
+    private const decimal ToleranciaMonto = 0.005m;
+
+    private sealed record CuotaSaldo(int CuotaId, decimal Monto, decimal Pagado)
+    {
+        public decimal Saldo => Math.Max(0m, Monto - Pagado);
+    }
+
+    /// <summary>
+    /// Decide cuánto del cobro se aplica a cada cuota.
+    /// <para>· Con <paramref name="asignaciones"/>: respeta el importe indicado por el cajero para
+    /// cada cuota (limitado al saldo de esa cuota). Es lo que permite pagar 500 de una cuota de 1000.</para>
+    /// <para>· Sin asignaciones: reparte el importe cobrado entre las cuotas indicadas (o todas las
+    /// pendientes de la tienda) de la más antigua a la más nueva, dejando parcial la última que alcance.</para>
+    /// </summary>
+    private static async Task<List<(int CuotaId, decimal Monto, decimal SaldoQueda)>> ResolverAplicacionesAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        decimal montoCobrado,
+        IReadOnlyList<int>? deudaIds,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
+        CancellationToken cancellationToken)
+    {
+        var resultado = new List<(int, decimal, decimal)>();
+        if (montoCobrado <= 0) return resultado;
+
+        // Cuotas candidatas: las indicadas explícitamente o todas las pendientes de la tienda.
+        var idsExplicitos = asignaciones is { Count: > 0 }
+            ? asignaciones.Select(a => a.CuotaId).Distinct().ToList()
+            : (deudaIds?.Distinct().ToList() ?? []);
+
+        var filtro = idsExplicitos.Count > 0
+            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)})"
+            : "AND m.Codigo = @Tienda AND (@Reg IS NULL OR m.Reg = @Reg) AND m.Grupo = @Grupo";
+
+        var sql = $"""
+            SELECT m.MovimientoId,
+                   {string.Format(SqlMontoCuota, "m")} AS Monto,
+                   ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                           WHERE pc.EmpresaId = m.EmpresaId
+                             AND pc.CuotaId   = m.MovimientoId
+                             AND pc.Anulado   = 0), 0) AS Pagado
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Op        = 'I'
+              AND m.Serie IS NULL
+              AND m.Mes   IS NOT NULL
+              AND m.Recibo IS NULL
+              AND ISNULL(m.Estado, 0) = 0
+              {filtro}
+            ORDER BY m.FInicio, m.MovimientoId;
+            """;
+
+        var cuotas = new List<CuotaSaldo>();
+        await using (var cmd = new SqlCommand(sql, connection, transaction))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Tienda", tienda);
+            cmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
+            cmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+                cuotas.Add(new CuotaSaldo(r.GetInt32(0), r.GetDecimal(1), r.GetDecimal(2)));
+        }
+
+        if (cuotas.Count == 0) return resultado;
+
+        // a) Importes indicados por el usuario, uno por cuota.
+        if (asignaciones is { Count: > 0 })
+        {
+            var porId = cuotas.ToDictionary(c => c.CuotaId);
+            var acumulado = 0m;
+
+            foreach (var asignacion in asignaciones)
+            {
+                if (asignacion.Monto <= 0) continue;
+                if (!porId.TryGetValue(asignacion.CuotaId, out var cuota)) continue;
+
+                var aplicar = Math.Min(asignacion.Monto, cuota.Saldo);
+                if (aplicar <= 0) continue;
+
+                if (acumulado + aplicar > montoCobrado + ToleranciaMonto)
+                    throw new InvalidOperationException(
+                        "La suma de los importes asignados a las cuotas supera el monto del pago.");
+
+                acumulado += aplicar;
+                resultado.Add((cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
+            }
+            return resultado;
+        }
+
+        // b) Reparto automático de la cuota más antigua a la más nueva.
+        var restante = montoCobrado;
+        foreach (var cuota in cuotas)
+        {
+            if (restante <= ToleranciaMonto) break;
+            var aplicar = Math.Min(restante, cuota.Saldo);
+            if (aplicar <= 0) continue;
+            restante -= aplicar;
+            resultado.Add((cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
+        }
+        return resultado;
     }
 
     public async Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(
@@ -268,7 +496,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                    Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                    FInicio, FFinal, Usuario, Estado, FechaCreacion
             FROM dbo.Movimiento
-            WHERE EmpresaId = @EmpresaId AND Recibo = @Recibo;
+            WHERE EmpresaId = @EmpresaId AND Recibo = @Recibo
+            -- Las cuotas canceladas llevan el numero del recibo que las pago: el recibo real
+            -- es el que tiene Serie, y es el que debe devolverse (y anularse).
+            ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
             """;
 
         await using var connection = CreateConnection();
@@ -584,22 +815,31 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string grupo,
         CancellationToken cancellationToken = default)
     {
-        const string sql = """
-            SELECT MovimientoId, Fecha, FInicio, FFinal, MontoS, MontoD, UPPER(ISNULL(Moneda,'SOLES')), Mes, Anno
-            FROM dbo.Movimiento
-            WHERE EmpresaId = @EmpresaId
-              AND Codigo    = @Tienda
-              AND (@Reg IS NULL OR Reg = @Reg)
-              AND Grupo     = @Grupo
-              AND Recibo IS NULL
-              AND ISNULL(Estado, 0) = 0
-              AND Op = 'I'
-            ORDER BY FInicio, MovimientoId;
+        // Se devuelve además cuánto se ha pagado ya de cada cuota (pagos parciales) para
+        // que Cobranzas muestre el saldo real pendiente de cada mes.
+        var sql = $"""
+            SELECT m.MovimientoId, m.Fecha, m.FInicio, m.FFinal, m.MontoS, m.MontoD,
+                   UPPER(ISNULL(m.Moneda,'SOLES')), m.Mes, m.Anno,
+                   {string.Format(SqlMontoCuota, "m")} AS Monto,
+                   ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                           WHERE pc.EmpresaId = m.EmpresaId
+                             AND pc.CuotaId   = m.MovimientoId
+                             AND pc.Anulado   = 0), 0) AS Pagado
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Codigo    = @Tienda
+              AND (@Reg IS NULL OR m.Reg = @Reg)
+              AND m.Grupo     = @Grupo
+              AND m.Recibo IS NULL
+              AND ISNULL(m.Estado, 0) = 0
+              AND m.Op = 'I'
+            ORDER BY m.FInicio, m.MovimientoId;
             """;
 
         var items = new List<GaleriaApi.Domain.Entities.DeudaPendiente>();
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await AsegurarPagoCuotaAsync(connection, null, cancellationToken);
         await using var cmd = new SqlCommand(sql, connection);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Tienda", tienda);
@@ -618,8 +858,132 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 MontoD:       r.IsDBNull(5) ? null : r.GetDecimal(5),
                 Moneda:       r.GetString(6),
                 Mes:          r.IsDBNull(7) ? null : (int.TryParse(r.GetString(7), out var mes) ? mes : (int?)null),
-                Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null)
+                Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null),
+                Monto:        r.IsDBNull(9)  ? 0m : r.GetDecimal(9),
+                Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10)
             ));
+        }
+        return items;
+    }
+
+    /// <summary>
+    /// Todas las cuotas del contrato (pendientes, parciales y canceladas) con su saldo y los
+    /// pagos que las cubrieron. Alimenta el historial que se imprime en el recibo del cliente.
+    /// </summary>
+    public async Task<IReadOnlyList<CuotaEstado>> ObtenerCuotasEstadoAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        var sql = $"""
+            SELECT m.MovimientoId, m.Fecha, m.FInicio, m.FFinal, m.Mes, m.Anno,
+                   UPPER(ISNULL(m.Moneda,'SOLES')) AS Moneda,
+                   {string.Format(SqlMontoCuota, "m")} AS Monto,
+                   ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                           WHERE pc.EmpresaId = m.EmpresaId
+                             AND pc.CuotaId   = m.MovimientoId
+                             AND pc.Anulado   = 0), 0) AS Pagado,
+                   ISNULL(m.Estado, 0) AS Cancelada,
+                   m.Recibo, m.FechaMod
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Codigo    = @Tienda
+              AND (@Reg IS NULL OR m.Reg = @Reg)
+              AND m.Grupo     = @Grupo
+              AND m.Op        = 'I'
+              AND m.Serie IS NULL
+              AND m.Mes   IS NOT NULL
+            ORDER BY m.FInicio, m.MovimientoId;
+
+            SELECT pc.CuotaId, pc.Recibo, pc.Fecha, pc.Monto, pc.Usuario
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId
+              AND pc.Anulado   = 0
+              AND m.Codigo     = @Tienda
+              AND (@Reg IS NULL OR m.Reg = @Reg)
+              AND m.Grupo      = @Grupo
+            ORDER BY pc.Fecha, pc.PagoCuotaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await AsegurarPagoCuotaAsync(connection, null, cancellationToken);
+        await using var cmd = new SqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda);
+        cmd.Parameters.AddWithValue("@Reg", reg.HasValue && reg.Value > 0 ? (object)reg.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
+
+        var cabeceras = new List<(int Id, DateTime Fecha, DateTime? FInicio, DateTime? FFinal,
+                                  int? Mes, int? Anno, string Moneda, decimal Monto, decimal Pagado,
+                                  bool Cancelada, string? Recibo, DateTime? FechaMod)>();
+        var pagosPorCuota = new Dictionary<int, List<CuotaPago>>();
+
+        await using (var r = await cmd.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await r.ReadAsync(cancellationToken))
+            {
+                cabeceras.Add((
+                    r.GetInt32(0),
+                    r.GetDateTime(1),
+                    r.IsDBNull(2) ? null : r.GetDateTime(2),
+                    r.IsDBNull(3) ? null : r.GetDateTime(3),
+                    r.IsDBNull(4) ? null : (int.TryParse(r.GetString(4), out var mes) ? mes : (int?)null),
+                    r.IsDBNull(5) ? null : (int.TryParse(r.GetValue(5)?.ToString(), out var anno) ? anno : (int?)null),
+                    r.GetString(6),
+                    r.IsDBNull(7) ? 0m : r.GetDecimal(7),
+                    r.IsDBNull(8) ? 0m : r.GetDecimal(8),
+                    !r.IsDBNull(9) && r.GetBoolean(9),
+                    r.IsDBNull(10) ? null : r.GetString(10).Trim(),
+                    r.IsDBNull(11) ? null : r.GetDateTime(11)));
+            }
+
+            if (await r.NextResultAsync(cancellationToken))
+            {
+                while (await r.ReadAsync(cancellationToken))
+                {
+                    var cuotaId = r.GetInt32(0);
+                    if (!pagosPorCuota.TryGetValue(cuotaId, out var lista))
+                        pagosPorCuota[cuotaId] = lista = [];
+                    lista.Add(new CuotaPago(
+                        Recibo:  r.IsDBNull(1) ? null : r.GetString(1).Trim(),
+                        Fecha:   r.GetDateTime(2),
+                        Monto:   r.GetDecimal(3),
+                        Usuario: r.IsDBNull(4) ? null : r.GetString(4)));
+                }
+            }
+        }
+
+        var items = new List<CuotaEstado>(cabeceras.Count);
+        foreach (var c in cabeceras)
+        {
+            var pagos = pagosPorCuota.TryGetValue(c.Id, out var lista) ? lista : [];
+
+            // Cuotas canceladas antes de existir el detalle de pagos: se muestran como
+            // pagadas por completo con el recibo que las canceló.
+            var pagado = c.Pagado;
+            if (pagos.Count == 0 && c.Cancelada)
+            {
+                pagado = c.Monto;
+                pagos  = [new CuotaPago(c.Recibo, c.FechaMod ?? c.Fecha, c.Monto, null)];
+            }
+
+            items.Add(new CuotaEstado(
+                MovimientoId: c.Id,
+                Fecha:        c.Fecha,
+                FInicio:      c.FInicio,
+                FFinal:       c.FFinal,
+                Mes:          c.Mes,
+                Anno:         c.Anno,
+                Moneda:       c.Moneda,
+                Monto:        c.Monto,
+                Pagado:       pagado,
+                Cancelada:    c.Cancelada,
+                Recibo:       c.Recibo,
+                Pagos:        pagos));
         }
         return items;
     }
@@ -862,9 +1226,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string grupo,
         CancellationToken cancellationToken = default)
     {
-        // 'ALQUILER' in CtaCte.Grupo; filter fecha según grupo
-        const string sql = """
-            -- Cargos de CTA_CTE (Op='E')
+        // Tres bloques: cargos heredados de CtaCte, cargos generados por el sistema web
+        // (cuotas) y pagos (recibos válidos). Antes todos los movimientos Op='I' se listaban
+        // como "PAGO RECIBIDO", con lo que las cuotas por cobrar y los recibos anulados
+        // aparecían como si fueran abonos.
+        var sql = $"""
+            -- Cargos heredados de CTA_CTE (Op='E')
             SELECT
                 'E'                                                                AS Op,
                 cc.Puesto                                                          AS Tienda,
@@ -887,19 +1254,33 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND LTRIM(RTRIM(cc.Puesto)) = @Tienda
               AND (@Reg <= 0 OR cc.Reg = @Reg)
               AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo
+              -- El mismo cargo puede estar en CtaCte y como cuota: se muestra una sola vez.
+              AND NOT EXISTS (
+                    SELECT 1 FROM dbo.Movimiento mc
+                    WHERE mc.EmpresaId = cc.EmpresaId
+                      AND LTRIM(RTRIM(mc.Codigo)) = LTRIM(RTRIM(cc.Puesto))
+                      AND mc.Reg   = cc.Reg
+                      AND mc.Op    = 'I'
+                      AND mc.Serie IS NULL
+                      AND mc.Mes   IS NOT NULL
+                      AND UPPER(LTRIM(RTRIM(ISNULL(mc.Grupo,'')))) = UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,''))))
+                      AND mc.Anno  = cc.Anno
+                      AND TRY_CAST(mc.Mes AS int) = TRY_CAST(cc.Mes AS int))
 
             UNION ALL
 
-            -- Cobros de Movimiento (Op='I')
+            -- Cargos generados por el sistema web: cuotas mensuales (Op='E')
             SELECT
-                'S'                                          AS Op,
+                'E'                                          AS Op,
                 m.Codigo                                     AS Tienda,
                 m.Recibo,
-                m.Fecha,
-                'PAGO RECIBIDO'                              AS Concepto,
+                ISNULL(m.FInicio, m.Fecha)                   AS Fecha,
+                LTRIM(RTRIM(ISNULL(m.Concepto, 'CUOTA'))) +
+                    ' (' + ISNULL(LTRIM(RTRIM(m.Mes)), '') + '/' +
+                    ISNULL(CAST(m.Anno AS varchar(4)), '') + ')' AS Concepto,
                 TRY_CAST(m.Mes AS INT)                       AS Mes,
                 m.Anno                                       AS Anno,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))      AS Monto,
+                {string.Format(SqlMontoCuota, "m")}          AS Monto,
                 m.Moneda,
                 m.Piso,
                 m.FInicio,
@@ -908,7 +1289,36 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             WHERE m.EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(m.Codigo)) = @Tienda
               AND (@Reg <= 0 OR m.Reg = @Reg)
-              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo              AND m.Op = 'I'
+              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
+              AND m.Op = 'I'
+              AND m.Serie IS NULL
+              AND m.Mes   IS NOT NULL
+
+            UNION ALL
+
+            -- Pagos: solo recibos válidos (no anulados)
+            SELECT
+                'S'                                          AS Op,
+                m.Codigo                                     AS Tienda,
+                m.Recibo,
+                m.Fecha,
+                'PAGO RECIBIDO'                              AS Concepto,
+                TRY_CAST(m.Mes AS INT)                       AS Mes,
+                m.Anno                                       AS Anno,
+                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))        AS Monto,
+                m.Moneda,
+                m.Piso,
+                m.FInicio,
+                m.FFinal
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(m.Codigo)) = @Tienda
+              AND (@Reg <= 0 OR m.Reg = @Reg)
+              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
+              AND m.Op = 'I'
+              AND m.Serie IS NOT NULL
+              AND ISNULL(m.Estado, 0) = 1
+              AND m.FechaAnu IS NULL
             ORDER BY Fecha ASC, Op DESC;
             """;
 
@@ -1320,10 +1730,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     }
 
     /// <summary>
-    /// Equivalente al botón DEUDORES del FoxPro Cuenta Corriente.
-    /// Cargos: dbo.CtaCte WHERE FFinal &lt; hoy [AND grupo = @Grupo si no vacío].
-    /// Pagos:  dbo.Movimiento sin filtro de grupo (igual que FoxPro).
-    /// Solo incluye tiendas activas (Padron.Activo &lt;&gt; 'N').
+    /// Tiendas con deuda pendiente (botón DEUDORES del FoxPro Cuenta Corriente).
+    /// <para>La deuda tiene dos orígenes que no se solapan:</para>
+    /// <para>· Cargos heredados de <c>dbo.CtaCte</c> ya vencidos, menos la parte de los cobros
+    /// que no se aplicó a ninguna cuota.</para>
+    /// <para>· Saldo de las cuotas generadas por el sistema web (<c>dbo.Movimiento</c> sin Serie),
+    /// descontando los pagos parciales ya registrados.</para>
+    /// <para>Antes solo se miraba CtaCte y se restaban todos los movimientos de ingreso
+    /// (incluidas las cuotas), por lo que el alquiler impago del sistema web no aparecía.</para>
     /// </summary>
     public async Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
         int empresaId,
@@ -1333,60 +1747,117 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         bool filtrarGrupo = !string.IsNullOrWhiteSpace(grupo);
         string grupoUp    = filtrarGrupo ? grupo.Trim().ToUpperInvariant() : string.Empty;
 
-        // FFinal puede ser NULL en registros de mantenimiento generados desde el web;
-        // en ese caso se usa FechaVen como fecha de corte.
-        string sql = """
-            WITH Debts AS (
+        var filtroGrupoCtaCte = filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo\n" : "";
+        var filtroGrupoMov    = filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(m.Grupo)))  = @Grupo\n" : "";
+
+        var sql = $"""
+            WITH Cargos AS (
                 SELECT
                     LTRIM(RTRIM(cc.Puesto))                                            AS Puesto,
                     cc.Reg,
-                    LTRIM(RTRIM(cc.Piso))                                              AS Piso,
+                    MAX(LTRIM(RTRIM(cc.Piso)))                                         AS Piso,
                     MAX(LTRIM(RTRIM(cc.Nombre)))                                       AS Nombre,
-                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(cc.Moneda))) IN ('SOLES','MN')
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(cc.Moneda,'MN')))) IN ('SOLES','MN','S/','PEN')
                              THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaSoles,
-                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(cc.Moneda))) IN ('DOLARES','ME','DOLAR')
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(cc.Moneda,'MN')))) IN ('DOLARES','ME','DOLAR','USD')
                              THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaDolares
                 FROM dbo.CtaCte cc
                 WHERE cc.EmpresaId = @EmpresaId
                   AND ISNULL(cc.FFinal, cc.FechaVen) < CAST(GETDATE() AS date)
-            """ + (filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo\n" : "") + """
-                GROUP BY LTRIM(RTRIM(cc.Puesto)), cc.Reg, LTRIM(RTRIM(cc.Piso))
+                  -- La generación de mantenimiento del sistema web escribe el mismo cargo en
+                  -- CtaCte y como cuota en Movimiento: se cuenta una sola vez (manda la cuota,
+                  -- que es la que lleva el detalle de pagos).
+                  AND NOT EXISTS (
+                        SELECT 1 FROM dbo.Movimiento mc
+                        WHERE mc.EmpresaId = cc.EmpresaId
+                          AND LTRIM(RTRIM(mc.Codigo)) = LTRIM(RTRIM(cc.Puesto))
+                          AND mc.Reg   = cc.Reg
+                          AND mc.Op    = 'I'
+                          AND mc.Serie IS NULL
+                          AND mc.Mes   IS NOT NULL
+                          AND UPPER(LTRIM(RTRIM(ISNULL(mc.Grupo,'')))) = UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,''))))
+                          AND mc.Anno  = cc.Anno
+                          AND TRY_CAST(mc.Mes AS int) = TRY_CAST(cc.Mes AS int))
+            {filtroGrupoCtaCte}    GROUP BY LTRIM(RTRIM(cc.Puesto)), cc.Reg
             ),
-            Payments AS (
+            PagosLibres AS (
+                -- Parte de cada recibo que no se aplicó a una cuota: es lo que amortiza los
+                -- cargos antiguos de CtaCte. Lo aplicado a cuotas ya está neteado en su saldo.
                 SELECT
-                    LTRIM(RTRIM(m.Codigo))                                             AS Puesto,
+                    LTRIM(RTRIM(m.Codigo)) AS Puesto,
                     m.Reg,
-                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('SOLES','MN')
-                             THEN ISNULL(m.MontoS, 0) ELSE 0 END)                     AS PagoSoles,
-                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(m.Moneda))) IN ('DOLARES','ME','DOLAR')
-                             THEN ISNULL(m.MontoD, 0) ELSE 0 END)                     AS PagoDolares
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('SOLES','MN','S/','PEN')
+                             THEN ISNULL(m.MontoS, 0) - ISNULL(a.Asignado, 0) ELSE 0 END) AS PagoSoles,
+                    SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('DOLARES','ME','DOLAR','USD')
+                             THEN ISNULL(m.MontoD, 0) - ISNULL(a.Asignado, 0) ELSE 0 END) AS PagoDolares
                 FROM dbo.Movimiento m
+                OUTER APPLY (
+                    SELECT SUM(pc.Monto) AS Asignado
+                    FROM dbo.PagoCuota pc
+                    WHERE pc.EmpresaId = m.EmpresaId AND pc.ReciboId = m.MovimientoId AND pc.Anulado = 0
+                ) a
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Op = 'I'
-            """ + (filtrarGrupo ? "  AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo\n" : "") + """
-                GROUP BY LTRIM(RTRIM(m.Codigo)), m.Reg
+                  AND m.Serie IS NOT NULL
+                  AND ISNULL(m.Estado, 0) = 1
+            {filtroGrupoMov}    GROUP BY LTRIM(RTRIM(m.Codigo)), m.Reg
+            ),
+            Cuotas AS (
+                SELECT x.Puesto, x.Reg,
+                       SUM(CASE WHEN x.EsSoles = 1 THEN x.Saldo ELSE 0 END) AS CuotaSoles,
+                       SUM(CASE WHEN x.EsSoles = 0 THEN x.Saldo ELSE 0 END) AS CuotaDolares
+                FROM (
+                    SELECT LTRIM(RTRIM(m.Codigo)) AS Puesto,
+                           m.Reg,
+                           CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('SOLES','MN','S/','PEN')
+                                THEN 1 ELSE 0 END AS EsSoles,
+                           {string.Format(SqlMontoCuota, "m")} - ISNULL(p.Pagado, 0) AS Saldo
+                    FROM dbo.Movimiento m
+                    OUTER APPLY (
+                        SELECT SUM(pc.Monto) AS Pagado
+                        FROM dbo.PagoCuota pc
+                        WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId AND pc.Anulado = 0
+                    ) p
+                    WHERE m.EmpresaId = @EmpresaId
+                      AND m.Op = 'I'
+                      AND m.Serie IS NULL
+                      AND m.Mes   IS NOT NULL
+                      AND m.Recibo IS NULL
+                      AND ISNULL(m.Estado, 0) = 0
+            {filtroGrupoMov}    ) x
+                GROUP BY x.Puesto, x.Reg
+            ),
+            Claves AS (
+                SELECT Puesto, Reg FROM Cargos
+                UNION
+                SELECT Puesto, Reg FROM Cuotas
             )
             SELECT
-                d.Puesto,
-                d.Piso,
-                d.Nombre,
-                d.DeudaSoles   - ISNULL(p.PagoSoles,   0) AS Soles,
-                d.DeudaDolares - ISNULL(p.PagoDolares,  0) AS Dolares
-            FROM Debts d
+                k.Puesto,
+                ISNULL(NULLIF(c.Piso, ''), ISNULL(pad.PisoTexto, ''))                       AS Piso,
+                ISNULL(NULLIF(LTRIM(RTRIM(inq.Nombre)), ''),
+                       ISNULL(NULLIF(c.Nombre, ''), pad.Nombre))                            AS Nombre,
+                ISNULL(c.DeudaSoles,   0) - ISNULL(pl.PagoSoles,   0) + ISNULL(q.CuotaSoles,   0) AS Soles,
+                ISNULL(c.DeudaDolares, 0) - ISNULL(pl.PagoDolares, 0) + ISNULL(q.CuotaDolares, 0) AS Dolares
+            FROM Claves k
             JOIN dbo.PadronActivo pad
               ON pad.EmpresaId = @EmpresaId
-             AND LTRIM(RTRIM(pad.Puesto)) = d.Puesto
-             AND pad.Reg = d.Reg
-            LEFT JOIN Payments p
-              ON p.Puesto = d.Puesto AND p.Reg = d.Reg
-            WHERE (d.DeudaSoles   - ISNULL(p.PagoSoles,   0)) > 0
-               OR (d.DeudaDolares - ISNULL(p.PagoDolares,  0)) > 0
-            ORDER BY d.Puesto;
+             AND LTRIM(RTRIM(pad.Puesto)) = k.Puesto
+             AND pad.Reg = k.Reg
+             AND ISNULL(pad.Activo, 'S') <> 'N'
+            LEFT JOIN dbo.Inquilino inq ON inq.InquilinoId = pad.InquilinoId
+            LEFT JOIN Cargos      c  ON c.Puesto  = k.Puesto AND c.Reg  = k.Reg
+            LEFT JOIN Cuotas      q  ON q.Puesto  = k.Puesto AND q.Reg  = k.Reg
+            LEFT JOIN PagosLibres pl ON pl.Puesto = k.Puesto AND pl.Reg = k.Reg
+            WHERE (ISNULL(c.DeudaSoles,   0) - ISNULL(pl.PagoSoles,   0) + ISNULL(q.CuotaSoles,   0)) > 0
+               OR (ISNULL(c.DeudaDolares, 0) - ISNULL(pl.PagoDolares, 0) + ISNULL(q.CuotaDolares, 0)) > 0
+            ORDER BY k.Puesto;
             """;
 
         var items = new List<DeudorItem>();
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await AsegurarPagoCuotaAsync(connection, null, cancellationToken);
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         if (filtrarGrupo)
@@ -1425,7 +1896,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                        Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                        FInicio, FFinal, Usuario, Estado, FechaCreacion
                 FROM dbo.Movimiento
-                WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo;
+                WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo
+                ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
                 """;
 
             await using var selectCmd = new SqlCommand(selectSql, connection, transaction);
@@ -1450,13 +1922,45 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 UPDATE dbo.Movimiento
                 SET Estado   = 0,
                     FechaAnu = CAST(GETDATE() AS DATE)
-                WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo AND Estado = 1;
+                WHERE EmpresaId = @EmpresaId AND MovimientoId = @MovimientoId AND Estado = 1;
                 """;
 
             await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
             updateCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-            updateCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+            updateCmd.Parameters.AddWithValue("@MovimientoId", mov.MovimientoId);
             await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+
+            // 2b. Deshacer la aplicación del cobro sobre las cuotas: se anulan sus
+            //     asignaciones y vuelven a quedar pendientes las cuotas que recuperan saldo
+            //     (antes la cuota seguía marcada como pagada tras anular el recibo).
+            await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
+
+            var revertirCuotasSql = $"""
+                UPDATE dbo.PagoCuota
+                SET Anulado = 1, FechaAnu = GETDATE()
+                WHERE EmpresaId = @EmpresaId AND ReciboId = @ReciboId AND Anulado = 0;
+
+                UPDATE m
+                SET m.Estado = 0, m.Recibo = NULL, m.FechaMod = GETDATE()
+                FROM dbo.Movimiento m
+                WHERE m.EmpresaId = @EmpresaId
+                  AND m.Serie IS NULL
+                  AND m.Mes   IS NOT NULL
+                  AND LTRIM(RTRIM(ISNULL(m.Recibo, ''))) = @Recibo
+                  AND ({string.Format(SqlMontoCuota, "m")}
+                       - ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                                 WHERE pc.EmpresaId = m.EmpresaId
+                                   AND pc.CuotaId   = m.MovimientoId
+                                   AND pc.Anulado   = 0), 0)) > 0.005;
+                """;
+
+            await using (var revCuotasCmd = new SqlCommand(revertirCuotasSql, connection, transaction))
+            {
+                revCuotasCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                revCuotasCmd.Parameters.AddWithValue("@ReciboId", mov.MovimientoId);
+                revCuotasCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+                await revCuotasCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
 
             // 3. Revertir SituacionActual solo para cobros (Op='I')
             if (string.Equals(mov.Op, "I", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(mov.Codigo))

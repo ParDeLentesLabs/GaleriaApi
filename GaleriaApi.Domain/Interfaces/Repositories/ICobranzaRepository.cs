@@ -26,12 +26,24 @@ public interface ICobranzaRepository
         DateTime? fechaMod,
         string usuario,
         IReadOnlyList<int>? deudaIds = null,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deudas mensuales pendientes de cobro (Movimiento con Recibo IS NULL, Estado=0, Op='I').
+    /// Incluye lo ya pagado de cada cuota, para mostrar su saldo cuando hubo pagos parciales.
     /// </summary>
     Task<IReadOnlyList<DeudaPendiente>> ObtenerDeudasPendientesAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cuotas del contrato con su saldo y los pagos que las cubrieron (incluye parciales).
+    /// </summary>
+    Task<IReadOnlyList<CuotaEstado>> ObtenerCuotasEstadoAsync(
         int empresaId,
         string tienda,
         int? reg,

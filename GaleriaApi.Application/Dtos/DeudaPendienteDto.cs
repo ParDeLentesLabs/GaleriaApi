@@ -1,5 +1,9 @@
 namespace GaleriaApi.Application.Dtos;
 
+/// <summary>
+/// Cuota pendiente de cobro. <c>Monto</c> es el importe de la cuota, <c>Pagado</c> lo ya
+/// cobrado en pagos parciales previos y <c>Saldo</c> lo que falta.
+/// </summary>
 public sealed record DeudaPendienteDto(
     int MovimientoId,
     DateTime Fecha,
@@ -9,5 +13,8 @@ public sealed record DeudaPendienteDto(
     decimal? MontoD,
     string Moneda,
     int? Mes,
-    int? Anno
+    int? Anno,
+    decimal Monto,
+    decimal Pagado,
+    decimal Saldo
 );
