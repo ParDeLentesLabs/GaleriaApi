@@ -62,6 +62,17 @@ public sealed class ImpuestosController : ControllerBase
         catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
+    [HttpPost("periodos/{periodoId:int}/reabrir")]
+    public async Task<ActionResult<PeriodoImpuestoDto>> ReabrirPeriodo(int periodoId, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            return Ok(await _service.ReabrirPeriodoAsync(periodoId, empresaId, ct));
+        }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
     [HttpPost("periodos/cargar-historicos")]
     public async Task<ActionResult<CargarHistoricosResultadoDto>> CargarHistoricos(CancellationToken ct)
     {

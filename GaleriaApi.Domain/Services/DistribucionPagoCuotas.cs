@@ -1,0 +1,80 @@
+using GaleriaApi.Domain.Entities;
+
+namespace GaleriaApi.Domain.Services;
+
+/// <summary>Cuota pendiente con lo que ya se le pagó.</summary>
+public sealed record CuotaSaldo(int CuotaId, decimal Monto, decimal Pagado)
+{
+    /// <summary>Lo que falta cobrar de la cuota.</summary>
+    public decimal Saldo => Math.Max(0m, Monto - Pagado);
+}
+
+/// <summary>Importe que un cobro aplica a una cuota y el saldo que le queda después.</summary>
+public sealed record AplicacionCuota(int CuotaId, decimal Monto, decimal SaldoQueda);
+
+/// <summary>
+/// Reparte el importe de un cobro entre las cuotas pendientes.
+/// <para>Se mantiene aparte del repositorio para poder probar la regla sin base de datos:
+/// es el corazón de los pagos parciales y de ella dependen el saldo por cuota, el recibo del
+/// cliente y el reporte de deudores.</para>
+/// </summary>
+public static class DistribucionPagoCuotas
+{
+    /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
+    public const decimal Tolerancia = 0.005m;
+
+    /// <summary>
+    /// <para>Con <paramref name="asignaciones"/> respeta el importe que el cajero indicó para cada
+    /// cuota, limitado al saldo de esa cuota. Es lo que permite pagar 500 de una cuota de 1000.</para>
+    /// <para>Sin asignaciones reparte el importe de la cuota más antigua a la más nueva y deja
+    /// parcial la última que alcance.</para>
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Si la suma de los importes asignados supera el monto cobrado.
+    /// </exception>
+    public static IReadOnlyList<AplicacionCuota> Distribuir(
+        IReadOnlyList<CuotaSaldo> cuotas,
+        decimal montoCobrado,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null)
+    {
+        var resultado = new List<AplicacionCuota>();
+        if (montoCobrado <= 0 || cuotas is null || cuotas.Count == 0) return resultado;
+
+        // a) Importes indicados por el usuario, uno por cuota.
+        if (asignaciones is { Count: > 0 })
+        {
+            var porId = new Dictionary<int, CuotaSaldo>();
+            foreach (var c in cuotas) porId[c.CuotaId] = c;
+
+            var acumulado = 0m;
+            foreach (var asignacion in asignaciones)
+            {
+                if (asignacion.Monto <= 0) continue;
+                if (!porId.TryGetValue(asignacion.CuotaId, out var cuota)) continue;
+
+                var aplicar = Math.Min(asignacion.Monto, cuota.Saldo);
+                if (aplicar <= 0) continue;
+
+                if (acumulado + aplicar > montoCobrado + Tolerancia)
+                    throw new InvalidOperationException(
+                        "La suma de los importes asignados a las cuotas supera el monto del pago.");
+
+                acumulado += aplicar;
+                resultado.Add(new AplicacionCuota(cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
+            }
+            return resultado;
+        }
+
+        // b) Reparto automático: de la cuota más antigua a la más nueva.
+        var restante = montoCobrado;
+        foreach (var cuota in cuotas)
+        {
+            if (restante <= Tolerancia) break;
+            var aplicar = Math.Min(restante, cuota.Saldo);
+            if (aplicar <= 0) continue;
+            restante -= aplicar;
+            resultado.Add(new AplicacionCuota(cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
+        }
+        return resultado;
+    }
+}

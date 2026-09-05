@@ -1,5 +1,6 @@
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
@@ -346,12 +347,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     }
 
     /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
-    private const decimal ToleranciaMonto = 0.005m;
-
-    private sealed record CuotaSaldo(int CuotaId, decimal Monto, decimal Pagado)
-    {
-        public decimal Saldo => Math.Max(0m, Monto - Pagado);
-    }
+    private const decimal ToleranciaMonto = DistribucionPagoCuotas.Tolerancia;
 
     /// <summary>
     /// Decide cuánto del cobro se aplica a cada cuota.
@@ -360,7 +356,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     /// <para>· Sin asignaciones: reparte el importe cobrado entre las cuotas indicadas (o todas las
     /// pendientes de la tienda) de la más antigua a la más nueva, dejando parcial la última que alcance.</para>
     /// </summary>
-    private static async Task<List<(int CuotaId, decimal Monto, decimal SaldoQueda)>> ResolverAplicacionesAsync(
+    /// <summary>
+    /// Lee las cuotas candidatas y delega el reparto en <see cref="DistribucionPagoCuotas"/>,
+    /// que es la regla probada aparte.
+    /// </summary>
+    private static async Task<IReadOnlyList<AplicacionCuota>> ResolverAplicacionesAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         int empresaId,
@@ -372,8 +372,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
         CancellationToken cancellationToken)
     {
-        var resultado = new List<(int, decimal, decimal)>();
-        if (montoCobrado <= 0) return resultado;
+        if (montoCobrado <= 0) return [];
 
         // Cuotas candidatas: las indicadas explícitamente o todas las pendientes de la tienda.
         var idsExplicitos = asignaciones is { Count: > 0 }
@@ -414,43 +413,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 cuotas.Add(new CuotaSaldo(r.GetInt32(0), r.GetDecimal(1), r.GetDecimal(2)));
         }
 
-        if (cuotas.Count == 0) return resultado;
-
-        // a) Importes indicados por el usuario, uno por cuota.
-        if (asignaciones is { Count: > 0 })
-        {
-            var porId = cuotas.ToDictionary(c => c.CuotaId);
-            var acumulado = 0m;
-
-            foreach (var asignacion in asignaciones)
-            {
-                if (asignacion.Monto <= 0) continue;
-                if (!porId.TryGetValue(asignacion.CuotaId, out var cuota)) continue;
-
-                var aplicar = Math.Min(asignacion.Monto, cuota.Saldo);
-                if (aplicar <= 0) continue;
-
-                if (acumulado + aplicar > montoCobrado + ToleranciaMonto)
-                    throw new InvalidOperationException(
-                        "La suma de los importes asignados a las cuotas supera el monto del pago.");
-
-                acumulado += aplicar;
-                resultado.Add((cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
-            }
-            return resultado;
-        }
-
-        // b) Reparto automático de la cuota más antigua a la más nueva.
-        var restante = montoCobrado;
-        foreach (var cuota in cuotas)
-        {
-            if (restante <= ToleranciaMonto) break;
-            var aplicar = Math.Min(restante, cuota.Saldo);
-            if (aplicar <= 0) continue;
-            restante -= aplicar;
-            resultado.Add((cuota.CuotaId, aplicar, cuota.Saldo - aplicar));
-        }
-        return resultado;
+        return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones);
     }
 
     public async Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(

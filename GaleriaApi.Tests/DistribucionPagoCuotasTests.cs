@@ -1,0 +1,133 @@
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Services;
+using Xunit;
+
+namespace GaleriaApi.Tests;
+
+/// <summary>
+/// Regla de reparto de un cobro entre las cuotas. Es la base de los pagos parciales:
+/// de ella dependen el saldo por cuota, el historial del recibo y el reporte de deudores.
+/// </summary>
+public sealed class DistribucionPagoCuotasTests
+{
+    private static CuotaSaldo Cuota(int id, decimal monto, decimal pagado = 0) => new(id, monto, pagado);
+
+    [Fact]
+    public void PagoParcial_DejaLaCuotaConSaldo()
+    {
+        var cuotas = new[] { Cuota(1, 1000m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m,
+            [new PagoCuotaAsignacion(1, 500m)]);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(1, aplicacion.CuotaId);
+        Assert.Equal(500m, aplicacion.Monto);
+        Assert.Equal(500m, aplicacion.SaldoQueda);
+    }
+
+    [Fact]
+    public void SegundoPagoParcial_CancelaLaCuota()
+    {
+        // La cuota ya tiene 500 cobrados de un pago anterior.
+        var cuotas = new[] { Cuota(1, 1000m, pagado: 500m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m,
+            [new PagoCuotaAsignacion(1, 500m)]);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(500m, aplicacion.Monto);
+        Assert.Equal(0m, aplicacion.SaldoQueda);
+    }
+
+    [Fact]
+    public void NoAplicaMasQueElSaldoDeLaCuota()
+    {
+        var cuotas = new[] { Cuota(1, 1000m, pagado: 800m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m,
+            [new PagoCuotaAsignacion(1, 500m)]);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(200m, aplicacion.Monto);
+        Assert.Equal(0m, aplicacion.SaldoQueda);
+    }
+
+    [Fact]
+    public void AsignarMasQueElMontoCobrado_Falla()
+    {
+        var cuotas = new[] { Cuota(1, 1000m), Cuota(2, 1000m) };
+
+        Assert.Throws<InvalidOperationException>(() =>
+            DistribucionPagoCuotas.Distribuir(cuotas, 500m,
+                [new PagoCuotaAsignacion(1, 400m), new PagoCuotaAsignacion(2, 400m)]));
+    }
+
+    [Fact]
+    public void SinDetalle_RepartePorAntiguedadYDejaParcialLaUltima()
+    {
+        var cuotas = new[] { Cuota(1, 600m), Cuota(2, 600m), Cuota(3, 600m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 900m);
+
+        Assert.Equal(2, r.Count);
+        Assert.Equal((1, 600m, 0m), (r[0].CuotaId, r[0].Monto, r[0].SaldoQueda));
+        Assert.Equal((2, 300m, 300m), (r[1].CuotaId, r[1].Monto, r[1].SaldoQueda));
+    }
+
+    [Fact]
+    public void PagarVariasCuotasALaVez_UnaCompletaYOtraParcial()
+    {
+        var cuotas = new[] { Cuota(1, 1000m, pagado: 500m), Cuota(2, 1000m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 1000m,
+            [new PagoCuotaAsignacion(1, 500m), new PagoCuotaAsignacion(2, 500m)]);
+
+        Assert.Equal(2, r.Count);
+        Assert.Equal(0m, r[0].SaldoQueda);    // se cancela la que estaba a medias
+        Assert.Equal(500m, r[1].SaldoQueda);  // la del mes siguiente queda parcial
+    }
+
+    [Fact]
+    public void MontoCeroONegativo_NoAplicaNada()
+    {
+        var cuotas = new[] { Cuota(1, 1000m) };
+
+        Assert.Empty(DistribucionPagoCuotas.Distribuir(cuotas, 0m));
+        Assert.Empty(DistribucionPagoCuotas.Distribuir(cuotas, -100m));
+    }
+
+    [Fact]
+    public void CuotasYaCanceladas_NoRecibenImporte()
+    {
+        var cuotas = new[] { Cuota(1, 500m, pagado: 500m), Cuota(2, 500m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(2, aplicacion.CuotaId);
+    }
+
+    [Fact]
+    public void ImporteMayorQueLaDeuda_SoloAplicaLoQueSeDebe()
+    {
+        var cuotas = new[] { Cuota(1, 300m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 1000m);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(300m, aplicacion.Monto);
+        Assert.Equal(0m, aplicacion.SaldoQueda);
+    }
+
+    [Fact]
+    public void CuotaDesconocida_SeIgnora()
+    {
+        var cuotas = new[] { Cuota(1, 500m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m,
+            [new PagoCuotaAsignacion(99, 500m)]);
+
+        Assert.Empty(r);
+    }
+}

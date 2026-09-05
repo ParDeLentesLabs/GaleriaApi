@@ -4,5 +4,5 @@ namespace GaleriaApi.Application.Interfaces;
 
 public interface ISaludSistemaService
 {
-    Task<SaludSistemaDto> ObtenerAsync(CancellationToken ct = default);
+    Task<SaludSistemaDto> ObtenerAsync(int empresaId, CancellationToken ct = default);
 }

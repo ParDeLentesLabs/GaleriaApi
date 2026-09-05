@@ -29,8 +29,11 @@ public sealed class DeudasController : ControllerBase
 
         try
         {
-            var count = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
-            return Ok(new { insertadas = count, message = $"Se generaron {count} deuda(s) correctamente." });
+            var (insertadas, omitidas) = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
+            var mensaje = omitidas == 0
+                ? $"Se generaron {insertadas} deuda(s) correctamente."
+                : $"Se generaron {insertadas} deuda(s). Se omitieron {omitidas} porque ya existía la cuota de ese mes.";
+            return Ok(new { insertadas, omitidas, message = mensaje });
         }
         catch (UnauthorizedAccessException)
         {

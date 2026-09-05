@@ -87,6 +87,17 @@ public record SqlServerMetricasDto
     public IReadOnlyList<string> Recomendaciones { get; init; } = Array.Empty<string>();
 }
 
+/// <summary>Un punto de configuracion de la galeria y si esta listo para operar.</summary>
+public record RevisionConfiguracionDto
+{
+    public string Nombre { get; init; } = "";
+    /// <summary>ok | aviso</summary>
+    public string Estado { get; init; } = "ok";
+    public string Detalle { get; init; } = "";
+    /// <summary>Pantalla donde se corrige.</summary>
+    public string? Ruta { get; init; }
+}
+
 public record SaludSistemaDto
 {
     public DiskMetricDto DiscoServidor { get; init; } = new();
@@ -95,4 +106,6 @@ public record SaludSistemaDto
     public SqlServerMetricasDto SqlServer { get; init; } = new();
     public DateTime ConsultadoEn { get; init; } = DateTime.UtcNow;
     public string Entorno { get; init; } = "";
+    /// <summary>Catalogos y datos que la galeria necesita para operar sin tropiezos.</summary>
+    public IReadOnlyList<RevisionConfiguracionDto> Configuracion { get; init; } = Array.Empty<RevisionConfiguracionDto>();
 }
