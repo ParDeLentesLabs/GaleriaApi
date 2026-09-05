@@ -36,6 +36,25 @@ public sealed class CobranzaService : ICobranzaService
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
             throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
 
+        // Importes aplicados a cada cuota (pagos parciales). Se validan aqui para devolver
+        // un mensaje claro al usuario antes de tocar la base de datos.
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;
+        if (dto.PagosCuota is { Count: > 0 })
+        {
+            var utiles = dto.PagosCuota.Where(p => p.Monto > 0).ToList();
+            if (utiles.Any(p => p.DeudaId <= 0))
+                throw new ArgumentException("Hay una cuota sin identificar en el detalle del pago.");
+
+            var totalAsignado = utiles.Sum(p => p.Monto);
+            if (totalAsignado - dto.Monto > 0.005m)
+                throw new ArgumentException(
+                    "La suma de los importes por cuota no puede superar el monto del pago.");
+
+            asignaciones = utiles
+                .Select(p => new PagoCuotaAsignacion(p.DeudaId, p.Monto))
+                .ToList();
+        }
+
         var (movimientoId, recibo, monedaFinal, afiliadoFinal) = await _cobranzaRepository.RegistrarPagoAsync(
             empresaId: empresaId,
             tienda: dto.Tienda.Trim(),
@@ -54,6 +73,7 @@ public sealed class CobranzaService : ICobranzaService
             fechaMod: dto.FechaMod,
             usuario: usuario,
             deudaIds: dto.DeudaIds,
+            asignaciones: asignaciones,
             cancellationToken: cancellationToken);
 
         return new CobranzaResultDto
@@ -100,7 +120,28 @@ public sealed class CobranzaService : ICobranzaService
 
         return items.Select(d => new DeudaPendienteDto(
             d.MovimientoId, d.Fecha, d.FInicio, d.FFinal,
-            d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno
+            d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno,
+            d.Monto, d.Pagado, d.Saldo
+        )).ToList();
+    }
+
+    public async Task<IReadOnlyList<CuotaEstadoDto>> ObtenerCuotasEstadoAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var items = await _cobranzaRepository.ObtenerCuotasEstadoAsync(
+            empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+
+        return items.Select(c => new CuotaEstadoDto(
+            c.MovimientoId, c.Fecha, c.FInicio, c.FFinal, c.Mes, c.Anno,
+            c.Moneda, c.Monto, c.Pagado, c.Saldo, c.Cancelada, c.EsParcial, c.Recibo,
+            c.Pagos.Select(p => new CuotaPagoDto(p.Recibo, p.Fecha, p.Monto, p.Usuario)).ToList()
         )).ToList();
     }
 

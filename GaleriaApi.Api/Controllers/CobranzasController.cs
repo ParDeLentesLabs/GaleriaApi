@@ -44,6 +44,11 @@ public sealed class CobranzasController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
+        catch (InvalidOperationException ex)
+        {
+            // Reglas de aplicación del pago a las cuotas (p. ej. asignar más de lo cobrado).
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Lista los movimientos de una tienda, opcionalmente filtrados por grupo.</summary>
@@ -112,6 +117,35 @@ public sealed class CobranzasController : ControllerBase
         try
         {
             var items = await _cobranzaService.ObtenerDeudasPendientesAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Cuotas del contrato con su saldo y los pagos aplicados (incluidos los parciales).
+    /// Es el historial que se imprime en la copia del cliente.
+    /// </summary>
+    [HttpGet("cuotas")]
+    public async Task<ActionResult<IReadOnlyList<CuotaEstadoDto>>> ObtenerCuotas(
+        [FromQuery] string tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string grupo = "ALQUILER",
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerCuotasEstadoAsync(
                 usuarioId, empresaId, tienda.Trim(), reg, grupo, cancellationToken);
             return Ok(items);
         }
