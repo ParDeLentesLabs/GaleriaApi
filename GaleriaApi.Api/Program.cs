@@ -19,6 +19,7 @@ builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 // Snapshot diario del tamaño de la base para el panel Estado del Sistema
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration
@@ -92,8 +93,12 @@ app.UseExceptionHandler(errorApp =>
         var ex = feature.Error;
         var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
 
+        // Codigo corto que ve el usuario y que permite ubicar el error en el log.
+        var referencia = context.TraceIdentifier;
+
         logger.LogError(ex,
-            "[EXCEPCION NO MANEJADA] {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
+            "[EXCEPCION NO MANEJADA] Ref {Referencia} | {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
+            referencia,
             context.Request.Method,
             context.Request.Path,
             context.Request.QueryString,
@@ -112,12 +117,18 @@ app.UseExceptionHandler(errorApp =>
                 type = ex.GetType().FullName,
                 message = ex.Message,
                 innerException = ex.InnerException?.Message,
-                stackTrace = ex.StackTrace
+                stackTrace = ex.StackTrace,
+                referencia
             };
         }
         else
         {
-            body = new { error = "Error interno del servidor" };
+            body = new
+            {
+                error = "Error interno del servidor",
+                message = $"Ocurrió un error inesperado. Código de referencia: {referencia}",
+                referencia
+            };
         }
 
         await context.Response.WriteAsJsonAsync(body);

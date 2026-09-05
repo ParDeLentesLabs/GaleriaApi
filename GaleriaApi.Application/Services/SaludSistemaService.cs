@@ -20,7 +20,7 @@ public sealed class SaludSistemaService : ISaludSistemaService
         _env    = env;
     }
 
-    public async Task<SaludSistemaDto> ObtenerAsync(CancellationToken ct = default)
+    public async Task<SaludSistemaDto> ObtenerAsync(int empresaId, CancellationToken ct = default)
     {
         var sqlDiscoTask    = _repo.ObtenerDiscoSqlServerAsync(ct);
         var sqlMetricasTask = _repo.ObtenerMetricasSqlServerAsync(ct);
@@ -36,6 +36,11 @@ public sealed class SaludSistemaService : ISaludSistemaService
 
         var crecimiento = await _repo.ObtenerCrecimientoAsync(DiasHistorial, ct);
 
+        // La revision de catalogos no debe tumbar el panel si una tabla no existe todavia.
+        IReadOnlyList<RevisionConfiguracionDto> configuracion;
+        try { configuracion = await _repo.ObtenerRevisionConfiguracionAsync(empresaId, ct); }
+        catch { configuracion = Array.Empty<RevisionConfiguracionDto>(); }
+
         return new SaludSistemaDto
         {
             DiscoServidor  = servidor,
@@ -44,6 +49,7 @@ public sealed class SaludSistemaService : ISaludSistemaService
             SqlServer      = Enriquecer(sqlMetricas, crecimiento, sqlDisco),
             ConsultadoEn   = DateTime.UtcNow,
             Entorno        = _env.EnvironmentName,
+            Configuracion  = configuracion,
         };
     }
 

@@ -13,6 +13,7 @@ public interface IImpuestosRepository
     Task<PeriodoImpuesto?> ObtenerPeriodoAsync(int empresaId, int anio, int mes, CancellationToken ct = default);
     Task<int> InsertarPeriodoAsync(PeriodoImpuesto periodo, CancellationToken ct = default);
     Task<int> CerrarPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+    Task<int> ReabrirPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
 
     // Arrendamiento
     Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);

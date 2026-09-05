@@ -317,4 +317,111 @@ public sealed class SaludSistemaRepository : BaseRepository, ISaludSistemaReposi
 
     private static string GetEstado(double pct) =>
         pct >= 95 ? "critico" : pct >= 85 ? "advertencia" : "ok";
+
+    /// <summary>
+    /// Revisa los catalogos que la galeria necesita para operar. Varias pantallas quedan
+    /// inutilizables si estan vacios (tipos de documento de gastos, tipo de cambio,
+    /// plantilla de contrato), y antes eso solo se descubria al chocar con la pantalla.
+    /// </summary>
+    public async Task<IReadOnlyList<RevisionConfiguracionDto>> ObtenerRevisionConfiguracionAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                (SELECT COUNT(1) FROM dbo.Comprobante WHERE EmpresaId = @EmpresaId)          AS TiposDocumento,
+                (SELECT COUNT(1) FROM dbo.Movimiento
+                  WHERE EmpresaId = @EmpresaId AND UPPER(ISNULL(Op,'')) IN ('E','EC')
+                    AND Documento IS NOT NULL AND LTRIM(RTRIM(Documento)) <> '')             AS DocumentosUsados,
+                (SELECT MAX(Fecha) FROM dbo.TipoCambioSunat)                                 AS UltimoTipoCambio,
+                (SELECT COUNT(1) FROM dbo.PlantillaContrato WHERE EmpresaId = @EmpresaId)    AS Plantillas,
+                (SELECT COUNT(1) FROM dbo.ConceptoEgreso WHERE EmpresaId = @EmpresaId)      AS ConceptosEgreso,
+                (SELECT TOP 1 PorcentajeIGV FROM dbo.ConstantesImpuesto WHERE EmpresaId = @EmpresaId) AS IgvImpuestos,
+                (SELECT TOP 1 LTRIM(RTRIM(ISNULL(RazonSocial,''))) FROM dbo.Empresa WHERE EmpresaId = @EmpresaId) AS RazonSocial,
+                (SELECT TOP 1 LTRIM(RTRIM(ISNULL(Ruc,'')))         FROM dbo.Empresa WHERE EmpresaId = @EmpresaId) AS RucEmpresa;
+            """;
+
+        var items = new List<RevisionConfiguracionDto>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return items;
+
+        int tipos      = r.IsDBNull(0) ? 0 : r.GetInt32(0);
+        int usados     = r.IsDBNull(1) ? 0 : r.GetInt32(1);
+        DateTime? tc   = r.IsDBNull(2) ? null : r.GetDateTime(2);
+        int plantillas = r.IsDBNull(3) ? 0 : r.GetInt32(3);
+        int conceptos  = r.IsDBNull(4) ? 0 : r.GetInt32(4);
+        decimal? igv   = r.IsDBNull(5) ? null : r.GetDecimal(5);
+        string razon   = r.IsDBNull(6) ? "" : r.GetString(6);
+        string ruc     = r.IsDBNull(7) ? "" : r.GetString(7);
+
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "Tipos de documento de gastos",
+            Estado  = (tipos + usados) > 0 ? "ok" : "aviso",
+            Detalle = (tipos + usados) > 0
+                ? $"{tipos + usados} tipo(s) disponibles."
+                : "No hay ninguno. Al registrar el primer gasto se puede escribir el tipo (FACTURA, BOLETA...).",
+            Ruta    = "/comprobantes/gastos",
+        });
+
+        var diasTc = tc.HasValue ? (DateTime.Today - tc.Value.Date).TotalDays : (double?)null;
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "Tipo de cambio SUNAT",
+            Estado  = diasTc is null || diasTc > 7 ? "aviso" : "ok",
+            Detalle = tc.HasValue
+                ? $"Último registrado: {tc:dd/MM/yyyy} ({(int)diasTc!} día(s))."
+                : "No hay ningún tipo de cambio registrado; los cobros en dólares no se pueden convertir.",
+            Ruta    = "/mantenimiento/tipo-cambio",
+        });
+
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "Plantilla de contrato",
+            Estado  = plantillas > 0 ? "ok" : "aviso",
+            Detalle = plantillas > 0
+                ? "Plantilla propia guardada."
+                : "Se usa la plantilla por defecto del sistema; puede personalizarse.",
+            Ruta    = "/mantenimiento/plantilla-contrato",
+        });
+
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "Conceptos de egreso",
+            Estado  = conceptos > 0 ? "ok" : "aviso",
+            Detalle = conceptos > 0 ? $"{conceptos} concepto(s) configurados."
+                                    : "Sin conceptos: los egresos de caja no tendrán a qué imputarse.",
+            Ruta    = "/mantenimiento/plan-cuentas",
+        });
+
+        // Persona natural (RUC que empieza en 10) no factura con IGV: el 18% inflaría el
+        // impuesto de arrendamiento.
+        var esPersonaNatural = ruc.StartsWith("10", StringComparison.Ordinal);
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "IGV para el cálculo de arrendamiento",
+            Estado  = esPersonaNatural && igv.GetValueOrDefault() > 0 ? "aviso" : "ok",
+            Detalle = igv.HasValue
+                ? (esPersonaNatural && igv.Value > 0
+                    ? $"Está en {igv.Value:0.##}% y el RUC {ruc} es de persona natural: normalmente corresponde 0%."
+                    : $"Configurado en {igv.Value:0.##}%.")
+                : "No hay constantes de impuestos configuradas.",
+            Ruta    = "/impuestos/constantes",
+        });
+
+        items.Add(new RevisionConfiguracionDto
+        {
+            Nombre  = "Datos de la empresa",
+            Estado  = string.IsNullOrWhiteSpace(razon) || string.IsNullOrWhiteSpace(ruc) ? "aviso" : "ok",
+            Detalle = string.IsNullOrWhiteSpace(razon) || string.IsNullOrWhiteSpace(ruc)
+                ? "Falta la razón social o el RUC; el contrato saldría con el arrendador incompleto."
+                : $"{razon} — RUC {ruc}.",
+            Ruta    = "/mantenimiento/configuracion-galeria",
+        });
+
+        return items;
+    }
 }

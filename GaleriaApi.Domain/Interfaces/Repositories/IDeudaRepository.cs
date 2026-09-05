@@ -4,7 +4,12 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 
 public interface IDeudaRepository
 {
-    Task<int> GenerarLoteAsync(int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Genera las cuotas del lote. Devuelve cuantas se insertaron y cuantas se omitieron
+    /// por existir ya una cuota de ese mes para la misma tienda.
+    /// </summary>
+    Task<(int Insertadas, int Omitidas)> GenerarLoteAsync(
+        int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default);
     Task<int> GenerarCtaCteAsync(int empresaId, IReadOnlyList<CtaCteLinea> lineas, CancellationToken cancellationToken = default);
     Task<int> ObtenerProximoReciboCtaCteAsync(int empresaId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CtaCteFila>> BuscarCtaCteRangoAsync(int empresaId, string reciboDesde, string reciboHasta, CancellationToken cancellationToken = default);

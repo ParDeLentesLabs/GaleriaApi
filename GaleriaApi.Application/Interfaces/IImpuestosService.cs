@@ -11,6 +11,9 @@ public interface IImpuestosService
     Task<PeriodoImpuestoDto> CrearPeriodoAsync(int empresaId, CrearPeriodoDto dto, CancellationToken ct = default);
     Task<PeriodoImpuestoDto> CerrarPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
 
+    /// <summary>Reabre un periodo cerrado para poder recalcularlo.</summary>
+    Task<PeriodoImpuestoDto> ReabrirPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
+
     Task<ResumenImpuestoPeriodoDto> GenerarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);
     Task<ResumenImpuestoPeriodoDto> ObtenerResumenPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default);
     Task<CargarHistoricosResultadoDto> CargarHistoricosAsync(int empresaId, CancellationToken ct = default);

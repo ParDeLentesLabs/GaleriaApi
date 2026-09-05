@@ -133,6 +133,27 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         return (int)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>
+    /// Vuelve a abrir un periodo cerrado para poder recalcularlo. Cerrar era irreversible
+    /// desde la aplicacion y obligaba a tocar la base a mano.
+    /// </summary>
+    public async Task<int> ReabrirPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            UPDATE dbo.PeriodosImpuesto
+            SET Estado = 'ABIERTO', FechaCierre = NULL
+            WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId AND Estado = 'CERRADO';
+            SELECT @@ROWCOUNT;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@PeriodoId", periodoId);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        return (int)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
     // ── Arrendamiento ────────────────────────────────────────────────────
     public async Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default)
     {

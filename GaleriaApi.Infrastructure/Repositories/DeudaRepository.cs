@@ -97,7 +97,8 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         }
     }
 
-    public async Task<int> GenerarLoteAsync(int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default)
+    public async Task<(int Insertadas, int Omitidas)> GenerarLoteAsync(
+        int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default)
     {
         // Se lee tambien el Reg del contrato: si la linea no lo trae, la cuota quedaria
         // con Reg nulo y no aparecería en Cobranzas, que filtra por contrato.
@@ -107,6 +108,22 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND ISNULL(Activo,'') <> 'N';
+            """;
+
+        // Evita generar dos veces la cuota del mismo mes para la misma tienda: se ignoran las
+        // cuotas anuladas para poder regenerar una que se dio de baja.
+        const string duplicadaSql = """
+            SELECT COUNT(1)
+            FROM dbo.Movimiento
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Codigo)) = @Codigo
+              AND Op    = 'I'
+              AND Serie IS NULL
+              AND Mes   IS NOT NULL
+              AND UPPER(LTRIM(RTRIM(ISNULL(Grupo,'')))) = 'ALQUILER'
+              AND Anno  = @Anno
+              AND TRY_CAST(Mes AS int) = TRY_CAST(@Mes AS int)
+              AND FechaAnu IS NULL;
             """;
 
         const string insertSql = """
@@ -168,6 +185,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         try
         {
             int inserted = 0;
+            int omitidas = 0;
             foreach (var linea in lineas)
             {
                 var (dni, ruc, afiliado, regPadron) = padronMap.TryGetValue(linea.Tienda, out var pd)
@@ -176,6 +194,20 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 var reg = linea.Reg ?? regPadron;
 
                 bool esDolares = linea.Moneda.Equals("DOLARES", StringComparison.OrdinalIgnoreCase);
+
+                await using (var dupCmd = new SqlCommand(duplicadaSql, connection, tx))
+                {
+                    dupCmd.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
+                    dupCmd.Parameters.AddWithValue("@Codigo", linea.Tienda);
+                    dupCmd.Parameters.AddWithValue("@Mes", linea.Mes);
+                    dupCmd.Parameters.AddWithValue("@Anno", linea.Anno);
+                    var yaExiste = Convert.ToInt32(await dupCmd.ExecuteScalarAsync(cancellationToken)) > 0;
+                    if (yaExiste)
+                    {
+                        omitidas++;
+                        continue;
+                    }
+                }
 
                 await using var command = new SqlCommand(insertSql, connection, tx);
                 command.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
@@ -208,7 +240,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             }
 
             await tx.CommitAsync(cancellationToken);
-            return inserted;
+            return (inserted, omitidas);
         }
         catch
         {
