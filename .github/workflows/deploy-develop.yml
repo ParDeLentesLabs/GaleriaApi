@@ -55,10 +55,12 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           envs: DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2
+          command_timeout: 30m
           script: |
             set -e
             APP_DIR=/apps/galeria-api/develop
             REPO_URL=https://github.com/${{ github.repository }}.git
+            NEW_IMAGE=galeriaapi:develop-${{ github.sha }}
 
             mkdir -p "$APP_DIR"
 
@@ -74,12 +76,15 @@ jobs:
             git fetch origin develop
             git reset --hard origin/develop
 
-            echo "Build Docker image"
-            docker build -t galeriaapi:develop-${{ github.sha }} .
+            # Parar contenedor viejo ANTES del build para liberar RAM en el VPS.
+            # El docker build de .NET SDK puede usar hasta 1 GB; si el contenedor
+            # sigue corriendo el VPS puede quedarse sin memoria y colgar.
+            echo "Stop old container (free RAM before build)"
+            docker stop -t 30 galeriaapi-dev 2>/dev/null || true
+            docker rm galeriaapi-dev 2>/dev/null || true
 
-            echo "Stop old container"
-            docker stop galeriaapi-dev || true
-            docker rm galeriaapi-dev || true
+            echo "Build Docker image"
+            docker build -t "$NEW_IMAGE" .
 
             echo "Run new container on port 5091"
             mkdir -p /apps/galeria-uploads/develop
@@ -87,6 +92,7 @@ jobs:
               -p 5091:8080 \
               --name galeriaapi-dev \
               --restart unless-stopped \
+              --stop-timeout 30 \
               -v /apps/galeria-uploads/develop:/app/uploads \
               -e ASPNETCORE_ENVIRONMENT=Development \
               -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
@@ -97,7 +103,15 @@ jobs:
               -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
               -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
               -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \
-              galeriaapi:develop-${{ github.sha }}
+              "$NEW_IMAGE"
 
-            echo "Clean old images"
+            # Borrar imágenes viejas con tag develop-<sha-anterior>.
+            # docker image prune -f solo elimina imágenes sin tag (dangling);
+            # las imágenes develop-<sha> antiguas se acumulan llenando el disco.
+            echo "Remove old develop images"
+            docker images galeriaapi --format "{{.Tag}}" \
+              | grep "^develop-" \
+              | grep -v "${{ github.sha }}" \
+              | xargs -r -I{} docker rmi "galeriaapi:{}" 2>/dev/null || true
             docker image prune -f
+            echo "Deploy done ✅"
