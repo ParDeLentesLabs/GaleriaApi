@@ -17,6 +17,8 @@ builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+// Snapshot diario del tamaño de la base para el panel Estado del Sistema
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration
