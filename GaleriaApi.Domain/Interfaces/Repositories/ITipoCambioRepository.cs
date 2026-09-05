@@ -6,6 +6,9 @@ public interface ITipoCambioRepository
 {
     Task<TipoCambioSunat?> ObtenerPorFechaAsync(DateOnly fecha, CancellationToken ct = default);
     Task<bool> ExistePorFechaAsync(DateOnly fecha, CancellationToken ct = default);
+
+    /// <summary>Ultimo tipo de cambio registrado en o antes de la fecha indicada.</summary>
+    Task<TipoCambioSunat?> ObtenerUltimoHastaAsync(DateOnly fecha, CancellationToken ct = default);
     Task<int> InsertarAsync(TipoCambioSunat entity, CancellationToken ct = default);
     Task<(IReadOnlyList<TipoCambioSunat> Items, int Total)> ListarPagedAsync(
         int pagina, int porPagina,
