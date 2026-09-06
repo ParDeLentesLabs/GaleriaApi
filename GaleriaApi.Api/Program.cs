@@ -70,6 +70,16 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("AccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireClaim("token_type", "access"));
 
+    // Gestion de accesos: solo el administrador supremo ve y configura usuarios,
+    // roles, galerias y auditoria. Antes bastaba con estar logueado, asi que
+    // cualquier usuario podia listar a todos y hasta asignarse SuperAdmin.
+    options.AddPolicy("GestionAccesos", policy =>
+        policy.RequireAuthenticatedUser()
+              .RequireClaim("token_type", "access")
+              .RequireAssertion(ctx =>
+                  ctx.User.HasClaim("is_superadmin", "true") ||
+                  ctx.User.IsInRole("SuperAdmin")));
+
     options.AddPolicy("PreAuthOrAccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireAssertion(ctx =>
             ctx.User.HasClaim("token_type", "pre_auth") || ctx.User.HasClaim("token_type", "access")));

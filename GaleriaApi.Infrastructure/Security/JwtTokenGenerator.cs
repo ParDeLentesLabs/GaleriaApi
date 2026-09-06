@@ -62,6 +62,14 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
             claims.Add(new Claim("username", usuario.NombreUsuario));
         }
 
+        // Marca del administrador supremo. Va aparte del rol porque el rol se puede
+        // renombrar o revocar desde la propia pantalla de Accesos, y de esta marca
+        // depende quien puede entrar a esa pantalla.
+        if (usuario.IsSuperAdmin)
+        {
+            claims.Add(new Claim("is_superadmin", "true"));
+        }
+
         if (empresaId.HasValue)
         {
             claims.Add(new Claim("empresa_id", empresaId.Value.ToString()));
