@@ -213,11 +213,16 @@ public sealed class AuthService : IAuthService
             var roles = await _rolRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
             var rolesNombres = roles.Select(x => x.Name).ToList();
 
+            // Solo lectura si TODOS sus roles lo son: basta un rol que escriba para
+            // que pueda escribir. Al SuperAdmin nunca se le aplica.
+            var soloLectura = await _rolRepository.EsSoloLecturaAsync(usuario.UsuarioId);
+
             var (token, expiration) = _tokenGenerator.GenerateToken(
                 usuario,
                 rolesNombres,
                 empresa.EmpresaId,
-                empresa.NombreComercial ?? empresa.RazonSocial);
+                empresa.NombreComercial ?? empresa.RazonSocial,
+                soloLectura);
 
             return new LoginResponseDto
             {

@@ -32,7 +32,8 @@ public sealed class RolRepository : BaseRepository, IRolRepository
                 RoleId = reader.GetInt32(reader.GetOrdinal("RolId")),
                 Name = reader.GetString(reader.GetOrdinal("Nombre")),
                 Description = reader.IsDBNull(reader.GetOrdinal("Descripcion")) ? null : reader.GetString(reader.GetOrdinal("Descripcion")),
-                IsSystemRole = hasIsSystemRole && !reader.IsDBNull(reader.GetOrdinal("IsSystemRole")) && reader.GetBoolean(reader.GetOrdinal("IsSystemRole"))
+                IsSystemRole = hasIsSystemRole && !reader.IsDBNull(reader.GetOrdinal("IsSystemRole")) && reader.GetBoolean(reader.GetOrdinal("IsSystemRole")),
+                SoloLectura = HasColumn(reader, "SoloLectura") && !reader.IsDBNull(reader.GetOrdinal("SoloLectura")) && reader.GetBoolean(reader.GetOrdinal("SoloLectura"))
             });
         }
 
@@ -78,6 +79,40 @@ public sealed class RolRepository : BaseRepository, IRolRepository
 
         await connection.OpenAsync();
         await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// El usuario solo consulta si TODOS sus roles son de solo lectura. Se pregunta
+    /// directo a la tabla porque el procedimiento que lista los roles no devuelve la
+    /// marca, y de ahi salia siempre en falso: el Lector podia escribir.
+    /// </summary>
+    public async Task<bool> EsSoloLecturaAsync(int usuarioId)
+    {
+        const string sql = """
+            SELECT CASE
+                     WHEN COUNT(1) = 0 THEN 0
+                     WHEN SUM(CASE WHEN ISNULL(r.SoloLectura, 0) = 0 THEN 1 ELSE 0 END) = 0 THEN 1
+                     ELSE 0
+                   END
+            FROM dbo.UsuarioRoles ur
+            INNER JOIN dbo.Roles r ON r.RoleId = ur.RolId
+            WHERE ur.UsuarioId = @UsuarioId;
+            """;
+
+        try
+        {
+            using var connection = CreateConnection();
+            using var command = new SqlCommand(sql, connection) { CommandType = CommandType.Text };
+            command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+            await connection.OpenAsync();
+            var valor = await command.ExecuteScalarAsync();
+            return valor is not null && valor != DBNull.Value && Convert.ToInt32(valor) == 1;
+        }
+        catch
+        {
+            // Si la columna aun no existe, nadie queda bloqueado por error.
+            return false;
+        }
     }
 
     public async Task<bool> RevocarRolDeUsuarioAsync(int usuarioId, int rolId)

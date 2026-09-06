@@ -7,6 +7,6 @@ public interface IJwtTokenGenerator
 {
     (string token, DateTime expiration) GeneratePreAuthToken(Usuario usuario);
     (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles);
-    (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre);
+    (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false);
     ClaimsPrincipal? ValidateToken(string token);
 }

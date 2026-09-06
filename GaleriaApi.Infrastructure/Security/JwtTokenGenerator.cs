@@ -34,12 +34,12 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         return GenerateToken(usuario, roles, null, null);
     }
 
-    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre)
+    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false)
     {
-        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access");
+        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access", soloLectura);
     }
 
-    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType)
+    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType, bool soloLectura = false)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_secretKey);
@@ -68,6 +68,12 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         if (usuario.IsSuperAdmin)
         {
             claims.Add(new Claim("is_superadmin", "true"));
+        }
+
+        // Rol de consulta: el filtro de escritura rechaza cualquier POST/PUT/DELETE.
+        if (soloLectura && !usuario.IsSuperAdmin)
+        {
+            claims.Add(new Claim("solo_lectura", "true"));
         }
 
         if (empresaId.HasValue)

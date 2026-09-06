@@ -6,4 +6,7 @@ public sealed class Rol
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
     public bool IsSystemRole { get; set; }
+
+    /// <summary>El rol consulta pero no escribe. Lo hace cumplir el backend, no la interfaz.</summary>
+    public bool SoloLectura { get; set; }
 }

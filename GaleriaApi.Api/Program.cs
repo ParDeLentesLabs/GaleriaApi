@@ -13,11 +13,16 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
 });
 
-builder.Services.AddControllers();
+builder.Services.AddControllers(options =>
+{
+    // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
+    options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
+});
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 // Snapshot diario del tamaño de la base para el panel Estado del Sistema
+builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 
@@ -164,5 +169,12 @@ app.MapGet("/", (IHostEnvironment env) =>
     }));
 
 app.MapControllers();
+
+// Deja listos los roles operativos y su reparto de modulos antes de atender peticiones.
+using (var scope = app.Services.CreateScope())
+{
+    var sembrador = scope.ServiceProvider.GetRequiredService<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
+    await sembrador.SembrarAsync();
+}
 
 app.Run();
