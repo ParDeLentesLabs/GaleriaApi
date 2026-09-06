@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/pisos-edificio")]
 [Authorize(Policy = "AccessToken")]
+// Los pisos alimentan selectores de casi todas las pantallas.
+[LecturaLibre]
+[Modulo(20)]
 public sealed class PisosEdificioController : ControllerBase
 {
     private readonly IPisoService _pisoService;

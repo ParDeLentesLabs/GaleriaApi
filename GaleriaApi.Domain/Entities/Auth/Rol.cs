@@ -9,4 +9,7 @@ public sealed class Rol
 
     /// <summary>El rol consulta pero no escribe. Lo hace cumplir el backend, no la interfaz.</summary>
     public bool SoloLectura { get; set; }
+
+    /// <summary>Un rol archivado ya no se puede asignar; quien lo tiene lo conserva.</summary>
+    public bool Activo { get; set; } = true;
 }

@@ -34,12 +34,12 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         return GenerateToken(usuario, roles, null, null);
     }
 
-    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false)
+    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null)
     {
-        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access", soloLectura);
+        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access", soloLectura, moduloIds);
     }
 
-    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType, bool soloLectura = false)
+    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_secretKey);
@@ -74,6 +74,13 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         if (soloLectura && !usuario.IsSuperAdmin)
         {
             claims.Add(new Claim("solo_lectura", "true"));
+        }
+
+        // Modulos asignados por la matriz del rol. Van en un solo claim separados por
+        // coma: como claims sueltos serian sesenta y el token se hincharia.
+        if (moduloIds is { Count: > 0 })
+        {
+            claims.Add(new Claim("modulos", string.Join(',', moduloIds)));
         }
 
         if (empresaId.HasValue)

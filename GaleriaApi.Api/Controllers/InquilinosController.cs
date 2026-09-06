@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/inquilinos")]
 [Authorize(Policy = "AccessToken")]
+// El nombre del inquilino sale en recibos y contratos.
+[LecturaLibre]
+[Modulo(1016)]
 public sealed class InquilinosController : ControllerBase
 {
     private readonly IInquilinoService _inquilinoService;

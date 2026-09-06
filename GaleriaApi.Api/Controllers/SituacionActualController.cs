@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/situacion-actual")]
 [Authorize(Policy = "AccessToken")]
+// Saldos de la tienda, base de la pantalla de cobranza.
+[LecturaLibre]
+[Modulo(13)]
 public sealed class SituacionActualController : ControllerBase
 {
     private readonly ISituacionActualService _situacionService;

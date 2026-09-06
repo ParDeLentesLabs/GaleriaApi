@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/reportes")]
 [Authorize(Policy = "AccessToken")]
+// Reportes.
+[Modulo(38)]
 public sealed class ReportesController : ControllerBase
 {
     private readonly IReportesService _service;

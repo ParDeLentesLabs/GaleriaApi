@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron")]
 [Authorize(Policy = "AccessToken")]
+// El padron es el maestro de contratos: se consulta desde todas partes.
+[LecturaLibre]
+[Modulo(13)]
 public sealed class PadronController : ControllerBase
 {
     private readonly IPadronService _padronService;

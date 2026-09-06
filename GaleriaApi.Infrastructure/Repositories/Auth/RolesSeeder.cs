@@ -90,6 +90,26 @@ public sealed class RolesSeeder : BaseRepository
                 WHERE Name IN ('SuperAdmin', 'AdminGaleria', 'Cobranzas', 'Contabilidad');
                 """, cancellationToken);
 
+            await EjecutarAsync(cn, """
+                IF COL_LENGTH('dbo.Roles', 'Activo') IS NULL
+                    ALTER TABLE dbo.Roles ADD Activo BIT NOT NULL
+                        CONSTRAINT DF_Roles_Activo DEFAULT (1);
+                """, cancellationToken);
+
+            // Los roles heredados se archivan, no se borran: hay usuarios colgando de
+            // ellos y borrarlos los dejaria sin rol de un dia para otro. Archivados no
+            // se pueden asignar a nadie mas, y quien ya los tiene sigue acotado por su
+            // matriz de modulos y por el filtro de escritura.
+            await EjecutarAsync(cn, """
+                UPDATE dbo.Roles SET Activo = 0
+                WHERE Name IN ('Admin', 'Manager', 'Owner', 'Tenant', 'Support',
+                               'AdministradorGaleria', 'AdministradorTiendas',
+                               'EncargadoAlquiler', 'Analista', 'Moderador');
+
+                UPDATE dbo.Roles SET Activo = 1
+                WHERE Name IN ('SuperAdmin', 'AdminGaleria', 'Cobranzas', 'Contabilidad', 'Lector');
+                """, cancellationToken);
+
             await SembrarMatrizAsync(cn, "SuperAdmin", null, cancellationToken);
             await SembrarMatrizAsync(cn, "AdminGaleria", ModulosDeSistema, cancellationToken, excluir: true);
             await SembrarMatrizAsync(cn, "Lector", ModulosDeSistema, cancellationToken, excluir: true);

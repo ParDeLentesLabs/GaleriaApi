@@ -15,6 +15,9 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
 
 builder.Services.AddControllers(options =>
 {
+    // La matriz de modulos manda tambien en la API, no solo en el menu.
+    options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
+
     // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
     options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
 });

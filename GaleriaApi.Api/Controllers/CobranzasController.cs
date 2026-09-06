@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/cobranzas")]
 [Authorize(Policy = "AccessToken")]
+// Cobros y recibos.
+[Modulo(30)]
 public sealed class CobranzasController : ControllerBase
 {
     private readonly ICobranzaService _cobranzaService;
@@ -314,6 +317,9 @@ public sealed class CobranzasController : ControllerBase
     /// Tiendas con saldo neto de deuda pendiente (FoxPro: botón DEUDORES).
     /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
     /// </summary>
+    // Es el reporte "Lista de Deudores" (4026), no la pantalla de cobranza: lo usa
+    // tambien Contabilidad, que no tiene el modulo de Cobranzas.
+    [Modulo(4026)]
     [HttpGet("deudores")]
     public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
         [FromQuery] string? grupo,

@@ -46,7 +46,9 @@ public sealed class AccesosService : IAccesosService
                 RoleId = x.RoleId,
                 Name = x.Name,
                 Description = x.Description,
-                IsSystemRole = x.IsSystemRole
+                IsSystemRole = x.IsSystemRole,
+                Activo = x.Activo,
+                SoloLectura = x.SoloLectura,
             }).ToList();
 
             return ApiResponse<List<RolAccesoDto>>.SuccessResponse(data);
@@ -337,6 +339,15 @@ public sealed class AccesosService : IAccesosService
     {
         try
         {
+            // Un rol archivado no se le pone a nadie mas: son los heredados que quedaron
+            // de versiones anteriores y su reparto de modulos ya no responde a nada.
+            var rolPedido = await _rolRepository.ObtenerPorIdAsync(rolId);
+            if (rolPedido is not null && !rolPedido.Activo)
+            {
+                return ApiResponse<string>.ErrorResponse(
+                    $"El rol \"{rolPedido.Name}\" está archivado y ya no puede asignarse.");
+            }
+
             var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
             if (usuario is null)
             {

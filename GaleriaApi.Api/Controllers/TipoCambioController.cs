@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/tipo-cambio")]
 [Authorize(Policy = "AccessToken")]
+// El tipo de cambio se muestra en la cabecera de todas las pantallas.
+[LecturaLibre]
+[Modulo(19)]
 public sealed class TipoCambioController : ControllerBase
 {
     private readonly ITipoCambioService _service;

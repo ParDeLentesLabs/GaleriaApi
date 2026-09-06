@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/constantes")]
 [Authorize(Policy = "AccessToken")]
+// Constantes del sistema: las lee todo el mundo, las cambia el SuperAdmin.
+[LecturaLibre]
+[Modulo(16)]
 public sealed class ConstantesController : ControllerBase
 {
     private readonly IConstanteService _service;

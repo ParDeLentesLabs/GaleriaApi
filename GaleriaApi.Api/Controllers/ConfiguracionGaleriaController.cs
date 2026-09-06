@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/configuracion-galeria")]
 [Authorize(Policy = "AccessToken")]
+// Datos de la galeria que se imprimen en cada comprobante.
+[LecturaLibre]
+[Modulo(16)]
 public sealed class ConfiguracionGaleriaController : ControllerBase
 {
     private readonly IConfiguracionGaleriaService _service;
