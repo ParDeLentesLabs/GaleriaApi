@@ -91,12 +91,16 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
 
         using var connection = CreateConnection();
         using var command = new SqlCommand(
+            // Se devuelven tambien los modulos de primer nivel. Antes se excluian con
+            // ParentModuloId IS NOT NULL porque se los trataba como simples cabeceras de
+            // grupo, pero Tiendas y Contratos son pantallas propias sin submodulos: la
+            // pantalla de Accesos los mostraba siempre desmarcados aunque el rol los
+            // tuviera, y al guardar se perdian.
             @"SELECT DISTINCT rm.ModuloId
               FROM dbo.RoleModulos rm
               INNER JOIN dbo.Modulos m ON m.ModuloId = rm.ModuloId
               WHERE rm.RoleId = @RoleId
-                AND ISNULL(m.Habilitado, 1) = 1
-                AND m.ParentModuloId IS NOT NULL;",
+                AND ISNULL(m.Habilitado, 1) = 1;",
             connection)
         {
             CommandType = CommandType.Text
