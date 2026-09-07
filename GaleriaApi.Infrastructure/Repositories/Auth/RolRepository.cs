@@ -130,6 +130,39 @@ public sealed class RolRepository : BaseRepository, IRolRepository
     /// directo a la tabla porque el procedimiento que lista los roles no devuelve la
     /// marca, y de ahi salia siempre en falso: el Lector podia escribir.
     /// </summary>
+    /// <summary>
+    /// Todos los pares usuario-rol de una vez. La pantalla de Accesos pedia los roles
+    /// usuario por usuario: con 40 usuarios eran 40 conexiones al SQL remoto y la
+    /// lista tardaba 9 segundos, lo bastante para que el navegador abortara.
+    /// </summary>
+    public async Task<Dictionary<int, List<string>>> ListarRolesDeTodosAsync()
+    {
+        const string sql = """
+            SELECT ur.UsuarioId, r.Name
+            FROM dbo.UsuarioRoles ur
+            INNER JOIN dbo.Roles r ON r.RoleId = ur.RolId;
+            """;
+
+        var mapa = new Dictionary<int, List<string>>();
+
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(sql, connection) { CommandType = CommandType.Text };
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var id = reader.GetInt32(0);
+            if (!mapa.TryGetValue(id, out var lista))
+            {
+                lista = [];
+                mapa[id] = lista;
+            }
+            lista.Add(reader.GetString(1));
+        }
+
+        return mapa;
+    }
+
     public async Task<bool> EsSoloLecturaAsync(int usuarioId)
     {
         const string sql = """

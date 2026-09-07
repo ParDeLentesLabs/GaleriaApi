@@ -10,4 +10,5 @@ public interface IAuthService
     Task<LoginResponseDto> ConfirmarEmpresaAsync(ConfirmarEmpresaRequestDto request);
     Task<ApiResponse<UsuarioDto>> RegisterAsync(RegisterRequestDto request);
     Task<ApiResponse<UsuarioDto>> GetUserProfileAsync(int usuarioId, int? empresaIdSeleccionada = null);
+    Task<ApiResponse<string>> CambiarPasswordAsync(int usuarioId, CambiarPasswordRequestDto request);
 }

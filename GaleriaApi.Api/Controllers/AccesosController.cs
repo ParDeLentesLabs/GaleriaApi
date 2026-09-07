@@ -82,6 +82,24 @@ public sealed class AccesosController : ControllerBase
         return CreatedAtAction(nameof(ListarUsuarios), new { id = response.Data.UsuarioId }, response);
     }
 
+    /// <summary>Corrige nombre, apellido, correo y telefono de un usuario.</summary>
+    [HttpPut("usuarios/{usuarioId:int}")]
+    public async Task<ActionResult<ApiResponse<UsuarioDto>>> ActualizarUsuario(
+        int usuarioId, [FromBody] ActualizarUsuarioRequestDto request)
+    {
+        var resultado = await _accesosService.ActualizarUsuarioAsync(usuarioId, request, GetActorUsuarioId());
+        return resultado.Success ? Ok(resultado) : BadRequest(resultado);
+    }
+
+    /// <summary>Restablece la contrasena. Sin cuerpo, el sistema genera una temporal.</summary>
+    [HttpPost("usuarios/{usuarioId:int}/password")]
+    public async Task<ActionResult<ApiResponse<PasswordRestablecidaDto>>> RestablecerPassword(
+        int usuarioId, [FromBody] RestablecerPasswordRequestDto? request)
+    {
+        var resultado = await _accesosService.RestablecerPasswordAsync(usuarioId, request?.Password, GetActorUsuarioId());
+        return resultado.Success ? Ok(resultado) : BadRequest(resultado);
+    }
+
     [HttpPost("usuarios/{usuarioId:int}/roles/{rolId:int}")]
     public async Task<ActionResult<ApiResponse<string>>> AsignarRolAUsuario(int usuarioId, int rolId)
     {
