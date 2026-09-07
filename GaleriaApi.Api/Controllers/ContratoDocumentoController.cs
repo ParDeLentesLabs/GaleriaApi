@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron/{padronId:int}/contrato")]
 [Authorize(Policy = "AccessToken")]
+// Contratos en PDF y Word.
+[Modulo(5014)]
 public sealed class ContratoDocumentoController : ControllerBase
 {
     private readonly IContratoDocumentoService _svc;

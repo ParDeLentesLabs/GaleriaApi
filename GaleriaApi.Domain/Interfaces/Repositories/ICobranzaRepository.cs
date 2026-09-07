@@ -4,7 +4,11 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 
 public interface ICobranzaRepository
 {
-    Task<(int MovimientoId, string Recibo)> RegistrarPagoAsync(
+    /// <summary>
+    /// Registra un cobro. Devuelve además la moneda y el nombre definitivos: la moneda la
+    /// impone el contrato (ALQUILER) o es SOLES (MANTENIMIENTO); el nombre es el del padrón.
+    /// </summary>
+    Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoAsync(
         int empresaId,
         string tienda,
         int reg,
@@ -22,12 +26,24 @@ public interface ICobranzaRepository
         DateTime? fechaMod,
         string usuario,
         IReadOnlyList<int>? deudaIds = null,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deudas mensuales pendientes de cobro (Movimiento con Recibo IS NULL, Estado=0, Op='I').
+    /// Incluye lo ya pagado de cada cuota, para mostrar su saldo cuando hubo pagos parciales.
     /// </summary>
     Task<IReadOnlyList<DeudaPendiente>> ObtenerDeudasPendientesAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cuotas del contrato con su saldo y los pagos que las cubrieron (incluye parciales).
+    /// </summary>
+    Task<IReadOnlyList<CuotaEstado>> ObtenerCuotasEstadoAsync(
         int empresaId,
         string tienda,
         int? reg,

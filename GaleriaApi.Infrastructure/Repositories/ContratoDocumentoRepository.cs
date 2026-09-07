@@ -29,7 +29,9 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
                 pa.Moneda,
                 pa.Upe,
                 ISNULL(pi.Nombre, pa.PisoTexto)                   AS PisoNombre,
-                ISNULL(e.NombreComercial, e.RazonSocial)          AS ArrendadorNombre,
+                -- La parte que contrata es la persona/razón social (p. ej. el titular del RUC),
+                -- no el nombre comercial de la galería.
+                ISNULL(NULLIF(LTRIM(RTRIM(e.RazonSocial)), ''), e.NombreComercial) AS ArrendadorNombre,
                 e.Ruc                                             AS ArrendadorRuc,
                 e.Direccion                                       AS ArrendadorDireccion
             FROM dbo.Padron pa

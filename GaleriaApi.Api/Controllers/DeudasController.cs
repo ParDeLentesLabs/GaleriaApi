@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/deudas")]
 [Authorize(Policy = "AccessToken")]
+// Generacion de deudas: alquiler, varias, energia y arbitrios.
+[Modulo(25, 26, 27, 28)]
 public sealed class DeudasController : ControllerBase
 {
     private readonly IDeudaService _deudaService;
@@ -29,8 +32,15 @@ public sealed class DeudasController : ControllerBase
 
         try
         {
-            var count = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
-            return Ok(new { insertadas = count, message = $"Se generaron {count} deuda(s) correctamente." });
+            var (insertadas, omitidas, fueraDeContrato) = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
+
+            var partes = new List<string> { $"Se generaron {insertadas} deuda(s)." };
+            if (omitidas > 0)
+                partes.Add($"Se omitieron {omitidas} porque ya existía la cuota de ese mes.");
+            if (fueraDeContrato > 0)
+                partes.Add($"Se descartaron {fueraDeContrato} por estar fuera del periodo del contrato: para ampliar el plazo hay que renovar el contrato.");
+
+            return Ok(new { insertadas, omitidas, fueraDeContrato, message = string.Join(" ", partes) });
         }
         catch (UnauthorizedAccessException)
         {

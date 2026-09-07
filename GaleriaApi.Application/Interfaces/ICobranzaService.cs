@@ -94,6 +94,18 @@ public interface ICobranzaService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Cuotas del contrato con saldo y pagos aplicados (incluye pagos parciales).
+    /// Alimenta el historial impreso en la copia del cliente.
+    /// </summary>
+    Task<IReadOnlyList<CuotaEstadoDto>> ObtenerCuotasEstadoAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Anula un recibo: marca Estado=0, revierte SituacionActual.
     /// Lanza InvalidOperationException si no existe o ya está anulado.
     /// </summary>

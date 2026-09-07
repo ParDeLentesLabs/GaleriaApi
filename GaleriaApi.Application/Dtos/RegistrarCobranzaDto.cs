@@ -31,8 +31,25 @@ public sealed class RegistrarCobranzaDto
     public DateTime? FechaMod { get; init; }
 
     /// <summary>
-    /// IDs de Movimiento (deudas pendientes) que se saldan con este pago.
-    /// Si se envían, esas filas reciben el número de recibo generado.
+    /// IDs de Movimiento (deudas pendientes) a los que se aplica este pago.
+    /// El importe se reparte de la cuota más antigua a la más nueva; si no alcanza para
+    /// todas, la última queda parcialmente pagada con su saldo pendiente.
     /// </summary>
     public IReadOnlyList<int>? DeudaIds { get; init; }
+
+    /// <summary>
+    /// Importe que se aplica a cada cuota, cuando el cajero lo decide manualmente
+    /// (p. ej. pagar 500 de una cuota de 1000). Tiene prioridad sobre <see cref="DeudaIds"/>.
+    /// </summary>
+    public IReadOnlyList<PagoCuotaDto>? PagosCuota { get; init; }
+}
+
+/// <summary>Importe aplicado a una cuota concreta dentro del pago.</summary>
+public sealed class PagoCuotaDto
+{
+    /// <summary>MovimientoId de la cuota.</summary>
+    public int DeudaId { get; init; }
+
+    /// <summary>Importe a aplicar a esa cuota, en la moneda del cobro.</summary>
+    public decimal Monto { get; init; }
 }

@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -10,6 +11,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/locales-comerciales")]
 [Authorize(Policy = "AccessToken")]
+// Locales y propietarios, dato de apoyo del padron.
+[LecturaLibre]
+[Modulo(5013)]
 public sealed class LocalesComercialesController : ControllerBase
 {
     private readonly ILocalComercialService _service;

@@ -133,6 +133,27 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         return (int)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>
+    /// Vuelve a abrir un periodo cerrado para poder recalcularlo. Cerrar era irreversible
+    /// desde la aplicacion y obligaba a tocar la base a mano.
+    /// </summary>
+    public async Task<int> ReabrirPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            UPDATE dbo.PeriodosImpuesto
+            SET Estado = 'ABIERTO', FechaCierre = NULL
+            WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId AND Estado = 'CERRADO';
+            SELECT @@ROWCOUNT;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@PeriodoId", periodoId);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        return (int)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
     // ── Arrendamiento ────────────────────────────────────────────────────
     public async Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default)
     {
@@ -156,7 +177,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         return list;
     }
 
-    public async Task GenerarArrendamientoAsync(int periodoId, int empresaId, decimal porcentajeRenta, CancellationToken ct = default)
+    public async Task GenerarArrendamientoAsync(int periodoId, int empresaId, decimal porcentajeRenta, decimal porcentajeIGV, CancellationToken ct = default)
     {
         // Obtener datos del periodo para filtrar por mes/año
         const string periodoSql = "SELECT Anio, Mes FROM dbo.PeriodosImpuesto WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId;";
@@ -174,41 +195,96 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
             mes  = pr.GetInt32(1);
         }
 
-        // Recalcular arrendamiento desde movimientos de cobro del periodo
-        var genSql = $"""
-            -- Eliminar cálculo previo del periodo
+        // Base imponible = alquiler DEVENGADO del periodo por tienda (renta de 1ra categoría se declara
+        // por el mes que corresponde al alquiler, se haya cobrado o no), expresado en soles:
+        //  - cuotas de alquiler del sistema web: dbo.Movimiento con Op='I', sin Serie, Mes/Anno del periodo
+        //    (pendientes o pagadas; los recibos con Serie NO se suman para no duplicar el cobro);
+        //  - cargos históricos del sistema anterior: dbo.CtaCte (Grupo ALQUILER, Mes/Anno), solo para
+        //    tiendas que no tienen cuotas web en ese periodo;
+        //  - alquileres en dólares: se convierten con el tipo de cambio SUNAT (compra) de la última fecha
+        //    disponible hasta el fin del periodo (o el TC guardado en la cuota si existe).
+        // IGV incluido en el alquiler: Neto = Bruto / (1 + IGV%), IGV = Bruto - Neto; Renta = Neto x %Renta.
+        // Persona natural (1ra categoría) => IGV% = 0 en Constantes, con lo que Neto = Bruto.
+        const string genSql = """
             DELETE FROM dbo.Arrendamiento WHERE PeriodoId = @PeriodoId AND EmpresaId = @EmpresaId;
 
-            -- Insertar nuevo cálculo desde movimientos de alquiler activos del periodo
+            DECLARE @FinPeriodo date = EOMONTH(DATEFROMPARTS(@Anio, @Mes, 1));
+            DECLARE @TC decimal(18,4) =
+                (SELECT TOP 1 Compra FROM dbo.TipoCambioSunat WHERE Fecha <= @FinPeriodo ORDER BY Fecha DESC);
+            IF @TC IS NULL
+                SET @TC = (SELECT TOP 1 Compra FROM dbo.TipoCambioSunat ORDER BY Fecha DESC);
+            SET @TC = ISNULL(@TC, 0);
+
+            ;WITH cuotas AS (
+                SELECT LTRIM(RTRIM(m.Codigo)) AS Tienda,
+                       ISNULL(m.Piso,'')      AS Piso,
+                       CASE WHEN UPPER(ISNULL(m.Moneda,'SOLES')) IN ('SOLES','MN','S/','S','PEN')
+                            THEN ISNULL(m.MontoS, 0)
+                            ELSE ISNULL(NULLIF(m.MontoD,0), ISNULL(m.MontoS,0)) * ISNULL(NULLIF(m.TC,0), @TC)
+                       END AS MontoSoles,
+                       CASE WHEN UPPER(ISNULL(m.Moneda,'SOLES')) IN ('SOLES','MN','S/','S','PEN') THEN 0 ELSE 1 END AS EsDolar
+                FROM dbo.Movimiento m
+                WHERE m.EmpresaId = @EmpresaId
+                  AND m.Op = 'I'
+                  AND m.Serie IS NULL
+                  AND m.FechaAnu IS NULL
+                  AND UPPER(ISNULL(m.Grupo,'')) LIKE '%ALQ%'
+                  AND m.Anno = @Anio
+                  AND TRY_CAST(m.Mes AS int) = @Mes
+            ),
+            historicos AS (
+                SELECT LTRIM(RTRIM(c.Puesto)) AS Tienda,
+                       ISNULL(c.Piso,'')      AS Piso,
+                       CASE WHEN UPPER(ISNULL(c.Moneda,'MN')) IN ('SOLES','MN','S/','S','PEN')
+                            THEN ISNULL(c.MontoD, 0)
+                            ELSE ISNULL(c.MontoD, 0) * @TC
+                       END AS MontoSoles,
+                       CASE WHEN UPPER(ISNULL(c.Moneda,'MN')) IN ('SOLES','MN','S/','S','PEN') THEN 0 ELSE 1 END AS EsDolar
+                FROM dbo.CtaCte c
+                WHERE c.EmpresaId = @EmpresaId
+                  AND UPPER(ISNULL(c.Grupo,'')) LIKE '%ALQ%'
+                  AND c.Anno = @Anio
+                  AND TRY_CAST(c.Mes AS int) = @Mes
+                  AND NOT EXISTS (SELECT 1 FROM cuotas q WHERE q.Tienda = LTRIM(RTRIM(c.Puesto)))
+            ),
+            base AS (
+                SELECT Tienda, Piso, MontoSoles, EsDolar FROM cuotas
+                UNION ALL
+                SELECT Tienda, Piso, MontoSoles, EsDolar FROM historicos
+            ),
+            porTienda AS (
+                SELECT b.Tienda,
+                       MAX(b.Piso)      AS Piso,
+                       SUM(b.MontoSoles) AS Bruto,
+                       MAX(b.EsDolar)   AS EsDolar
+                FROM base b
+                GROUP BY b.Tienda
+            )
             INSERT INTO dbo.Arrendamiento
                 (EmpresaId, PeriodoId, Tienda, Nombre, Piso, MontoBruto, IGV, MontoNeto, ImpuestoRenta, Estado, FechaCalculo)
             SELECT
-                m.EmpresaId,
+                @EmpresaId,
                 @PeriodoId,
-                m.Codigo                                                       AS Tienda,
-                MAX(ISNULL(p.Nombre,''))                                       AS Nombre,
-                MAX(ISNULL(m.Piso,''))                                         AS Piso,
-                SUM(ISNULL(m.MontoS,0) + ISNULL(m.Soles,0))                   AS MontoBruto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @IGVRate)      AS IGV,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) / (1 + @IGVRate)) AS MontoNeto,
-                SUM((ISNULL(m.MontoS,0) + ISNULL(m.Soles,0)) * @RentaRate)    AS ImpuestoRenta,
-                'CALCULADO',
+                t.Tienda,
+                ISNULL(p.Nombre, '')                                                   AS Nombre,
+                ISNULL(NULLIF(t.Piso,''), ISNULL(p.PisoTexto,''))                      AS Piso,
+                ROUND(t.Bruto, 2)                                                      AS MontoBruto,
+                ROUND(t.Bruto - t.Bruto / (1 + @IGVRate), 2)                           AS IGV,
+                ROUND(t.Bruto / (1 + @IGVRate), 2)                                     AS MontoNeto,
+                ROUND(t.Bruto / (1 + @IGVRate) * @RentaRate, 2)                        AS ImpuestoRenta,
+                CASE WHEN t.EsDolar = 1 AND @TC = 0 THEN 'SIN TIPO DE CAMBIO' ELSE 'CALCULADO' END,
                 GETUTCDATE()
-            FROM dbo.Movimiento m
-            LEFT JOIN dbo.PadronActivo p
-                ON p.EmpresaId = m.EmpresaId
-               AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(m.Codigo))
-               AND ISNULL(p.Activo,'S') <> 'N'
-            WHERE m.EmpresaId = @EmpresaId
-              AND m.Op = 'I'
-              AND (m.Estado IS NULL OR m.Estado = 1)
-              AND UPPER(ISNULL(m.Grupo,'')) LIKE '%ALQ%'
-              AND YEAR(m.Fecha) = @Anio
-              AND MONTH(m.Fecha) = @Mes
-            GROUP BY m.EmpresaId, m.Codigo;
+            FROM porTienda t
+            OUTER APPLY (
+                SELECT MAX(pa.Nombre) AS Nombre, MAX(pa.PisoTexto) AS PisoTexto
+                FROM dbo.PadronActivo pa
+                WHERE pa.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(pa.Puesto)) = t.Tienda
+                  AND ISNULL(pa.Activo,'S') <> 'N'
+            ) p;
             """;
 
-        decimal igvRate   = 0.18m;
+        decimal igvRate   = porcentajeIGV   / 100m;
         decimal rentaRate = porcentajeRenta / 100m;
 
         await using var cmd = new SqlCommand(genSql, conn);
@@ -239,13 +315,24 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
 
     public async Task<IReadOnlyList<(int Anio, int Mes)>> ListarMesesConMovimientoAsync(int empresaId, CancellationToken ct = default)
     {
+        // Meses con alquiler devengado: cuotas web (Movimiento sin Serie) y cargos históricos (CtaCte),
+        // por su Mes/Anno, no por la fecha de cobro.
         const string sql = """
-            SELECT DISTINCT YEAR(Fecha) AS Anio, MONTH(Fecha) AS Mes
-            FROM dbo.Movimiento
-            WHERE EmpresaId = @EmpresaId
-              AND Op = 'I'
-              AND (Estado IS NULL OR Estado = 1)
-              AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
+            SELECT Anio, Mes FROM (
+                SELECT DISTINCT Anno AS Anio, TRY_CAST(Mes AS int) AS Mes
+                FROM dbo.Movimiento
+                WHERE EmpresaId = @EmpresaId
+                  AND Op = 'I'
+                  AND Serie IS NULL
+                  AND FechaAnu IS NULL
+                  AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
+                UNION
+                SELECT DISTINCT Anno, TRY_CAST(Mes AS int)
+                FROM dbo.CtaCte
+                WHERE EmpresaId = @EmpresaId
+                  AND UPPER(ISNULL(Grupo,'')) LIKE '%ALQ%'
+            ) x
+            WHERE Anio IS NOT NULL AND Mes BETWEEN 1 AND 12
             ORDER BY Anio, Mes;
             """;
 

@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/gastos")]
 [Authorize(Policy = "AccessToken")]
+// Gastos.
+[Modulo(32)]
 public sealed class GastosController : ControllerBase
 {
     private readonly IGastosService _service;

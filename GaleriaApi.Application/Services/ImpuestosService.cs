@@ -82,12 +82,24 @@ public sealed class ImpuestosService : IImpuestosService
         return MapPeriodo(found);
     }
 
+    public async Task<PeriodoImpuestoDto> ReabrirPeriodoAsync(int periodoId, int empresaId, CancellationToken ct = default)
+    {
+        var filas = await _repo.ReabrirPeriodoAsync(periodoId, empresaId, ct);
+        if (filas == 0)
+            throw new InvalidOperationException("Periodo no encontrado o ya estaba abierto.");
+
+        var periodos = await _repo.ListarPeriodosAsync(empresaId, ct);
+        var found = periodos.FirstOrDefault(p => p.PeriodoId == periodoId)
+            ?? throw new InvalidOperationException("Periodo no encontrado.");
+        return MapPeriodo(found);
+    }
+
     public async Task<ResumenImpuestoPeriodoDto> GenerarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default)
     {
         var constantes = await _repo.ObtenerConstantesAsync(empresaId, ct)
             ?? new ConstanteImpuesto { EmpresaId = empresaId };
 
-        await _repo.GenerarArrendamientoAsync(periodoId, empresaId, constantes.PorcentajeRenta, ct);
+        await _repo.GenerarArrendamientoAsync(periodoId, empresaId, constantes.PorcentajeRenta, constantes.PorcentajeIGV, ct);
         return await ObtenerResumenPeriodoAsync(periodoId, empresaId, ct);
     }
 
@@ -155,10 +167,11 @@ public sealed class ImpuestosService : IImpuestosService
             entity.PeriodoId = await _repo.InsertarPeriodoAsync(entity, ct);
             creados++;
 
-            await _repo.GenerarArrendamientoAsync(entity.PeriodoId, empresaId, constantes.PorcentajeRenta, ct);
+            await _repo.GenerarArrendamientoAsync(entity.PeriodoId, empresaId, constantes.PorcentajeRenta, constantes.PorcentajeIGV, ct);
             calculados++;
 
-            await _repo.CerrarPeriodoAsync(entity.PeriodoId, empresaId, ct);
+            // Los periodos quedan ABIERTOS: cerrarlos aqui impedia corregir un calculo,
+            // porque el cierre no se podia deshacer.
             detalle.Add($"{_meses[mes]} {anio} — creado y calculado ✓");
         }
 

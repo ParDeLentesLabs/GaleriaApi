@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/cobranzas")]
 [Authorize(Policy = "AccessToken")]
+// Cobros y recibos.
+[Modulo(30)]
 public sealed class CobranzasController : ControllerBase
 {
     private readonly ICobranzaService _cobranzaService;
@@ -42,6 +45,11 @@ public sealed class CobranzasController : ControllerBase
         }
         catch (ArgumentException ex)
         {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Reglas de aplicación del pago a las cuotas (p. ej. asignar más de lo cobrado).
             return BadRequest(new { message = ex.Message });
         }
     }
@@ -112,6 +120,35 @@ public sealed class CobranzasController : ControllerBase
         try
         {
             var items = await _cobranzaService.ObtenerDeudasPendientesAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+            return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Cuotas del contrato con su saldo y los pagos aplicados (incluidos los parciales).
+    /// Es el historial que se imprime en la copia del cliente.
+    /// </summary>
+    [HttpGet("cuotas")]
+    public async Task<ActionResult<IReadOnlyList<CuotaEstadoDto>>> ObtenerCuotas(
+        [FromQuery] string tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string grupo = "ALQUILER",
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var items = await _cobranzaService.ObtenerCuotasEstadoAsync(
                 usuarioId, empresaId, tienda.Trim(), reg, grupo, cancellationToken);
             return Ok(items);
         }
@@ -280,6 +317,9 @@ public sealed class CobranzasController : ControllerBase
     /// Tiendas con saldo neto de deuda pendiente (FoxPro: botón DEUDORES).
     /// grupo = 'ALQUILER' | 'MANTENIMIENTO' | '' (ambos).
     /// </summary>
+    // Es el reporte "Lista de Deudores" (4026), no la pantalla de cobranza: lo usa
+    // tambien Contabilidad, que no tiene el modulo de Cobranzas.
+    [Modulo(4026)]
     [HttpGet("deudores")]
     public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
         [FromQuery] string? grupo,

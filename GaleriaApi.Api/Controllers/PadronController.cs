@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron")]
 [Authorize(Policy = "AccessToken")]
+// El padron es el maestro de contratos: se consulta desde todas partes.
+[LecturaLibre]
+[Modulo(13)]
 public sealed class PadronController : ControllerBase
 {
     private readonly IPadronService _padronService;
@@ -194,13 +198,17 @@ public sealed class PadronController : ControllerBase
 
         try
         {
-            var newId = await _padronService.RenovarAsync(usuarioId, empresaId, padronId, cancellationToken);
-            if (!newId.HasValue)
+            var renovacion = await _padronService.RenovarAsync(usuarioId, empresaId, padronId, cancellationToken);
+            if (renovacion is null)
             {
                 return NotFound(new { message = "Registro no encontrado." });
             }
 
-            return Ok(new { id = newId.Value });
+            var mensaje = renovacion.Aviso ?? (renovacion.CuotasGeneradas > 0
+                ? $"Contrato renovado por {renovacion.NumeroMeses} mes(es). Se generaron {renovacion.CuotasGeneradas} cuota(s) por cobrar."
+                : "Contrato renovado. No se generaron cuotas: revise el plazo y el pago mensual del contrato.");
+
+            return Ok(new { id = renovacion.PadronId, renovacion, message = mensaje });
         }
         catch (UnauthorizedAccessException)
         {

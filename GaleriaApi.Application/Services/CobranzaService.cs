@@ -29,14 +29,33 @@ public sealed class CobranzaService : ICobranzaService
         if (string.IsNullOrWhiteSpace(dto.Tienda))
             throw new ArgumentException("La tienda es obligatoria.");
 
-        if (dto.Monto < 0)
-            throw new ArgumentException("El monto no puede ser negativo.");
+        if (dto.Monto <= 0)
+            throw new ArgumentException("El monto del pago debe ser mayor a cero.");
 
         var grupoValido = dto.Grupo?.ToUpperInvariant();
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
             throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
 
-        var (movimientoId, recibo) = await _cobranzaRepository.RegistrarPagoAsync(
+        // Importes aplicados a cada cuota (pagos parciales). Se validan aqui para devolver
+        // un mensaje claro al usuario antes de tocar la base de datos.
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;
+        if (dto.PagosCuota is { Count: > 0 })
+        {
+            var utiles = dto.PagosCuota.Where(p => p.Monto > 0).ToList();
+            if (utiles.Any(p => p.DeudaId <= 0))
+                throw new ArgumentException("Hay una cuota sin identificar en el detalle del pago.");
+
+            var totalAsignado = utiles.Sum(p => p.Monto);
+            if (totalAsignado - dto.Monto > 0.005m)
+                throw new ArgumentException(
+                    "La suma de los importes por cuota no puede superar el monto del pago.");
+
+            asignaciones = utiles
+                .Select(p => new PagoCuotaAsignacion(p.DeudaId, p.Monto))
+                .ToList();
+        }
+
+        var (movimientoId, recibo, monedaFinal, afiliadoFinal) = await _cobranzaRepository.RegistrarPagoAsync(
             empresaId: empresaId,
             tienda: dto.Tienda.Trim(),
             reg: dto.Reg,
@@ -54,6 +73,7 @@ public sealed class CobranzaService : ICobranzaService
             fechaMod: dto.FechaMod,
             usuario: usuario,
             deudaIds: dto.DeudaIds,
+            asignaciones: asignaciones,
             cancellationToken: cancellationToken);
 
         return new CobranzaResultDto
@@ -63,7 +83,9 @@ public sealed class CobranzaService : ICobranzaService
             Tienda       = dto.Tienda,
             Grupo        = grupoValido,
             Monto        = dto.Monto,
-            Moneda       = dto.Moneda,
+            // Moneda y nombre definitivos (los impone el repositorio desde el contrato)
+            Moneda       = monedaFinal,
+            Afiliado     = afiliadoFinal,
             Fecha        = DateTime.Today,
         };
     }
@@ -98,7 +120,28 @@ public sealed class CobranzaService : ICobranzaService
 
         return items.Select(d => new DeudaPendienteDto(
             d.MovimientoId, d.Fecha, d.FInicio, d.FFinal,
-            d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno
+            d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno,
+            d.Monto, d.Pagado, d.Saldo
+        )).ToList();
+    }
+
+    public async Task<IReadOnlyList<CuotaEstadoDto>> ObtenerCuotasEstadoAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        string grupo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var items = await _cobranzaRepository.ObtenerCuotasEstadoAsync(
+            empresaId, tienda.Trim(), reg, grupo, cancellationToken);
+
+        return items.Select(c => new CuotaEstadoDto(
+            c.MovimientoId, c.Fecha, c.FInicio, c.FFinal, c.Mes, c.Anno,
+            c.Moneda, c.Monto, c.Pagado, c.Saldo, c.Cancelada, c.EsParcial, c.Recibo,
+            c.Pagos.Select(p => new CuotaPagoDto(p.Recibo, p.Fecha, p.Monto, p.Usuario)).ToList()
         )).ToList();
     }
 
@@ -311,6 +354,7 @@ public sealed class CobranzaService : ICobranzaService
         Afiliado     = m.Afiliado,
         Obs          = m.Obs,
         Estado       = m.Estado,
+        Usuario      = m.Usuario,
         FechaCreacion = m.FechaCreacion,
     };
 

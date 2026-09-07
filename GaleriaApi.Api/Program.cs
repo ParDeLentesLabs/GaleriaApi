@@ -13,10 +13,21 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
 });
 
-builder.Services.AddControllers();
+builder.Services.AddControllers(options =>
+{
+    // La matriz de modulos manda tambien en la API, no solo en el menu.
+    options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
+
+    // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
+    options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
+});
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+// Snapshot diario del tamaño de la base para el panel Estado del Sistema
+builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration
@@ -67,6 +78,16 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("AccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireClaim("token_type", "access"));
 
+    // Gestion de accesos: solo el administrador supremo ve y configura usuarios,
+    // roles, galerias y auditoria. Antes bastaba con estar logueado, asi que
+    // cualquier usuario podia listar a todos y hasta asignarse SuperAdmin.
+    options.AddPolicy("GestionAccesos", policy =>
+        policy.RequireAuthenticatedUser()
+              .RequireClaim("token_type", "access")
+              .RequireAssertion(ctx =>
+                  ctx.User.HasClaim("is_superadmin", "true") ||
+                  ctx.User.IsInRole("SuperAdmin")));
+
     options.AddPolicy("PreAuthOrAccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireAssertion(ctx =>
             ctx.User.HasClaim("token_type", "pre_auth") || ctx.User.HasClaim("token_type", "access")));
@@ -90,8 +111,12 @@ app.UseExceptionHandler(errorApp =>
         var ex = feature.Error;
         var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
 
+        // Codigo corto que ve el usuario y que permite ubicar el error en el log.
+        var referencia = context.TraceIdentifier;
+
         logger.LogError(ex,
-            "[EXCEPCION NO MANEJADA] {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
+            "[EXCEPCION NO MANEJADA] Ref {Referencia} | {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
+            referencia,
             context.Request.Method,
             context.Request.Path,
             context.Request.QueryString,
@@ -110,12 +135,18 @@ app.UseExceptionHandler(errorApp =>
                 type = ex.GetType().FullName,
                 message = ex.Message,
                 innerException = ex.InnerException?.Message,
-                stackTrace = ex.StackTrace
+                stackTrace = ex.StackTrace,
+                referencia
             };
         }
         else
         {
-            body = new { error = "Error interno del servidor" };
+            body = new
+            {
+                error = "Error interno del servidor",
+                message = $"Ocurrió un error inesperado. Código de referencia: {referencia}",
+                referencia
+            };
         }
 
         await context.Response.WriteAsJsonAsync(body);
@@ -141,5 +172,12 @@ app.MapGet("/", (IHostEnvironment env) =>
     }));
 
 app.MapControllers();
+
+// Deja listos los roles operativos y su reparto de modulos antes de atender peticiones.
+using (var scope = app.Services.CreateScope())
+{
+    var sembrador = scope.ServiceProvider.GetRequiredService<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
+    await sembrador.SembrarAsync();
+}
 
 app.Run();

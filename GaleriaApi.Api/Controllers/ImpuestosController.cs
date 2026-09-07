@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/impuestos")]
 [Authorize(Policy = "AccessToken")]
+// Impuestos.
+[Modulo(42)]
 public sealed class ImpuestosController : ControllerBase
 {
     private readonly IImpuestosService _service;
@@ -58,6 +61,17 @@ public sealed class ImpuestosController : ControllerBase
         try
         {
             return Ok(await _service.CerrarPeriodoAsync(periodoId, empresaId, ct));
+        }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    [HttpPost("periodos/{periodoId:int}/reabrir")]
+    public async Task<ActionResult<PeriodoImpuestoDto>> ReabrirPeriodo(int periodoId, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            return Ok(await _service.ReabrirPeriodoAsync(periodoId, empresaId, ct));
         }
         catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
     }

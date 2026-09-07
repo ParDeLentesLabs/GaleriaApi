@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/descuentos")]
 [Authorize(Policy = "AccessToken")]
+// Descuentos.
+[Modulo(37)]
 public sealed class DescuentoController : ControllerBase
 {
     private readonly IDescuentoService _service;
