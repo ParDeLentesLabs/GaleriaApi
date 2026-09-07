@@ -22,7 +22,7 @@ public interface IPadronService
     Task<bool> SincronizarPagoMensualAsync(int usuarioId, int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> EliminarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default);
-    Task<int?> RenovarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default);
+    Task<RenovacionResultadoDto?> RenovarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PadronGestionItemDto>> ListarParaGestionAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default);
     Task<bool> ActualizarSituacionAsync(int usuarioId, int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default);
 }

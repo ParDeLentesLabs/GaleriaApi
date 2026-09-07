@@ -22,7 +22,7 @@ public sealed class DeudaService : IDeudaService
         _padronRepository  = padronRepository;
     }
 
-    public async Task<(int Insertadas, int Omitidas)> GenerarDeudasAlquilerAsync(int usuarioId, int empresaId, GenerarDeudasDto dto, CancellationToken cancellationToken = default)
+    public async Task<(int Insertadas, int Omitidas, int FueraDeContrato)> GenerarDeudasAlquilerAsync(int usuarioId, int empresaId, GenerarDeudasDto dto, CancellationToken cancellationToken = default)
     {
         var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaId);
         if (!tieneAcceso)

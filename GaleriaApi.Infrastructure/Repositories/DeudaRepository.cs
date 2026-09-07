@@ -1,4 +1,5 @@
 using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
@@ -97,17 +98,22 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         }
     }
 
-    public async Task<(int Insertadas, int Omitidas)> GenerarLoteAsync(
+    public async Task<(int Insertadas, int Omitidas, int FueraDeContrato)> GenerarLoteAsync(
         int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default)
     {
-        // Se lee tambien el Reg del contrato: si la linea no lo trae, la cuota quedaria
-        // con Reg nulo y no aparecería en Cobranzas, que filtra por contrato.
+        // Se lee tambien el Reg y el periodo del contrato: sin Reg la cuota no aparece en
+        // Cobranzas (filtra por contrato) y sin el periodo se podian generar cuotas de meses
+        // posteriores al fin del contrato, que descuadraban el total impreso en el recibo.
+        // Tras una renovacion la tienda tiene varios contratos: manda el vigente.
         const string padronSql = """
-            SELECT TOP 1 DNI, RUC, Nombre, Reg
+            SELECT TOP 1 DNI, RUC, Nombre, Reg, FechaInicio, FechaFin
             FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
-              AND ISNULL(Activo,'') <> 'N';
+              AND ISNULL(Activo,'') <> 'N'
+            ORDER BY FechaFin DESC, PadronId DESC;
+            -- Se ordena por FechaFin y no por EstadoContrato: dbo.PadronActivo es una vista
+            -- SELECT * creada antes de que existiera esa columna, asi que no la expone.
             """;
 
         // Evita generar dos veces la cuota del mismo mes para la misma tienda: se ignoran las
@@ -151,7 +157,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado, int? Reg)>(
+        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado, int? Reg, DateTime? Inicio, DateTime? Fin)>(
             StringComparer.OrdinalIgnoreCase);
 
         foreach (var puesto in uniquePuestos)
@@ -166,9 +172,11 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                     pr.IsDBNull(0) ? null : pr.GetString(0),
                     pr.IsDBNull(1) ? null : pr.GetString(1),
                     pr.IsDBNull(2) ? null : pr.GetString(2),
-                    pr.IsDBNull(3) ? (int?)null : pr.GetInt32(3)
+                    pr.IsDBNull(3) ? (int?)null : pr.GetInt32(3),
+                    pr.IsDBNull(4) ? (DateTime?)null : pr.GetDateTime(4),
+                    pr.IsDBNull(5) ? (DateTime?)null : pr.GetDateTime(5)
                   )
-                : (null, null, null, null);
+                : (null, null, null, null, null, null);
         }
 
         const string markPendienteSql = """
@@ -186,12 +194,23 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         {
             int inserted = 0;
             int omitidas = 0;
+            int fueraDeContrato = 0;
             foreach (var linea in lineas)
             {
-                var (dni, ruc, afiliado, regPadron) = padronMap.TryGetValue(linea.Tienda, out var pd)
+                var (dni, ruc, afiliado, regPadron, inicio, fin) = padronMap.TryGetValue(linea.Tienda, out var pd)
                     ? pd
-                    : (null, null, null, null);
+                    : (null, null, null, null, null, null);
                 var reg = linea.Reg ?? regPadron;
+
+                // El contrato manda: una cuota de un mes que no toca el periodo vigente
+                // dejaria al inquilino debiendo meses que no contrato. Para ampliar el
+                // plazo hay que renovar, que ya genera las cuotas del periodo nuevo.
+                if (inicio.HasValue && fin.HasValue && int.TryParse(linea.Mes, out var mesNum)
+                    && !CuotasDelContrato.CubreElMes(inicio.Value, fin.Value, mesNum, linea.Anno))
+                {
+                    fueraDeContrato++;
+                    continue;
+                }
 
                 bool esDolares = linea.Moneda.Equals("DOLARES", StringComparison.OrdinalIgnoreCase);
 
@@ -240,7 +259,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             }
 
             await tx.CommitAsync(cancellationToken);
-            return (inserted, omitidas);
+            return (inserted, omitidas, fueraDeContrato);
         }
         catch
         {

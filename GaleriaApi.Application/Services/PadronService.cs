@@ -2,6 +2,7 @@ using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 
 namespace GaleriaApi.Application.Services;
@@ -11,12 +12,18 @@ public sealed class PadronService : IPadronService
     private readonly IPadronRepository _padronRepository;
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ILocalComercialRepository _localComercialRepository;
+    private readonly IDeudaRepository _deudaRepository;
 
-    public PadronService(IPadronRepository padronRepository, IEmpresaRepository empresaRepository, ILocalComercialRepository localComercialRepository)
+    public PadronService(
+        IPadronRepository padronRepository,
+        IEmpresaRepository empresaRepository,
+        ILocalComercialRepository localComercialRepository,
+        IDeudaRepository deudaRepository)
     {
         _padronRepository = padronRepository;
         _empresaRepository = empresaRepository;
         _localComercialRepository = localComercialRepository;
+        _deudaRepository = deudaRepository;
     }
 
     public async Task<IReadOnlyList<PadronDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -102,11 +109,71 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.EliminarAsync(empresaId, padronId, cancellationToken);
     }
 
-    public async Task<int?> RenovarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
+    public async Task<RenovacionResultadoDto?> RenovarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        return await _padronRepository.RenovarAsync(empresaId, padronId, cancellationToken);
+
+        var contrato = await _padronRepository.RenovarAsync(empresaId, padronId, cancellationToken);
+        if (contrato is null)
+        {
+            return null;
+        }
+
+        // Renovar solo creaba el contrato: el inquilino quedaba con el plazo ampliado pero
+        // sin deuda, asi que en Cobranzas no habia nada que cobrarle. Se generan las cuotas
+        // del periodo nuevo, una por mes, que se pueden cobrar enteras o en partes.
+        var cuotas = ConstruirCuotasDelContrato(empresaId, contrato);
+        var generadas = 0;
+        string? avisoCuotas = null;
+        if (cuotas.Count > 0)
+        {
+            try
+            {
+                var (insertadas, _, _) = await _deudaRepository.GenerarLoteAsync(empresaId, cuotas, cancellationToken);
+                generadas = insertadas;
+            }
+            catch (Exception ex)
+            {
+                // El contrato ya quedo creado: devolver un error aqui lo haria invisible y el
+                // usuario renovaria otra vez, duplicandolo. Se avisa y se puede reintentar
+                // desde Deuda de Alquiler, que omite las cuotas ya existentes.
+                avisoCuotas = $"El contrato se renovó, pero no se pudieron generar las cuotas: {ex.Message}";
+            }
+        }
+
+        return new RenovacionResultadoDto
+        {
+            PadronId        = contrato.PadronId,
+            Reg             = contrato.Reg,
+            FechaInicio     = contrato.FechaInicio,
+            FechaFin        = contrato.FechaFin,
+            NumeroMeses     = contrato.NumeroMeses,
+            PagoMensual     = contrato.PagoMensual,
+            Moneda          = contrato.Moneda,
+            CuotasGeneradas = generadas,
+            TotalGenerado   = generadas * contrato.PagoMensual,
+            Aviso           = avisoCuotas,
+        };
     }
+
+    /// <summary>Las cuotas del plazo renovado, con la regla de contrato de Domain.</summary>
+    private static List<DeudaLinea> ConstruirCuotasDelContrato(int empresaId, RenovacionContrato c) =>
+        CuotasDelContrato.Construir(c.FechaInicio, c.NumeroMeses, c.PagoMensual)
+            .Select(q => new DeudaLinea
+            {
+                EmpresaId        = empresaId,
+                Tienda           = c.Puesto,
+                Reg              = c.Reg,
+                Piso             = c.Piso,
+                FechaVencimiento = q.Desde,
+                Desde            = q.Desde,
+                Hasta            = q.Hasta,
+                Importe          = q.Importe,
+                Mes              = q.Mes.ToString("00"),
+                Anno             = q.Anno,
+                Moneda           = c.Moneda,
+            })
+            .ToList();
 
     public async Task<IReadOnlyList<PadronGestionItemDto>> ListarParaGestionAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
     {

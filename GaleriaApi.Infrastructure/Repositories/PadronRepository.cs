@@ -685,7 +685,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return rows > 0;
     }
 
-    public async Task<int?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    public async Task<RenovacionContrato?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         const string sql = """
             -- NEXT VALUE FOR no se puede usar dentro de una subconsulta (restriccion de
@@ -768,7 +768,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 0 AS MontoAlquiler,
                 p.Metraje,
                 p.FechaFin AS FechaInicio,
-                DATEADD(day, COALESCE(p.NumeroMeses, 0) * 30, p.FechaFin) AS FechaFin,
+                DATEADD(month, CAST(COALESCE(p.NumeroMeses, 0) AS int), p.FechaFin) AS FechaFin,
                 p.NumeroCarnet,
                 '' AS Situacion,
                 p.Estado,
@@ -818,7 +818,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             FROM dbo.PadronActivo p
             WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
 
-            SELECT CAST(SCOPE_IDENTITY() AS int);
+            DECLARE @NewId int = CAST(SCOPE_IDENTITY() AS int);
+
+            SELECT PadronId, Puesto, Reg, PisoTexto, PagoMensual, Moneda,
+                   FechaInicio, FechaFin, NumeroMeses
+            FROM dbo.Padron
+            WHERE PadronId = @NewId;
             """;
 
         await using var connection = CreateConnection();
@@ -828,13 +833,22 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         command.Parameters.AddWithValue("@PadronId", padronId);
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
 
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        if (result is null || result == DBNull.Value)
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        return result is int id ? id : Convert.ToInt32(result);
+        return new RenovacionContrato(
+            PadronId:     reader.GetInt32(0),
+            Puesto:       reader.IsDBNull(1) ? string.Empty : reader.GetString(1).Trim(),
+            Reg:          reader.IsDBNull(2) ? null : reader.GetInt32(2),
+            Piso:         reader.IsDBNull(3) ? null : reader.GetString(3).Trim(),
+            PagoMensual:  reader.IsDBNull(4) ? 0m : reader.GetDecimal(4),
+            Moneda:       reader.IsDBNull(5) ? "SOLES" : reader.GetString(5).Trim(),
+            FechaInicio:  reader.IsDBNull(6) ? DateTime.Today : reader.GetDateTime(6),
+            FechaFin:     reader.IsDBNull(7) ? DateTime.Today : reader.GetDateTime(7),
+            NumeroMeses:  reader.IsDBNull(8) ? 0 : (int)reader.GetDecimal(8));
     }
 
     public async Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default)
