@@ -122,6 +122,84 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
         return rows > 0;
     }
 
+    /// <summary>
+    /// Cambia la contrasena. No habia forma de hacerlo desde la aplicacion: si alguien
+    /// la olvidaba, la unica salida era crearle otro usuario o tocar la base a mano.
+    /// </summary>
+    public async Task<bool> ActualizarPasswordAsync(
+        int usuarioId, byte[] passwordHash, byte[] passwordSalt, string hashAlgorithm, int iteraciones)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"UPDATE dbo.Usuario
+              SET PasswordHash      = @PasswordHash,
+                  PasswordSalt      = @PasswordSalt,
+                  HashAlgorithm     = @HashAlgorithm,
+                  Iteraciones       = @Iteraciones,
+                  FechaModificacion = SYSUTCDATETIME()
+              WHERE UsuarioId = @UsuarioId;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.AddWithValue("@PasswordHash", passwordHash);
+        command.Parameters.AddWithValue("@PasswordSalt", passwordSalt);
+        command.Parameters.AddWithValue("@HashAlgorithm", hashAlgorithm);
+        command.Parameters.AddWithValue("@Iteraciones", iteraciones);
+
+        await connection.OpenAsync();
+        return await command.ExecuteNonQueryAsync() > 0;
+    }
+
+    /// <summary>
+    /// Credenciales por id. sp_Usuario_ObtenerPorId no devuelve el hash, asi que sin
+    /// esto no habia forma de comprobar la clave actual al cambiarla.
+    /// </summary>
+    public async Task<(byte[] Hash, byte[] Salt, int Iteraciones)?> ObtenerCredencialesAsync(int usuarioId)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"SELECT PasswordHash, PasswordSalt, ISNULL(Iteraciones, 0)
+              FROM dbo.Usuario WHERE UsuarioId = @UsuarioId;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync() || reader.IsDBNull(0) || reader.IsDBNull(1))
+        {
+            return null;
+        }
+
+        return ((byte[])reader[0], (byte[])reader[1], reader.GetInt32(2));
+    }
+
+    /// <summary>Comprueba si otro usuario ya tiene ese correo (el correo es la identidad).</summary>
+    public async Task<bool> ExisteOtroConEmailAsync(int usuarioId, string emailNormalizado)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"SELECT COUNT(1) FROM dbo.Usuario
+              WHERE UsuarioId <> @UsuarioId
+                AND UPPER(LTRIM(RTRIM(Email))) = @Email
+                AND ISNULL(Estado,'') <> 'Eliminado';",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.AddWithValue("@Email", emailNormalizado);
+
+        await connection.OpenAsync();
+        return Convert.ToInt32(await command.ExecuteScalarAsync()) > 0;
+    }
+
     public async Task<List<Usuario>> ListarAsync()
     {
         var usuarios = new List<Usuario>();

@@ -177,6 +177,11 @@ public sealed class AccesosServiceTests
             return Task.CompletedTask;
         }
 
+        public Task<Dictionary<int, List<string>>> ListarRolesDeTodosAsync()
+            => Task.FromResult(RolesByUsuario.ToDictionary(
+                par => par.Key,
+                par => par.Value.Select(r => r.Name).ToList()));
+
         public Task<bool> EsSoloLecturaAsync(int usuarioId) => Task.FromResult(false);
 
         public Task<bool> RevocarRolDeUsuarioAsync(int usuarioId, int rolId)
@@ -207,6 +212,15 @@ public sealed class AccesosServiceTests
             usuario.Estado = estado;
             return Task.FromResult(true);
         }
+
+        public Task<bool> ActualizarPasswordAsync(int usuarioId, byte[] passwordHash, byte[] passwordSalt, string hashAlgorithm, int iteraciones)
+            => Task.FromResult(true);
+
+        public Task<(byte[] Hash, byte[] Salt, int Iteraciones)?> ObtenerCredencialesAsync(int usuarioId)
+            => Task.FromResult<(byte[], byte[], int)?>(null);
+
+        public Task<bool> ExisteOtroConEmailAsync(int usuarioId, string emailNormalizado)
+            => Task.FromResult(false);
 
         public Task<List<Usuario>> ListarAsync() => Task.FromResult(Users.Values.ToList());
 

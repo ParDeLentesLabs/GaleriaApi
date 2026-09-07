@@ -20,5 +20,8 @@ public interface IUsuarioRepository
     Task<Usuario?> ObtenerPorIdAsync(int usuarioId);
     Task<int> ActualizarAsync(int usuarioId, string nombre, string? apellido, string email, string? nombreUsuario, string? telefono, string? estado);
     Task<bool> ActualizarEstadoAsync(int usuarioId, string estado);
+    Task<bool> ActualizarPasswordAsync(int usuarioId, byte[] passwordHash, byte[] passwordSalt, string hashAlgorithm, int iteraciones);
+    Task<(byte[] Hash, byte[] Salt, int Iteraciones)?> ObtenerCredencialesAsync(int usuarioId);
+    Task<bool> ExisteOtroConEmailAsync(int usuarioId, string emailNormalizado);
     Task<List<Usuario>> ListarAsync();
 }

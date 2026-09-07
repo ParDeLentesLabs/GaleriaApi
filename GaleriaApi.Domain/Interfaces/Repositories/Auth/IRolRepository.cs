@@ -8,6 +8,9 @@ public interface IRolRepository
     Task<Rol?> ObtenerPorIdAsync(int rolId);
     Task<List<Rol>> ListarPorUsuarioAsync(int usuarioId);
     Task AsignarRolAUsuarioAsync(int usuarioId, int rolId);
+    /// <summary>Todos los pares usuario-rol en una sola consulta.</summary>
+    Task<Dictionary<int, List<string>>> ListarRolesDeTodosAsync();
+
     /// <summary>true si todos los roles del usuario son de solo lectura.</summary>
     Task<bool> EsSoloLecturaAsync(int usuarioId);
 

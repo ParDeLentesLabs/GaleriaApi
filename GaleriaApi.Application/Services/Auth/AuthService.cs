@@ -374,6 +374,47 @@ public sealed class AuthService : IAuthService
         };
     }
 
+    /// <summary>
+    /// El usuario se cambia su propia clave. Hace falta la actual: sin esto, quien
+    /// dejara una sesion abierta podria cambiarla y quedarse con la cuenta.
+    /// </summary>
+    public async Task<ApiResponse<string>> CambiarPasswordAsync(int usuarioId, CambiarPasswordRequestDto request)
+    {
+        try
+        {
+            var credenciales = await _usuarioRepository.ObtenerCredencialesAsync(usuarioId);
+            if (credenciales is null)
+            {
+                return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
+            }
+
+            var actualValida = _passwordHasher.VerifyPassword(
+                request.PasswordActual, credenciales.Value.Hash, credenciales.Value.Salt, credenciales.Value.Iteraciones);
+            if (!actualValida)
+            {
+                _logger.LogWarning("Cambio de contrasena rechazado: clave actual incorrecta ({UsuarioId})", usuarioId);
+                return ApiResponse<string>.ErrorResponse("La contraseña actual no es correcta");
+            }
+
+            if (request.PasswordNueva.Trim().Length < 8)
+            {
+                return ApiResponse<string>.ErrorResponse("La nueva contraseña debe tener al menos 8 caracteres");
+            }
+
+            var (hash, salt, algoritmo, iteraciones) = _passwordHasher.HashPassword(request.PasswordNueva.Trim());
+            var ok = await _usuarioRepository.ActualizarPasswordAsync(usuarioId, hash, salt, algoritmo, iteraciones);
+
+            return ok
+                ? ApiResponse<string>.SuccessResponse("OK", "Contraseña actualizada correctamente")
+                : ApiResponse<string>.ErrorResponse("No se pudo actualizar la contraseña");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error cambiando la contrasena del usuario {UsuarioId}", usuarioId);
+            return ApiResponse<string>.ErrorResponse("Error cambiando la contraseña", [ex.Message]);
+        }
+    }
+
     private static UsuarioDto MapUsuario(Usuario usuario, List<Rol> roles, Empresa? empresa)
     {
         return new UsuarioDto
