@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/salud-sistema")]
 [Authorize(Policy = "AccessToken")]
+// Estado del servidor y de la base de datos.
+[Modulo(11)]
 public sealed class SaludSistemaController : ControllerBase
 {
     private readonly ISaludSistemaService _service;

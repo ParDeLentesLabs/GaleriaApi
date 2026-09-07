@@ -177,6 +177,8 @@ public sealed class AccesosServiceTests
             return Task.CompletedTask;
         }
 
+        public Task<bool> EsSoloLecturaAsync(int usuarioId) => Task.FromResult(false);
+
         public Task<bool> RevocarRolDeUsuarioAsync(int usuarioId, int rolId)
         {
             if (RolesByUsuario.TryGetValue(usuarioId, out var roles))

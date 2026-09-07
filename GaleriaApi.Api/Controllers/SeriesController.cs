@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/series")]
 [Authorize(Policy = "AccessToken")]
+// Las series numeran los recibos que emite cualquier cobro.
+[LecturaLibre]
+[Modulo(21)]
 public sealed class SeriesController : ControllerBase
 {
     private readonly ISerieReciboService _service;

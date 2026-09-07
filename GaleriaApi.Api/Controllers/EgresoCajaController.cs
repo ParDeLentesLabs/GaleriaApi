@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/egreso-caja")]
 [Authorize(Policy = "AccessToken")]
+// Egresos de caja.
+[Modulo(31)]
 public sealed class EgresoCajaController : ControllerBase
 {
     private readonly IEgresoCajaService _service;

@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/gastos-mantenimiento")]
 [Authorize(Policy = "AccessToken")]
+// Generacion de gastos de mantenimiento.
+[Modulo(29)]
 public sealed class GastosMantenimientoController : ControllerBase
 {
     private readonly IGastoMantenimientoService _service;

@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/impuestos")]
 [Authorize(Policy = "AccessToken")]
+// Impuestos.
+[Modulo(42)]
 public sealed class ImpuestosController : ControllerBase
 {
     private readonly IImpuestosService _service;

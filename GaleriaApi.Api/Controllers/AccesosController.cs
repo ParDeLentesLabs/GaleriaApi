@@ -8,7 +8,7 @@ namespace GaleriaApi.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Policy = "AccessToken")]
+[Authorize(Policy = "GestionAccesos")]
 public sealed class AccesosController : ControllerBase
 {
     private readonly IAccesosService _accesosService;

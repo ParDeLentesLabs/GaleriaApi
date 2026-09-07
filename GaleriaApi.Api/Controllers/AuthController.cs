@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces.Auth;
@@ -8,6 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+// Iniciar sesion y elegir galeria.
+[AccesoLibre]
 public sealed class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;

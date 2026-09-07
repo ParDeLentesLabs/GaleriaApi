@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/deudas")]
 [Authorize(Policy = "AccessToken")]
+// Generacion de deudas: alquiler, varias, energia y arbitrios.
+[Modulo(25, 26, 27, 28)]
 public sealed class DeudasController : ControllerBase
 {
     private readonly IDeudaService _deudaService;

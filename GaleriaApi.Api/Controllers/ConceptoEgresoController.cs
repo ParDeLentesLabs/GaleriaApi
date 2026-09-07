@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +9,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/conceptos-egreso")]
 [Authorize(Policy = "AccessToken")]
+// Conceptos de egreso: los usa Gastos, los define el plan de cuentas.
+[LecturaLibre]
+[Modulo(14)]
 public sealed class ConceptoEgresoController : ControllerBase
 {
     private readonly IConceptoEgresoService _service;

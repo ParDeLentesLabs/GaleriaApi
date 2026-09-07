@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,6 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/memorandum")]
 [Authorize(Policy = "AccessToken")]
+// Memorandos al inquilino.
+[Modulo(1016)]
 public sealed class MemorandumController : ControllerBase
 {
     private readonly IMemorandumService _memorandumService;

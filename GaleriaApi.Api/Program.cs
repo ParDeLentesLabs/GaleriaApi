@@ -13,11 +13,19 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
 });
 
-builder.Services.AddControllers();
+builder.Services.AddControllers(options =>
+{
+    // La matriz de modulos manda tambien en la API, no solo en el menu.
+    options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
+
+    // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
+    options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
+});
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 // Snapshot diario del tamaño de la base para el panel Estado del Sistema
+builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 
@@ -69,6 +77,16 @@ builder.Services.AddAuthorization(options =>
 
     options.AddPolicy("AccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireClaim("token_type", "access"));
+
+    // Gestion de accesos: solo el administrador supremo ve y configura usuarios,
+    // roles, galerias y auditoria. Antes bastaba con estar logueado, asi que
+    // cualquier usuario podia listar a todos y hasta asignarse SuperAdmin.
+    options.AddPolicy("GestionAccesos", policy =>
+        policy.RequireAuthenticatedUser()
+              .RequireClaim("token_type", "access")
+              .RequireAssertion(ctx =>
+                  ctx.User.HasClaim("is_superadmin", "true") ||
+                  ctx.User.IsInRole("SuperAdmin")));
 
     options.AddPolicy("PreAuthOrAccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireAssertion(ctx =>
@@ -154,5 +172,12 @@ app.MapGet("/", (IHostEnvironment env) =>
     }));
 
 app.MapControllers();
+
+// Deja listos los roles operativos y su reparto de modulos antes de atender peticiones.
+using (var scope = app.Services.CreateScope())
+{
+    var sembrador = scope.ServiceProvider.GetRequiredService<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
+    await sembrador.SembrarAsync();
+}
 
 app.Run();

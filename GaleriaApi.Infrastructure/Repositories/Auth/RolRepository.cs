@@ -32,11 +32,56 @@ public sealed class RolRepository : BaseRepository, IRolRepository
                 RoleId = reader.GetInt32(reader.GetOrdinal("RolId")),
                 Name = reader.GetString(reader.GetOrdinal("Nombre")),
                 Description = reader.IsDBNull(reader.GetOrdinal("Descripcion")) ? null : reader.GetString(reader.GetOrdinal("Descripcion")),
-                IsSystemRole = hasIsSystemRole && !reader.IsDBNull(reader.GetOrdinal("IsSystemRole")) && reader.GetBoolean(reader.GetOrdinal("IsSystemRole"))
+                IsSystemRole = hasIsSystemRole && !reader.IsDBNull(reader.GetOrdinal("IsSystemRole")) && reader.GetBoolean(reader.GetOrdinal("IsSystemRole")),
+                SoloLectura = HasColumn(reader, "SoloLectura") && !reader.IsDBNull(reader.GetOrdinal("SoloLectura")) && reader.GetBoolean(reader.GetOrdinal("SoloLectura")),
+                Activo = !HasColumn(reader, "Activo") || reader.IsDBNull(reader.GetOrdinal("Activo")) || reader.GetBoolean(reader.GetOrdinal("Activo"))
             });
         }
 
+        await CompletarMarcasAsync(roles);
         return roles;
+    }
+
+    /// <summary>
+    /// El procedimiento sp_Roles_Listar no devuelve las columnas nuevas, asi que salian
+    /// siempre con su valor por defecto y ningun rol figuraba archivado ni de solo
+    /// lectura. Se completan leyendo la tabla directamente.
+    /// </summary>
+    private async Task CompletarMarcasAsync(List<Rol> roles)
+    {
+        if (roles.Count == 0) return;
+
+        const string sql = """
+            SELECT RoleId,
+                   ISNULL(Activo, 1)      AS Activo,
+                   ISNULL(SoloLectura, 0) AS SoloLectura
+            FROM dbo.Roles;
+            """;
+
+        try
+        {
+            using var connection = CreateConnection();
+            using var command = new SqlCommand(sql, connection) { CommandType = CommandType.Text };
+            await connection.OpenAsync();
+            using var reader = await command.ExecuteReaderAsync();
+
+            var marcas = new Dictionary<int, (bool Activo, bool SoloLectura)>();
+            while (await reader.ReadAsync())
+            {
+                marcas[reader.GetInt32(0)] = (reader.GetBoolean(1), reader.GetBoolean(2));
+            }
+
+            foreach (var rol in roles)
+            {
+                if (!marcas.TryGetValue(rol.RoleId, out var m)) continue;
+                rol.Activo = m.Activo;
+                rol.SoloLectura = m.SoloLectura;
+            }
+        }
+        catch
+        {
+            // Si las columnas aun no existen, los roles quedan como activos.
+        }
     }
 
     public async Task<Rol?> ObtenerPorIdAsync(int rolId)
@@ -78,6 +123,40 @@ public sealed class RolRepository : BaseRepository, IRolRepository
 
         await connection.OpenAsync();
         await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// El usuario solo consulta si TODOS sus roles son de solo lectura. Se pregunta
+    /// directo a la tabla porque el procedimiento que lista los roles no devuelve la
+    /// marca, y de ahi salia siempre en falso: el Lector podia escribir.
+    /// </summary>
+    public async Task<bool> EsSoloLecturaAsync(int usuarioId)
+    {
+        const string sql = """
+            SELECT CASE
+                     WHEN COUNT(1) = 0 THEN 0
+                     WHEN SUM(CASE WHEN ISNULL(r.SoloLectura, 0) = 0 THEN 1 ELSE 0 END) = 0 THEN 1
+                     ELSE 0
+                   END
+            FROM dbo.UsuarioRoles ur
+            INNER JOIN dbo.Roles r ON r.RoleId = ur.RolId
+            WHERE ur.UsuarioId = @UsuarioId;
+            """;
+
+        try
+        {
+            using var connection = CreateConnection();
+            using var command = new SqlCommand(sql, connection) { CommandType = CommandType.Text };
+            command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+            await connection.OpenAsync();
+            var valor = await command.ExecuteScalarAsync();
+            return valor is not null && valor != DBNull.Value && Convert.ToInt32(valor) == 1;
+        }
+        catch
+        {
+            // Si la columna aun no existe, nadie queda bloqueado por error.
+            return false;
+        }
     }
 
     public async Task<bool> RevocarRolDeUsuarioAsync(int usuarioId, int rolId)
