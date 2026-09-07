@@ -13,6 +13,8 @@ public interface IAccesosService
     Task<ApiResponse<string>> AsignarRolAUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
     Task<ApiResponse<string>> RevocarRolDeUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null);
     Task<ApiResponse<string>> ActualizarEstadoUsuarioAsync(int usuarioId, string estado, int? actorUsuarioId = null);
+    Task<ApiResponse<UsuarioDto>> ActualizarUsuarioAsync(int usuarioId, ActualizarUsuarioRequestDto request, int? actorUsuarioId = null);
+    Task<ApiResponse<PasswordRestablecidaDto>> RestablecerPasswordAsync(int usuarioId, string? password, int? actorUsuarioId = null);
     Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId);
     Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, int? actorUsuarioId = null);
     Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null);

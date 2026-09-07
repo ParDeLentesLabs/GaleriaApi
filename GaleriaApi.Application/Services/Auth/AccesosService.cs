@@ -66,13 +66,14 @@ public sealed class AccesosService : IAccesosService
         {
             var usuarios = await _usuarioRepository.ListarAsync();
 
-            // Carga roles de todos los usuarios en paralelo para evitar N+1 secuencial.
-            var rolesTasks = usuarios.Select(u => _rolRepository.ListarPorUsuarioAsync(u.UsuarioId));
-            var todosLosRoles = await Task.WhenAll(rolesTasks);
+            // Una sola consulta con todos los pares usuario-rol: antes se preguntaba
+            // usuario por usuario y la pantalla tardaba segundos en abrir.
+            var rolesPorUsuario = await _rolRepository.ListarRolesDeTodosAsync();
 
-            var resultado = usuarios.Zip(todosLosRoles, (usuario, roles) =>
+            var resultado = usuarios.Select(usuario =>
             {
-                var isSuperAdminByRole = roles.Any(r => string.Equals(r.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
+                var roles = rolesPorUsuario.TryGetValue(usuario.UsuarioId, out var r) ? r : [];
+                var isSuperAdminByRole = roles.Any(n => string.Equals(n, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
                 return new UsuarioDto
                 {
                     UsuarioId = usuario.UsuarioId,
@@ -86,7 +87,7 @@ public sealed class AccesosService : IAccesosService
                     IsSuperAdmin = usuario.IsSuperAdmin || isSuperAdminByRole,
                     IsProtectedSystemUser = usuario.IsProtectedSystemUser,
                     FechaCreacion = usuario.FechaCreacion,
-                    Roles = roles.Select(r => r.Name).ToList()
+                    Roles = roles.ToList()
                 };
             }).ToList();
 
@@ -474,6 +475,140 @@ public sealed class AccesosService : IAccesosService
             _logger.LogError(ex, "Error actualizando estado para usuario {UsuarioId}", usuarioId);
             return ApiResponse<string>.ErrorResponse("Error actualizando estado", [ex.Message]);
         }
+    }
+
+    /// <summary>
+    /// Corrige los datos de un usuario. Hasta ahora un nombre mal escrito quedaba mal
+    /// para siempre y un cambio de correo obligaba a crear otra cuenta, perdiendo el
+    /// historial de esa persona.
+    /// </summary>
+    public async Task<ApiResponse<UsuarioDto>> ActualizarUsuarioAsync(
+        int usuarioId, ActualizarUsuarioRequestDto request, int? actorUsuarioId = null)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("Usuario no encontrado");
+            }
+
+            var email = request.Email.Trim();
+            var emailNormalizado = email.ToUpperInvariant();
+
+            if (await _usuarioRepository.ExisteOtroConEmailAsync(usuarioId, emailNormalizado))
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("Ya existe otro usuario con ese correo");
+            }
+
+            // El correo es con lo que se inicia sesion: cambiarlo se audita aparte.
+            var cambioCorreo = !string.Equals(usuario.Email, email, StringComparison.OrdinalIgnoreCase);
+
+            await _usuarioRepository.ActualizarAsync(
+                usuarioId,
+                request.Nombre.Trim(),
+                request.Apellido?.Trim(),
+                email,
+                usuario.NombreUsuario,
+                request.Telefono?.Trim(),
+                usuario.Estado);
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actorUsuarioId,
+                "ACCESOS.USUARIO.ACTUALIZAR",
+                "Usuario",
+                usuarioId.ToString(),
+                cambioCorreo ? $"Correo: {usuario.Email} -> {email}" : "Datos actualizados");
+
+            var actualizado = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            var roles = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
+
+            return ApiResponse<UsuarioDto>.SuccessResponse(new UsuarioDto
+            {
+                UsuarioId = usuarioId,
+                Nombre = actualizado?.Nombre ?? request.Nombre,
+                Apellido = actualizado?.Apellido,
+                Email = actualizado?.Email ?? email,
+                Telefono = actualizado?.Telefono,
+                Estado = actualizado?.Estado ?? usuario.Estado,
+                IsSuperAdmin = actualizado?.IsSuperAdmin ?? false,
+                Roles = roles.Select(x => x.Name).ToList(),
+            }, "Usuario actualizado correctamente");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error actualizando el usuario {UsuarioId}", usuarioId);
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error actualizando el usuario", [ex.Message]);
+        }
+    }
+
+    /// <summary>
+    /// Restablecimiento por el administrador supremo. Si no llega una clave se genera
+    /// una temporal y se devuelve una unica vez, para entregarsela a la persona.
+    /// </summary>
+    public async Task<ApiResponse<PasswordRestablecidaDto>> RestablecerPasswordAsync(
+        int usuarioId, string? password, int? actorUsuarioId = null)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null)
+            {
+                return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("Usuario no encontrado");
+            }
+
+            var generada = string.IsNullOrWhiteSpace(password);
+            var clave = generada ? GenerarPasswordTemporal() : password!.Trim();
+
+            if (clave.Length < 8)
+            {
+                return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("La contraseña debe tener al menos 8 caracteres");
+            }
+
+            var (hash, salt, algoritmo, iteraciones) = _passwordHasher.HashPassword(clave);
+            var ok = await _usuarioRepository.ActualizarPasswordAsync(usuarioId, hash, salt, algoritmo, iteraciones);
+            if (!ok)
+            {
+                return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("No se pudo restablecer la contraseña");
+            }
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actorUsuarioId,
+                "ACCESOS.USUARIO.PASSWORD.RESTABLECER",
+                "Usuario",
+                usuarioId.ToString(),
+                generada ? "Clave temporal generada por el sistema" : "Clave definida por el administrador");
+
+            return ApiResponse<PasswordRestablecidaDto>.SuccessResponse(new PasswordRestablecidaDto
+            {
+                UsuarioId = usuarioId,
+                Email = usuario.Email ?? string.Empty,
+                PasswordTemporal = generada ? clave : null,
+            }, generada
+                ? "Contraseña temporal generada. Entréguesela a la persona; solo se muestra una vez."
+                : "Contraseña restablecida correctamente.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error restableciendo la contrasena del usuario {UsuarioId}", usuarioId);
+            return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("Error restableciendo la contraseña", [ex.Message]);
+        }
+    }
+
+    /// <summary>Clave temporal legible: sin caracteres que se confundan al dictarla.</summary>
+    private static string GenerarPasswordTemporal()
+    {
+        const string letras = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+        const string minusculas = "abcdefghijkmnopqrstuvwxyz";
+        const string digitos = "23456789";
+        var azar = System.Security.Cryptography.RandomNumberGenerator.Create();
+        string Tomar(string fuente, int cantidad)
+        {
+            var bytes = new byte[cantidad];
+            azar.GetBytes(bytes);
+            return new string(bytes.Select(b => fuente[b % fuente.Length]).ToArray());
+        }
+        return $"{Tomar(letras, 2)}{Tomar(minusculas, 5)}{Tomar(digitos, 3)}!";
     }
 
     public async Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId)

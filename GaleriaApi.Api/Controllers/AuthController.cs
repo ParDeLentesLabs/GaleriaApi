@@ -123,6 +123,26 @@ public sealed class AuthController : ControllerBase
         return response.Success ? Ok(response) : NotFound(response);
     }
 
+    /// <summary>El usuario cambia su propia contrasena indicando la actual.</summary>
+    [HttpPost("cambiar-password")]
+    [Authorize(Policy = "AccessToken")]
+    public async Task<ActionResult<ApiResponse<string>>> CambiarPassword([FromBody] CambiarPasswordRequestDto request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (string.IsNullOrEmpty(userIdClaim) || !int.TryParse(userIdClaim, out var usuarioId))
+        {
+            return Unauthorized(ApiResponse<string>.ErrorResponse("Token invalido"));
+        }
+
+        var response = await _authService.CambiarPasswordAsync(usuarioId, request);
+        return response.Success ? Ok(response) : BadRequest(response);
+    }
+
     [HttpGet("verify")]
     [Authorize(Policy = "AccessToken")]
     public IActionResult VerifyToken()
