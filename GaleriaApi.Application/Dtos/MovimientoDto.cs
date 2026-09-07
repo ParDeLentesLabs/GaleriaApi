@@ -15,5 +15,9 @@ public sealed class MovimientoDto
     public string? Afiliado { get; init; }
     public string? Obs { get; init; }
     public bool Estado { get; init; }
+
+    /// <summary>Quien registro el movimiento. Se guardaba en la base pero no se
+    /// devolvia, asi que desde la aplicacion no habia forma de saber quien cobro.</summary>
+    public string? Usuario { get; init; }
     public DateTime FechaCreacion { get; init; }
 }

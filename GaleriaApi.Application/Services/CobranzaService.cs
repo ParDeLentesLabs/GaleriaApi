@@ -354,6 +354,7 @@ public sealed class CobranzaService : ICobranzaService
         Afiliado     = m.Afiliado,
         Obs          = m.Obs,
         Estado       = m.Estado,
+        Usuario      = m.Usuario,
         FechaCreacion = m.FechaCreacion,
     };
 
