@@ -32,11 +32,15 @@ public sealed class DeudasController : ControllerBase
 
         try
         {
-            var (insertadas, omitidas) = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
-            var mensaje = omitidas == 0
-                ? $"Se generaron {insertadas} deuda(s) correctamente."
-                : $"Se generaron {insertadas} deuda(s). Se omitieron {omitidas} porque ya existía la cuota de ese mes.";
-            return Ok(new { insertadas, omitidas, message = mensaje });
+            var (insertadas, omitidas, fueraDeContrato) = await _deudaService.GenerarDeudasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
+
+            var partes = new List<string> { $"Se generaron {insertadas} deuda(s)." };
+            if (omitidas > 0)
+                partes.Add($"Se omitieron {omitidas} porque ya existía la cuota de ese mes.");
+            if (fueraDeContrato > 0)
+                partes.Add($"Se descartaron {fueraDeContrato} por estar fuera del periodo del contrato: para ampliar el plazo hay que renovar el contrato.");
+
+            return Ok(new { insertadas, omitidas, fueraDeContrato, message = string.Join(" ", partes) });
         }
         catch (UnauthorizedAccessException)
         {
