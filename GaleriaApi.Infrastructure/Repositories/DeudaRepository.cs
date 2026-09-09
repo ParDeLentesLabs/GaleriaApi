@@ -212,7 +212,10 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                     continue;
                 }
 
-                bool esDolares = linea.Moneda.Equals("DOLARES", StringComparison.OrdinalIgnoreCase);
+                // Comparar el texto tal cual dejaba una cuota de un contrato en "Dólares"
+                // (con tilde, que es lo que graba la pantalla de contratos) registrada en
+                // soles: el inquilino terminaba debiendo S/ 580 en vez de US$ 580.
+                bool esDolares = Monedas.EsDolares(linea.Moneda);
 
                 await using (var dupCmd = new SqlCommand(duplicadaSql, connection, tx))
                 {
@@ -238,8 +241,9 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 command.Parameters.AddWithValue("@FFinal", linea.Hasta);
                 command.Parameters.AddWithValue("@MontoS", esDolares ? DBNull.Value : (object)linea.Importe);
                 command.Parameters.AddWithValue("@MontoD", esDolares ? (object)linea.Importe : DBNull.Value);
-                // Normalizar: Padron.Moneda llega como 'Soles'/'Dolares' y el resto del sistema compara con 'SOLES'/'DOLARES'
-                command.Parameters.AddWithValue("@Moneda", linea.Moneda.Trim().ToUpperInvariant());
+                // Se guarda ya normalizado ('SOLES' | 'DOLARES'), que es con lo que
+                // comparan Cobranzas, Deudores y los reportes.
+                command.Parameters.AddWithValue("@Moneda", Monedas.Normalizar(linea.Moneda));
                 command.Parameters.AddWithValue("@DNI", (object?)dni ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Afiliado", (object?)afiliado ?? DBNull.Value);
                 command.Parameters.AddWithValue("@RUC", (object?)ruc ?? DBNull.Value);

@@ -1,4 +1,5 @@
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 
 namespace GaleriaApi.Application.Services;
 
@@ -26,8 +27,7 @@ public static class ContratoHelper
     // ── resolución de placeholders ───────────────────────────────────────────────
     public static string Resolver(string plantilla, ContratoData d)
     {
-        var esDolares = string.Equals(d.Moneda, "DOLARES", StringComparison.OrdinalIgnoreCase)
-                     || string.Equals(d.Moneda, "Dólares", StringComparison.OrdinalIgnoreCase);
+        var esDolares = Monedas.EsDolares(d.Moneda);
 
         var monto    = d.PagoMensual  ?? 0m;
         var meses    = (int)(d.NumeroMeses ?? 0m);

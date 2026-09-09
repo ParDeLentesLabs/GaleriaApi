@@ -156,6 +156,60 @@ public sealed class PadronService : IPadronService
         };
     }
 
+    /// <summary>
+    /// Genera la deuda de alquiler de un contrato. El alta no la genera sola: al crear
+    /// el contrato se pregunta, y esto es lo que responde ese "si". Es la misma regla
+    /// que usa la renovacion, asi que las cuotas salen identicas por los dos caminos.
+    /// </summary>
+    public async Task<GeneracionCuotasResultadoDto?> GenerarCuotasAsync(
+        int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var contrato = await _padronRepository.ObtenerContratoAsync(empresaId, padronId, cancellationToken);
+        if (contrato is null)
+        {
+            return null;
+        }
+
+        var cuotas = ConstruirCuotasDelContrato(empresaId, contrato);
+        if (cuotas.Count == 0)
+        {
+            return new GeneracionCuotasResultadoDto
+            {
+                PadronId    = contrato.PadronId,
+                Puesto      = contrato.Puesto,
+                Reg         = contrato.Reg,
+                PagoMensual = contrato.PagoMensual,
+                Moneda      = contrato.Moneda,
+                NumeroMeses = contrato.NumeroMeses,
+                Mensaje     = "El contrato no tiene plazo o pago mensual, asi que no hay cuotas que generar.",
+            };
+        }
+
+        var (insertadas, omitidas, fueraDeContrato) =
+            await _deudaRepository.GenerarLoteAsync(empresaId, cuotas, cancellationToken);
+
+        var partes = new List<string> { $"Se generaron {insertadas} cuota(s) de alquiler." };
+        if (omitidas > 0)        partes.Add($"Se omitieron {omitidas} porque ya existia la cuota de ese mes.");
+        if (fueraDeContrato > 0) partes.Add($"Se descartaron {fueraDeContrato} por caer fuera del periodo del contrato.");
+
+        return new GeneracionCuotasResultadoDto
+        {
+            PadronId        = contrato.PadronId,
+            Puesto          = contrato.Puesto,
+            Reg             = contrato.Reg,
+            PagoMensual     = contrato.PagoMensual,
+            Moneda          = contrato.Moneda,
+            NumeroMeses     = contrato.NumeroMeses,
+            Insertadas      = insertadas,
+            Omitidas        = omitidas,
+            FueraDeContrato = fueraDeContrato,
+            TotalGenerado   = insertadas * contrato.PagoMensual,
+            Mensaje         = string.Join(" ", partes),
+        };
+    }
+
     /// <summary>Las cuotas del plazo renovado, con la regla de contrato de Domain.</summary>
     private static List<DeudaLinea> ConstruirCuotasDelContrato(int empresaId, RenovacionContrato c) =>
         CuotasDelContrato.Construir(c.FechaInicio, c.NumeroMeses, c.PagoMensual)

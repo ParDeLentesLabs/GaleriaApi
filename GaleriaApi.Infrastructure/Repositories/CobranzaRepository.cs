@@ -227,8 +227,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             }
 
             // 4. Determinar montos por campo
-            bool esSoles = string.Equals(moneda, "SOLES", StringComparison.OrdinalIgnoreCase);
-            bool esDolares = string.Equals(moneda, "DOLARES", StringComparison.OrdinalIgnoreCase);
+            bool esDolares = Monedas.EsDolares(moneda);
+            bool esSoles = !esDolares;
             decimal? montoD = esDolares ? monto : null;
             decimal? montoS = esSoles ? monto : null;
             decimal? soles = esDolares && tipoCambio > 0 ? montoSoles : null;
