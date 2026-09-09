@@ -851,6 +851,40 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             NumeroMeses:  reader.IsDBNull(8) ? 0 : (int)reader.GetDecimal(8));
     }
 
+    public async Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT PadronId, Puesto, Reg, PisoTexto, PagoMensual, Moneda,
+                   FechaInicio, FechaFin, NumeroMeses
+            FROM dbo.Padron
+            WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@PadronId", padronId);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new RenovacionContrato(
+            PadronId:     reader.GetInt32(0),
+            Puesto:       reader.IsDBNull(1) ? string.Empty : reader.GetString(1).Trim(),
+            Reg:          reader.IsDBNull(2) ? null : reader.GetInt32(2),
+            Piso:         reader.IsDBNull(3) ? null : reader.GetString(3).Trim(),
+            PagoMensual:  reader.IsDBNull(4) ? 0m : reader.GetDecimal(4),
+            Moneda:       reader.IsDBNull(5) ? "SOLES" : reader.GetString(5).Trim(),
+            FechaInicio:  reader.IsDBNull(6) ? DateTime.Today : reader.GetDateTime(6),
+            FechaFin:     reader.IsDBNull(7) ? DateTime.Today : reader.GetDateTime(7),
+            NumeroMeses:  reader.IsDBNull(8) ? 0 : (int)reader.GetDecimal(8));
+    }
+
     public async Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default)
     {
         const string sql = """

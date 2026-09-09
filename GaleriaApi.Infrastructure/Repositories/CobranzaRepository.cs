@@ -227,8 +227,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             }
 
             // 4. Determinar montos por campo
-            bool esSoles = string.Equals(moneda, "SOLES", StringComparison.OrdinalIgnoreCase);
-            bool esDolares = string.Equals(moneda, "DOLARES", StringComparison.OrdinalIgnoreCase);
+            bool esDolares = Monedas.EsDolares(moneda);
+            bool esSoles = !esDolares;
             decimal? montoD = esDolares ? monto : null;
             decimal? montoS = esSoles ? monto : null;
             decimal? soles = esDolares && tipoCambio > 0 ? montoSoles : null;
@@ -625,7 +625,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         }
     }
 
-    public async Task AnularEgresoCajaAsync(
+    public async Task<int> AnularEgresoCajaAsync(
         int empresaId,
         string recibo,
         string usuario,
@@ -652,7 +652,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         command.Parameters.AddWithValue("@Recibo", recibo.Trim());
         command.Parameters.AddWithValue("@Usuario", usuario);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -1616,11 +1616,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default)
     {
         var op = string.IsNullOrWhiteSpace(tipoOp) ? "I" : tipoOp.Trim().ToUpperInvariant();
 
-        const string sql = """
+        // Un recibo anulado queda con Estado = 0. Como el historial no lo filtraba, el
+        // Detalle de Ingresos sumaba como ingreso plata que ya se habia anulado, y no
+        // cuadraba con Movimiento de Caja, que si excluye los anulados. Solo la pantalla
+        // de Anulacion de Recibos los pide expresamente.
+        var filtroAnulados = incluirAnulados ? string.Empty : "\n              AND ISNULL(m.Estado, 0) = 1";
+
+        var sql = $"""
             SELECT
                 m.MovimientoId,
                 m.Recibo,
@@ -1650,7 +1657,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND (@Usuario    IS NULL OR LTRIM(RTRIM(m.Usuario)) = @Usuario)
               -- Excluir cuotas generadas (Deuda Alquiler / Gastos Mant.): son cargos, no cobros.
               -- Se identifican por Mes informado y sin Serie (los recibos siempre llevan Serie).
-              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL)
+              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL){filtroAnulados}
             ORDER BY m.Fecha DESC;
             """;
 
@@ -1909,7 +1916,16 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Serie IS NULL
                   AND m.Mes   IS NOT NULL
-                  AND LTRIM(RTRIM(ISNULL(m.Recibo, ''))) = @Recibo
+                  -- La cuota lleva estampado el ultimo recibo que la toco. Si la pago
+                  -- entre dos recibos y se anula el primero, el estampado es el del otro
+                  -- y la cuota no se reabria: quedaba con saldo pero marcada como pagada,
+                  -- y el cobro siguiente la ignoraba en silencio (dinero que no se podia
+                  -- cobrar). Por eso se reabre tambien por lo que este recibo aplico.
+                  AND (LTRIM(RTRIM(ISNULL(m.Recibo, ''))) = @Recibo
+                       OR m.MovimientoId IN (SELECT pc.CuotaId
+                                             FROM dbo.PagoCuota pc
+                                             WHERE pc.EmpresaId = @EmpresaId
+                                               AND pc.ReciboId  = @ReciboId))
                   AND ({string.Format(SqlMontoCuota, "m")}
                        - ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
                                  WHERE pc.EmpresaId = m.EmpresaId

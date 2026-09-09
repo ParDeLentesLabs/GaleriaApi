@@ -44,6 +44,7 @@ public sealed class ConceptoEgresoController : ControllerBase
         try
         {
             var result = await _service.ActualizarAsync(empresaId, id, dto, ct);
+            if (result is null) return NotFound(new { message = "Concepto no encontrado." });
             return Ok(result);
         }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }

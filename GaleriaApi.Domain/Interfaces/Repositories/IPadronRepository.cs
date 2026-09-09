@@ -22,6 +22,9 @@ public interface IPadronRepository
     Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
     Task<RenovacionContrato?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
+
+    /// <summary>Los datos del contrato que hacen falta para armar sus cuotas.</summary>
+    Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default);
     Task<bool> ActualizarSituacionAsync(int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default);
 }

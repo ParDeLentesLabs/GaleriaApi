@@ -188,6 +188,34 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Genera la deuda de alquiler del contrato. El alta no la genera sola: la pantalla
+    /// de Asignaciones pregunta al terminar y llama aqui cuando el usuario dice que si.
+    /// </summary>
+    [HttpPost("{padronId:int}/generar-cuotas")]
+    public async Task<ActionResult> GenerarCuotas(int padronId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var resultado = await _padronService.GenerarCuotasAsync(usuarioId, empresaId, padronId, cancellationToken);
+            if (resultado is null)
+            {
+                return NotFound(new { message = "Contrato no encontrado." });
+            }
+
+            return Ok(new { id = resultado.PadronId, resultado, message = resultado.Mensaje });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpPost("{padronId:int}/renovar")]
     public async Task<ActionResult> Renovar(int padronId, CancellationToken cancellationToken)
     {

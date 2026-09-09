@@ -87,7 +87,7 @@ public interface ICobranzaRepository
         string? ctacte,
         CancellationToken cancellationToken = default);
 
-    Task AnularEgresoCajaAsync(
+    Task<int> AnularEgresoCajaAsync(
         int empresaId,
         string recibo,
         string usuario,
@@ -145,6 +145,7 @@ public interface ICobranzaRepository
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default);
 
     /// <summary>

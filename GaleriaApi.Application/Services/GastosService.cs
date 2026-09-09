@@ -37,10 +37,13 @@ public sealed class GastosService : IGastosService
         return await _repo.GrabarGastoAsync(empresaId, dto, usuario, ct);
     }
 
-    public async Task EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default)
+    public async Task<bool> EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(documento) || string.IsNullOrWhiteSpace(recibo))
             throw new ArgumentException("Documento y recibo son obligatorios.");
-        await _repo.EliminarGastoAsync(empresaId, documento.Trim(), recibo.Trim(), ct);
+        // Antes devolvia 204 aunque no existiera el gasto: no habia forma de saber si
+        // el documento estaba mal escrito o si de verdad se borro.
+        var filas = await _repo.EliminarGastoAsync(empresaId, documento.Trim(), recibo.Trim(), ct);
+        return filas > 0;
     }
 }

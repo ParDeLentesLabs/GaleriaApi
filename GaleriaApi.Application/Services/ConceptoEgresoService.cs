@@ -30,14 +30,14 @@ public sealed class ConceptoEgresoService : IConceptoEgresoService
         return ToDto(entity);
     }
 
-    public async Task<ConceptoEgresoDto> ActualizarAsync(int empresaId, int id, SaveConceptoEgresoDto dto, CancellationToken ct = default)
+    public async Task<ConceptoEgresoDto?> ActualizarAsync(int empresaId, int id, SaveConceptoEgresoDto dto, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(dto.Cuenta))
             throw new ArgumentException("La cuenta es obligatoria.");
 
         var entity = ToEntity(id, empresaId, dto);
-        await _repo.ActualizarAsync(entity, ct);
-        return ToDto(entity);
+        var actualizado = await _repo.ActualizarAsync(entity, ct);
+        return actualizado ? ToDto(entity) : null;
     }
 
     public async Task<bool> EliminarAsync(int empresaId, int id, CancellationToken ct = default)

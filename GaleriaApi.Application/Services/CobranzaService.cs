@@ -2,6 +2,7 @@ using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
 
 namespace GaleriaApi.Application.Services;
@@ -38,6 +39,12 @@ public sealed class CobranzaService : ICobranzaService
 
         // Importes aplicados a cada cuota (pagos parciales). Se validan aqui para devolver
         // un mensaje claro al usuario antes de tocar la base de datos.
+        // Un cobro en dolares sin tipo de cambio queda sin equivalente en soles: el
+        // recibo existe, pero Movimiento de Caja suma la columna de soles y ese cobro
+        // no aparece por ningun lado. El DTO lo daba por obligatorio y nadie lo exigia.
+        if (Monedas.EsDolares(dto.Moneda) && dto.TipoCambio <= 0)
+            throw new ArgumentException("Falta el tipo de cambio: un cobro en dolares necesita su equivalente en soles.");
+
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;
         if (dto.PagosCuota is { Count: > 0 })
         {
@@ -261,11 +268,13 @@ public sealed class CobranzaService : ICobranzaService
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var items = await _cobranzaRepository.ObtenerHistorialAsync(
-            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario, cancellationToken);
+            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario,
+            incluirAnulados, cancellationToken);
         return items.Select(i => new HistorialCobranzaItemDto
         {
             MovimientoId = i.MovimientoId,

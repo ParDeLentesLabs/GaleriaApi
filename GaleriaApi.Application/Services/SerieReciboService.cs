@@ -33,7 +33,7 @@ public sealed class SerieReciboService : ISerieReciboService
         return MapToDto(entity);
     }
 
-    public async Task<SerieReciboDto> ActualizarAsync(int empresaId, int serieId, ActualizarSerieReciboDto dto, CancellationToken ct = default)
+    public async Task<SerieReciboDto?> ActualizarAsync(int empresaId, int serieId, ActualizarSerieReciboDto dto, CancellationToken ct = default)
     {
         var entity = new SerieRecibo
         {
@@ -44,8 +44,10 @@ public sealed class SerieReciboService : ISerieReciboService
             NumeroActual = dto.NumeroActual,
             Activa       = dto.Activa,
         };
-        await _repo.ActualizarAsync(entity, ct);
-        return MapToDto(entity);
+        // El UPDATE no encuentra nada si la serie no existe o es de otra galeria: sin
+        // esto la pantalla decia "guardado" y no se habia guardado nada.
+        var filas = await _repo.ActualizarAsync(entity, ct);
+        return filas > 0 ? MapToDto(entity) : null;
     }
 
     public async Task<bool> EliminarAsync(int serieId, int empresaId, CancellationToken ct = default)

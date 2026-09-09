@@ -192,7 +192,7 @@ public sealed class GastosRepository : BaseRepository, IGastosRepository
     }
 
     // ── Eliminar ──────────────────────────────────────────────────────────────
-    public async Task EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default)
+    public async Task<int> EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default)
     {
         const string sql = """
             DELETE FROM dbo.Movimiento
@@ -208,7 +208,7 @@ public sealed class GastosRepository : BaseRepository, IGastosRepository
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Documento",  documento);
         cmd.Parameters.AddWithValue("@Recibo",     recibo);
-        await cmd.ExecuteNonQueryAsync(ct);
+        return await cmd.ExecuteNonQueryAsync(ct);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

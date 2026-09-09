@@ -307,20 +307,23 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return items;
     }
 
-    public async Task ActualizarLecturasAsync(
+    public async Task<int> ActualizarLecturasAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
     {
-        // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual
+        // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual.
+        // El ISNULL va tambien en la comparacion: un medidor que nunca se leyo tiene
+        // LecturaActual NULL, y "@LecturaActual >= NULL" no es verdadero, asi que la
+        // primera lectura caia en el ELSE y se facturaba 0. Agua ya lo hacia bien.
         const string sqlUpdate = """
             UPDATE dbo.Padron SET
                 LecturaAnterior = LecturaActual,
                 LecturaActual   = @LecturaActual,
-                Consumo         = CASE WHEN @LecturaActual >= LecturaActual
+                Consumo         = CASE WHEN @LecturaActual >= ISNULL(LecturaActual, 0)
                                        THEN @LecturaActual - ISNULL(LecturaActual, 0)
                                        ELSE 0 END,
-                Luz             = CASE WHEN @LecturaActual >= LecturaActual
+                Luz             = CASE WHEN @LecturaActual >= ISNULL(LecturaActual, 0)
                                        THEN (@LecturaActual - ISNULL(LecturaActual, 0)) * @Factor
                                        ELSE 0 END,
                 FechaModificacion = GETDATE()
@@ -365,6 +368,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
+        var actualizadas = 0;
         try
         {
             foreach (var (puesto, lActual) in lineas)
@@ -374,7 +378,9 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
-                await cmd.ExecuteNonQueryAsync(ct);
+                // Se cuenta lo que realmente se actualizo: un puesto que no existe no
+                // toca ninguna fila y el usuario tiene que enterarse.
+                actualizadas += await cmd.ExecuteNonQueryAsync(ct);
 
                 await using var merge = new SqlCommand(sqlMerge, conn, tx);
                 merge.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -384,6 +390,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
+            return actualizadas;
         }
         catch
         {
@@ -440,7 +447,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return items;
     }
 
-    public async Task ActualizarLecturasAguaAsync(
+    public async Task<int> ActualizarLecturasAguaAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
@@ -497,6 +504,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
+        var actualizadas = 0;
         try
         {
             foreach (var (puesto, lActual) in lineas)
@@ -506,7 +514,9 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
-                await cmd.ExecuteNonQueryAsync(ct);
+                // Se cuenta lo que realmente se actualizo: un puesto que no existe no
+                // toca ninguna fila y el usuario tiene que enterarse.
+                actualizadas += await cmd.ExecuteNonQueryAsync(ct);
 
                 await using var merge = new SqlCommand(sqlMerge, conn, tx);
                 merge.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -516,6 +526,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
+            return actualizadas;
         }
         catch
         {

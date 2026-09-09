@@ -8,5 +8,5 @@ public interface IGastosRepository
     Task<GastoDto?> ObtenerGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default);
     Task<string?> ObtenerAfiliadoPorDniAsync(int empresaId, string dni, CancellationToken ct = default);
     Task<GastoDto> GrabarGastoAsync(int empresaId, GrabarGastoDto dto, string usuario, CancellationToken ct = default);
-    Task EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default);
+    Task<int> EliminarGastoAsync(int empresaId, string documento, string recibo, CancellationToken ct = default);
 }

@@ -225,35 +225,122 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     public async Task<IReadOnlyList<DeudaMantenimientoDto>> ObtenerDeudasMantenimientoAsync(
         int empresaId, string? piso, CancellationToken ct = default)
     {
-        // SituacionActual no tiene columna Grupo; filtramos por CancelaMantenimiento en Padron
-        // para mostrar las deudas relacionadas con mantenimiento
-        var where = """
-            WHERE sa.EmpresaId = @EmpresaId
-              AND (sa.SaldoSoles > 0 OR sa.SaldoDolares > 0)
-              AND p.Puesto IS NOT NULL
-            """;
-        if (!string.IsNullOrWhiteSpace(piso)) where += " AND UPPER(ISNULL(p.PisoTexto,'')) = UPPER(@Piso)";
+        // Este reporte leia dbo.SituacionActual, que es el saldo acumulado heredado de
+        // FoxPro y que el flujo de cuotas y pagos ya no mantiene al dia. Salian tres cosas
+        // mal a la vez: saldos en negativo cuando el inquilino pagaba en dolares, el saldo
+        // total del contrato en vez de la deuda de mantenimiento, y la tienda repetida una
+        // vez por cada contrato suyo (el join iba por Puesto, sin el Reg).
+        //
+        // Ahora se calcula igual que Deudores: cuotas de mantenimiento pendientes mas los
+        // cargos de CtaCte que no tienen cuota espejo, menos la parte de los recibos que no
+        // se aplico a ninguna cuota. Asi el reporte y Cobranzas dicen el mismo numero.
+        var filtroPiso = string.IsNullOrWhiteSpace(piso)
+            ? string.Empty
+            : " AND UPPER(ISNULL(p.PisoTexto,'')) = UPPER(@Piso)";
 
         var sql = $"""
-            SELECT sa.Tienda,
-                   ISNULL(p.Nombre,'')          AS Nombre,
-                   ISNULL(p.PisoTexto,'')       AS Piso,
-                   ISNULL(sa.SaldoSoles,0)      AS SaldoSoles,
-                   ISNULL(sa.SaldoDolares,0)    AS SaldoDolares,
-                   ISNULL(p.CancelaMantenimiento,'PENDIENTE') AS Concepto,
-                   NULL                         AS FechaVencimiento
-            FROM dbo.SituacionActual sa
-            INNER JOIN dbo.PadronActivo p
-                ON p.EmpresaId = sa.EmpresaId
-               AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(sa.Tienda))
-               AND ISNULL(p.Activo,'S') <> 'N'
-            {where}
-            ORDER BY p.PisoTexto, sa.Tienda;
+            WITH Cuotas AS (
+                SELECT x.Puesto, x.Reg,
+                       SUM(CASE WHEN x.EsSoles = 1 THEN x.Saldo ELSE 0 END) AS CuotaSoles,
+                       SUM(CASE WHEN x.EsSoles = 0 THEN x.Saldo ELSE 0 END) AS CuotaDolares
+                FROM (
+                    SELECT LTRIM(RTRIM(m.Codigo)) AS Puesto,
+                           m.Reg,
+                           CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('SOLES','MN','S/','PEN')
+                                THEN 1 ELSE 0 END AS EsSoles,
+                           CASE WHEN UPPER(ISNULL(m.Moneda,'SOLES')) = 'SOLES'
+                                THEN ISNULL(m.MontoS, ISNULL(m.MontoD, 0))
+                                ELSE ISNULL(NULLIF(m.MontoD, 0), ISNULL(m.MontoS, 0)) END
+                           - ISNULL(pg.Pagado, 0) AS Saldo
+                    FROM dbo.Movimiento m
+                    OUTER APPLY (
+                        SELECT SUM(pc.Monto) AS Pagado
+                        FROM dbo.PagoCuota pc
+                        WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId AND pc.Anulado = 0
+                    ) pg
+                    WHERE m.EmpresaId = @EmpresaId
+                      AND m.Op     = 'I'
+                      AND m.Serie  IS NULL
+                      AND m.Mes    IS NOT NULL
+                      AND m.Recibo IS NULL
+                      AND ISNULL(m.Estado, 0) = 0
+                      AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = 'MANTENIMIENTO'
+                ) x
+                GROUP BY x.Puesto, x.Reg
+            ),
+            Cargos AS (
+                -- Cargos historicos de CtaCte que no tienen cuota espejo en Movimiento.
+                SELECT LTRIM(RTRIM(cc.Puesto)) AS Puesto,
+                       cc.Reg,
+                       SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(cc.Moneda,'MN')))) IN ('SOLES','MN','S/','PEN')
+                                THEN ISNULL(cc.MontoD, 0) ELSE 0 END) AS DeudaSoles,
+                       SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(cc.Moneda,'MN')))) IN ('DOLARES','ME','DOLAR','USD')
+                                THEN ISNULL(cc.MontoD, 0) ELSE 0 END) AS DeudaDolares
+                FROM dbo.CtaCte cc
+                WHERE cc.EmpresaId = @EmpresaId
+                  AND UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,'')))) = 'MANTENIMIENTO'
+                  AND ISNULL(cc.FFinal, cc.FechaVen) < CAST(GETDATE() AS date)
+                  AND NOT EXISTS (
+                        SELECT 1 FROM dbo.Movimiento mc
+                        WHERE mc.EmpresaId = cc.EmpresaId
+                          AND LTRIM(RTRIM(mc.Codigo)) = LTRIM(RTRIM(cc.Puesto))
+                          AND mc.Reg   = cc.Reg
+                          AND mc.Op    = 'I'
+                          AND mc.Serie IS NULL
+                          AND mc.Mes   IS NOT NULL
+                          AND UPPER(LTRIM(RTRIM(ISNULL(mc.Grupo,'')))) = 'MANTENIMIENTO'
+                          AND mc.Anno  = cc.Anno
+                          AND TRY_CAST(mc.Mes AS int) = TRY_CAST(cc.Mes AS int))
+                GROUP BY LTRIM(RTRIM(cc.Puesto)), cc.Reg
+            ),
+            PagosLibres AS (
+                -- Lo cobrado que no quedo aplicado a una cuota amortiza los cargos viejos.
+                SELECT LTRIM(RTRIM(m.Codigo)) AS Puesto,
+                       m.Reg,
+                       SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('SOLES','MN','S/','PEN')
+                                THEN ISNULL(m.MontoS, 0) - ISNULL(a.Asignado, 0) ELSE 0 END) AS PagoSoles,
+                       SUM(CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda,'SOLES')))) IN ('DOLARES','ME','DOLAR','USD')
+                                THEN ISNULL(m.MontoD, 0) - ISNULL(a.Asignado, 0) ELSE 0 END) AS PagoDolares
+                FROM dbo.Movimiento m
+                OUTER APPLY (
+                    SELECT SUM(pc.Monto) AS Asignado
+                    FROM dbo.PagoCuota pc
+                    WHERE pc.EmpresaId = m.EmpresaId AND pc.ReciboId = m.MovimientoId AND pc.Anulado = 0
+                ) a
+                WHERE m.EmpresaId = @EmpresaId
+                  AND m.Op    = 'I'
+                  AND m.Serie IS NOT NULL
+                  AND ISNULL(m.Estado, 0) = 1
+                  AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = 'MANTENIMIENTO'
+                GROUP BY LTRIM(RTRIM(m.Codigo)), m.Reg
+            )
+            SELECT
+                LTRIM(RTRIM(p.Puesto))                          AS Tienda,
+                ISNULL(NULLIF(LTRIM(RTRIM(inq.Nombre)), ''),
+                       ISNULL(p.Nombre, ''))                    AS Nombre,
+                ISNULL(p.PisoTexto, '')                         AS Piso,
+                CASE WHEN ISNULL(c.DeudaSoles,0) - ISNULL(pl.PagoSoles,0) + ISNULL(q.CuotaSoles,0) > 0
+                     THEN ISNULL(c.DeudaSoles,0) - ISNULL(pl.PagoSoles,0) + ISNULL(q.CuotaSoles,0)
+                     ELSE 0 END                                 AS SaldoSoles,
+                CASE WHEN ISNULL(c.DeudaDolares,0) - ISNULL(pl.PagoDolares,0) + ISNULL(q.CuotaDolares,0) > 0
+                     THEN ISNULL(c.DeudaDolares,0) - ISNULL(pl.PagoDolares,0) + ISNULL(q.CuotaDolares,0)
+                     ELSE 0 END                                 AS SaldoDolares,
+                ISNULL(p.CancelaMantenimiento,'PENDIENTE')      AS Concepto,
+                NULL                                            AS FechaVencimiento
+            FROM dbo.PadronActivo p
+            LEFT JOIN dbo.Inquilino inq ON inq.InquilinoId = p.InquilinoId
+            LEFT JOIN Cargos      c  ON c.Puesto  = LTRIM(RTRIM(p.Puesto)) AND c.Reg  = p.Reg
+            LEFT JOIN Cuotas      q  ON q.Puesto  = LTRIM(RTRIM(p.Puesto)) AND q.Reg  = p.Reg
+            LEFT JOIN PagosLibres pl ON pl.Puesto = LTRIM(RTRIM(p.Puesto)) AND pl.Reg = p.Reg
+            WHERE p.EmpresaId = @EmpresaId
+              AND ISNULL(p.Activo,'S') <> 'N'
+              AND p.Puesto IS NOT NULL{filtroPiso}
+            ORDER BY p.PisoTexto, p.Puesto;
             """;
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
-        await using var cmd = new SqlCommand(sql, conn);
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 120 };
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         if (!string.IsNullOrWhiteSpace(piso)) cmd.Parameters.AddWithValue("@Piso", piso);
 

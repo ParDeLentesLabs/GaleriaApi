@@ -288,6 +288,7 @@ public sealed class CobranzasController : ControllerBase
         [FromQuery] DateTime? fechaHasta,
         [FromQuery] string? tipoOp = "I",
         [FromQuery] string? usuario = null,
+        [FromQuery] bool incluirAnulados = false,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -304,6 +305,7 @@ public sealed class CobranzasController : ControllerBase
                 fechaDesde, fechaHasta,
                 string.IsNullOrWhiteSpace(tipoOp)   ? "I"  : tipoOp.Trim().ToUpperInvariant(),
                 string.IsNullOrWhiteSpace(usuario)  ? null : usuario.Trim(),
+                incluirAnulados,
                 cancellationToken);
             return Ok(items);
         }
