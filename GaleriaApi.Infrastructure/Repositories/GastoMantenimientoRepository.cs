@@ -312,15 +312,18 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
     {
-        // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual
+        // FoxPro workflow: shift L.Actual → L.Anterior, then store new reading as L.Actual.
+        // El ISNULL va tambien en la comparacion: un medidor que nunca se leyo tiene
+        // LecturaActual NULL, y "@LecturaActual >= NULL" no es verdadero, asi que la
+        // primera lectura caia en el ELSE y se facturaba 0. Agua ya lo hacia bien.
         const string sqlUpdate = """
             UPDATE dbo.Padron SET
                 LecturaAnterior = LecturaActual,
                 LecturaActual   = @LecturaActual,
-                Consumo         = CASE WHEN @LecturaActual >= LecturaActual
+                Consumo         = CASE WHEN @LecturaActual >= ISNULL(LecturaActual, 0)
                                        THEN @LecturaActual - ISNULL(LecturaActual, 0)
                                        ELSE 0 END,
-                Luz             = CASE WHEN @LecturaActual >= LecturaActual
+                Luz             = CASE WHEN @LecturaActual >= ISNULL(LecturaActual, 0)
                                        THEN (@LecturaActual - ISNULL(LecturaActual, 0)) * @Factor
                                        ELSE 0 END,
                 FechaModificacion = GETDATE()
