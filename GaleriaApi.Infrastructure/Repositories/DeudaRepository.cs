@@ -272,7 +272,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         int empresaId, string reciboDesde, string reciboHasta, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SELECT CtaCteId, Recibo, Puesto, Nombre, Reg, Piso, Grupo, CConcepto, Mes, Anno, MontoD, Moneda
+            SELECT CtaCteId, Recibo, Puesto, Nombre, Reg, Piso, Grupo, CConcepto, Mes, Anno, MontoD, Moneda, Concepto
             FROM dbo.CtaCte
             WHERE EmpresaId = @EmpresaId
               AND TRY_CAST(Recibo AS INT) IS NOT NULL
@@ -305,6 +305,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 Anno      = r.IsDBNull(9)  ? null : r.GetInt32(9),
                 MontoD    = r.IsDBNull(10) ? 0m   : r.GetDecimal(10),
                 Moneda    = r.IsDBNull(11) ? null : r.GetString(11),
+                Concepto  = r.IsDBNull(12) ? null : r.GetString(12),
             });
         }
         return list;

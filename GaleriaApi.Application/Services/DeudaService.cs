@@ -127,6 +127,7 @@ public sealed class DeudaService : IDeudaService
             Piso      = r.Piso,
             Grupo     = r.Grupo,
             CConcepto = r.CConcepto,
+            Concepto  = r.Concepto,
             Mes       = r.Mes,
             Anno      = r.Anno,
             MontoD    = r.MontoD,
