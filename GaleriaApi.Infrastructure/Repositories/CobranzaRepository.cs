@@ -1949,6 +1949,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 if (grupoUp == "ALQUILER")
                 {
                     var montoD = mov.MontoD ?? 0m;
+                    // El cobro si filtra por contrato, la reversion no lo hacia: anular un
+                    // recibo le devolvia la deuda a TODOS los contratos de la tienda. Con una
+                    // tienda renovada varias veces, anular 340 en un contrato le sumaba 340 de
+                    // deuda inexistente a los otros, y la caja se los cobraba al inquilino.
                     const string revAlquiler = """
                         UPDATE dbo.SituacionActual
                         SET ACuenta      = ACuenta      - @MontoPago,
@@ -1959,28 +1963,36 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             R2 = Meses - CASE WHEN TotalDolares > 0
                                               THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
                                               ELSE 0 END
-                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        WHERE EmpresaId = @EmpresaId
+                          AND Tienda    = @Tienda
+                          AND (@Reg IS NULL OR Reg = @Reg);
                         """;
 
                     await using var revCmd = new SqlCommand(revAlquiler, connection, transaction);
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoD);
+                    // Sin Reg (recibos heredados) se mantiene el comportamiento anterior.
+                    revCmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
                 else if (grupoUp == "MANTENIMIENTO")
                 {
                     var montoSoles = mov.Soles ?? mov.MontoS ?? 0m;
+                    // Mismo caso que alquiler: el cobro filtra por contrato y la reversion no.
                     const string revMant = """
                         UPDATE dbo.SituacionActual
                         SET SaldoSoles = SaldoSoles + @MontoPago
-                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda;
+                        WHERE EmpresaId = @EmpresaId
+                          AND Tienda    = @Tienda
+                          AND (@Reg IS NULL OR Reg = @Reg);
                         """;
 
                     await using var revCmd = new SqlCommand(revMant, connection, transaction);
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoSoles);
+                    revCmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
             }
