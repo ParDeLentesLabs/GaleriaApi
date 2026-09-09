@@ -1,3 +1,4 @@
+using System.Linq;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Services;
 using Xunit;
@@ -129,5 +130,27 @@ public sealed class DistribucionPagoCuotasTests
             [new PagoCuotaAsignacion(99, 500m)]);
 
         Assert.Empty(r);
+    }
+    [Fact]
+    public void AsignarExactamenteElSaldo_SeAcepta()
+    {
+        var cuotas = new[] { Cuota(1, 220m, pagado: 132m) };
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 88m, new[] { new PagoCuotaAsignacion(1, 88m) });
+
+        Assert.Single(r);
+        Assert.Equal(88m, r[0].Monto);
+        Assert.Equal(0m, r[0].SaldoQueda);
+    }
+
+    [Fact]
+    public void CobrarDeMasSinAsignaciones_SigueSiendoValido()
+    {
+        // Pagar por adelantado se hace con el reparto automatico: se aplica lo que
+        // alcanza y el resto queda como pago libre. Eso no cambia.
+        var cuotas = new[] { Cuota(1, 100m), Cuota(2, 100m) };
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 500m);
+
+        Assert.Equal(2, r.Count);
+        Assert.Equal(200m, r.Sum(x => x.Monto));
     }
 }

@@ -97,10 +97,22 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         }).ToList();
     }
 
-    public Task ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
+    public Task<int> ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
     {
+        ValidarFactor(dto.Factor);
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
         return _repo.ActualizarLecturasAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, ct);
+    }
+
+    /// <summary>
+    /// El importe se guarda como consumo x factor. Con un factor negativo quedaba un
+    /// cargo en negativo (una tienda quedo con Luz = -2450.00 en pruebas), que es la
+    /// galeria debiendole al inquilino. Con factor 0 el consumo no se cobra.
+    /// </summary>
+    private static void ValidarFactor(decimal factor)
+    {
+        if (factor <= 0)
+            throw new ArgumentException("El factor debe ser mayor a cero: es el precio por unidad de consumo.");
     }
 
     public async Task<IReadOnlyList<PadronAguaItemDto>> ObtenerPadronConLecturasAguaAsync(
@@ -122,8 +134,9 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         }).ToList();
     }
 
-    public Task ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
+    public Task<int> ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
     {
+        ValidarFactor(dto.Factor);
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
         return _repo.ActualizarLecturasAguaAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, ct);
     }

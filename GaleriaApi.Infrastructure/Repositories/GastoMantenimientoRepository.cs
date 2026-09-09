@@ -307,7 +307,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return items;
     }
 
-    public async Task ActualizarLecturasAsync(
+    public async Task<int> ActualizarLecturasAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
@@ -368,6 +368,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
+        var actualizadas = 0;
         try
         {
             foreach (var (puesto, lActual) in lineas)
@@ -377,7 +378,9 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
-                await cmd.ExecuteNonQueryAsync(ct);
+                // Se cuenta lo que realmente se actualizo: un puesto que no existe no
+                // toca ninguna fila y el usuario tiene que enterarse.
+                actualizadas += await cmd.ExecuteNonQueryAsync(ct);
 
                 await using var merge = new SqlCommand(sqlMerge, conn, tx);
                 merge.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -387,6 +390,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
+            return actualizadas;
         }
         catch
         {
@@ -443,7 +447,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return items;
     }
 
-    public async Task ActualizarLecturasAguaAsync(
+    public async Task<int> ActualizarLecturasAguaAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
         CancellationToken ct = default)
@@ -500,6 +504,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
         await using var tx = conn.BeginTransaction();
+        var actualizadas = 0;
         try
         {
             foreach (var (puesto, lActual) in lineas)
@@ -509,7 +514,9 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 cmd.Parameters.AddWithValue("@Factor",        factor);
                 cmd.Parameters.AddWithValue("@EmpresaId",     empresaId);
                 cmd.Parameters.AddWithValue("@Puesto",        puesto);
-                await cmd.ExecuteNonQueryAsync(ct);
+                // Se cuenta lo que realmente se actualizo: un puesto que no existe no
+                // toca ninguna fila y el usuario tiene que enterarse.
+                actualizadas += await cmd.ExecuteNonQueryAsync(ct);
 
                 await using var merge = new SqlCommand(sqlMerge, conn, tx);
                 merge.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -519,6 +526,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 await merge.ExecuteNonQueryAsync(ct);
             }
             await tx.CommitAsync(ct);
+            return actualizadas;
         }
         catch
         {

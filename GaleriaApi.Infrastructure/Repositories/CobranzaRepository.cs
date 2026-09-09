@@ -625,7 +625,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         }
     }
 
-    public async Task AnularEgresoCajaAsync(
+    public async Task<int> AnularEgresoCajaAsync(
         int empresaId,
         string recibo,
         string usuario,
@@ -652,7 +652,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         command.Parameters.AddWithValue("@Recibo", recibo.Trim());
         command.Parameters.AddWithValue("@Usuario", usuario);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -1916,7 +1916,16 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Serie IS NULL
                   AND m.Mes   IS NOT NULL
-                  AND LTRIM(RTRIM(ISNULL(m.Recibo, ''))) = @Recibo
+                  -- La cuota lleva estampado el ultimo recibo que la toco. Si la pago
+                  -- entre dos recibos y se anula el primero, el estampado es el del otro
+                  -- y la cuota no se reabria: quedaba con saldo pero marcada como pagada,
+                  -- y el cobro siguiente la ignoraba en silencio (dinero que no se podia
+                  -- cobrar). Por eso se reabre tambien por lo que este recibo aplico.
+                  AND (LTRIM(RTRIM(ISNULL(m.Recibo, ''))) = @Recibo
+                       OR m.MovimientoId IN (SELECT pc.CuotaId
+                                             FROM dbo.PagoCuota pc
+                                             WHERE pc.EmpresaId = @EmpresaId
+                                               AND pc.ReciboId  = @ReciboId))
                   AND ({string.Format(SqlMontoCuota, "m")}
                        - ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
                                  WHERE pc.EmpresaId = m.EmpresaId

@@ -69,7 +69,10 @@ public sealed class EgresoCajaController : ControllerBase
 
         try
         {
-            await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, cancellationToken);
+            var anulado = await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, cancellationToken);
+            if (!anulado)
+                return NotFound(new { message = $"No se encontro el egreso con recibo '{recibo}'." });
+
             return NoContent();
         }
         catch (ArgumentException ex)

@@ -65,13 +65,15 @@ public sealed class EgresoCajaService : IEgresoCajaService
         return Map(saved);
     }
 
-    public async Task AnularAsync(int usuarioId, int empresaId, string recibo, string usuario, CancellationToken cancellationToken = default)
+    public async Task<bool> AnularAsync(int usuarioId, int empresaId, string recibo, string usuario, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         if (string.IsNullOrWhiteSpace(recibo))
             throw new ArgumentException("El número de recibo es obligatorio.");
 
-        await _repository.AnularEgresoCajaAsync(empresaId, recibo.Trim(), usuario, cancellationToken);
+        // Devolvia 204 aunque el recibo no existiera: el usuario creia haber anulado algo.
+        var filas = await _repository.AnularEgresoCajaAsync(empresaId, recibo.Trim(), usuario, cancellationToken);
+        return filas > 0;
     }
 
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
