@@ -1616,11 +1616,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default)
     {
         var op = string.IsNullOrWhiteSpace(tipoOp) ? "I" : tipoOp.Trim().ToUpperInvariant();
 
-        const string sql = """
+        // Un recibo anulado queda con Estado = 0. Como el historial no lo filtraba, el
+        // Detalle de Ingresos sumaba como ingreso plata que ya se habia anulado, y no
+        // cuadraba con Movimiento de Caja, que si excluye los anulados. Solo la pantalla
+        // de Anulacion de Recibos los pide expresamente.
+        var filtroAnulados = incluirAnulados ? string.Empty : "\n              AND ISNULL(m.Estado, 0) = 1";
+
+        var sql = $"""
             SELECT
                 m.MovimientoId,
                 m.Recibo,
@@ -1650,7 +1657,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND (@Usuario    IS NULL OR LTRIM(RTRIM(m.Usuario)) = @Usuario)
               -- Excluir cuotas generadas (Deuda Alquiler / Gastos Mant.): son cargos, no cobros.
               -- Se identifican por Mes informado y sin Serie (los recibos siempre llevan Serie).
-              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL)
+              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL){filtroAnulados}
             ORDER BY m.Fecha DESC;
             """;
 
