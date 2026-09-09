@@ -787,7 +787,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                    ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
                            WHERE pc.EmpresaId = m.EmpresaId
                              AND pc.CuotaId   = m.MovimientoId
-                             AND pc.Anulado   = 0), 0) AS Pagado
+                             AND pc.Anulado   = 0), 0) AS Pagado,
+                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND m.Codigo    = @Tienda
@@ -823,7 +824,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Mes:          r.IsDBNull(7) ? null : (int.TryParse(r.GetString(7), out var mes) ? mes : (int?)null),
                 Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null),
                 Monto:        r.IsDBNull(9)  ? 0m : r.GetDecimal(9),
-                Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10)
+                Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10),
+                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11)
             ));
         }
         return items;
