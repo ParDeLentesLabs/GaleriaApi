@@ -93,8 +93,21 @@ public sealed class GastosMantenimientoController : ControllerBase
     {
         if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
         if (dto.Lineas.Count == 0) return BadRequest(new { message = "No hay lecturas para guardar." });
-        await _service.ActualizarLecturasAsync(empresaId, dto, ct);
-        return Ok(new { message = "Lecturas guardadas correctamente." });
+        try
+        {
+            // Antes se respondia "guardadas correctamente" aunque no se hubiera tocado
+            // ninguna tienda: con un puesto mal escrito el usuario se iba tranquilo y la
+            // lectura no estaba en ningun lado.
+            var guardadas = await _service.ActualizarLecturasAsync(empresaId, dto, ct);
+            if (guardadas == 0)
+                return NotFound(new { message = "Ninguna de las tiendas indicadas existe en el padron: no se guardo ninguna lectura." });
+
+            return Ok(new { guardadas, message = $"{guardadas} lectura(s) guardadas correctamente." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Padrón activo con lecturas de agua.</summary>
@@ -112,8 +125,18 @@ public sealed class GastosMantenimientoController : ControllerBase
     {
         if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
         if (dto.Lineas.Count == 0) return BadRequest(new { message = "No hay lecturas para guardar." });
-        await _service.ActualizarLecturasAguaAsync(empresaId, dto, ct);
-        return Ok(new { message = "Lecturas de agua guardadas correctamente." });
+        try
+        {
+            var guardadas = await _service.ActualizarLecturasAguaAsync(empresaId, dto, ct);
+            if (guardadas == 0)
+                return NotFound(new { message = "Ninguna de las tiendas indicadas existe en el padron: no se guardo ninguna lectura." });
+
+            return Ok(new { guardadas, message = $"{guardadas} lectura(s) de agua guardadas correctamente." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)

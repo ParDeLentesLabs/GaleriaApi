@@ -43,6 +43,7 @@ public sealed class SeriesController : ControllerBase
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
         var result = await _service.ActualizarAsync(empresaId, serieId, dto, ct);
+        if (result is null) return NotFound(new { message = "Serie no encontrada." });
         return Ok(result);
     }
 

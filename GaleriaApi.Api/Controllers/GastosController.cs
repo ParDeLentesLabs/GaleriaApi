@@ -91,7 +91,10 @@ public sealed class GastosController : ControllerBase
             return BadRequest(new { message = "Los parámetros 'documento' y 'recibo' son obligatorios." });
         try
         {
-            await _service.EliminarGastoAsync(empresaId, documento, recibo, ct);
+            var eliminado = await _service.EliminarGastoAsync(empresaId, documento, recibo, ct);
+            if (!eliminado)
+                return NotFound(new { message = $"No se encontro el gasto {documento} N° {recibo}." });
+
             return NoContent();
         }
         catch (ArgumentException ex)

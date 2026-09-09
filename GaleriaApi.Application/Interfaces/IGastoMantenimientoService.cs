@@ -11,8 +11,8 @@ public interface IGastoMantenimientoService
     Task<int> GenerarDeudaAsync(int empresaId, GenerarGastoMantenimientoDto dto, CancellationToken ct = default);
 
     Task<IReadOnlyList<PadronLuzItemDto>> ObtenerPadronConLecturasAsync(int empresaId, CancellationToken ct = default);
-    Task ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
+    Task<int> ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
 
     Task<IReadOnlyList<PadronAguaItemDto>> ObtenerPadronConLecturasAguaAsync(int empresaId, CancellationToken ct = default);
-    Task ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
+    Task<int> ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default);
 }
