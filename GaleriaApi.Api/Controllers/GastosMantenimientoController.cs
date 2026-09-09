@@ -21,12 +21,19 @@ public sealed class GastosMantenimientoController : ControllerBase
         _service = service;
     }
 
-    /// <summary>Padrón activo (activo≠N, situacion=ACTUAL) para la empresa del JWT.</summary>
+    /// <summary>
+    /// Padrón activo (activo≠N, situacion=ACTUAL) para la empresa del JWT. Con mes, anno y
+    /// cconcepto cada fila trae además el estado del cargo de ese período.
+    /// </summary>
     [HttpGet("padron")]
-    public async Task<ActionResult<IReadOnlyList<GastoMantenimientoItemDto>>> GetPadron(CancellationToken ct)
+    public async Task<ActionResult<IReadOnlyList<GastoMantenimientoItemDto>>> GetPadron(
+        CancellationToken ct,
+        [FromQuery] int? mes = null,
+        [FromQuery] int? anno = null,
+        [FromQuery] string? cconcepto = null)
     {
         if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
-        var items = await _service.ObtenerPadronAsync(empresaId, ct);
+        var items = await _service.ObtenerPadronAsync(empresaId, mes, anno, cconcepto, ct);
         return Ok(items);
     }
 
@@ -69,8 +76,8 @@ public sealed class GastosMantenimientoController : ControllerBase
 
         try
         {
-            var insertadas = await _service.GenerarDeudaAsync(empresaId, dto, ct);
-            return Ok(new { insertadas, message = $"Se generaron {insertadas} registro(s) correctamente." });
+            var resultado = await _service.GenerarDeudaAsync(empresaId, dto, ct);
+            return Ok(resultado);
         }
         catch (ArgumentException ex)
         {

@@ -47,12 +47,49 @@ public sealed class GastoMantenimientoItemDto
 {
     public string  Puesto     { get; set; } = string.Empty;
     public string  PisoNombre { get; set; } = string.Empty;
+
+    /// <summary>Cliente que ocupa la tienda; si no hay inquilino, el nombre del padron.</summary>
     public string  Nombre     { get; set; } = string.Empty;
+
+    /// <summary>Nombre propio del padron, normalmente el del local ("LOCAL 101").</summary>
+    public string  Local      { get; set; } = string.Empty;
+
+    public bool    TieneCliente { get; set; }
+
+    /// <summary>No hay a quien cobrarle: el nombre mostrado es la etiqueta del local.</summary>
+    public bool    SinCliente { get; set; }
+
     public decimal Metraje    { get; set; }
     public decimal Varios     { get; set; }
     public string  Situacion  { get; set; } = string.Empty;
     public int     Reg        { get; set; }
     public bool    TieneLibre { get; set; }
+
+    // Estado del cargo del mes consultado (vacio si no se pidio mes/anno/concepto).
+    public decimal MontoMes   { get; set; }
+    public bool    YaGenerada { get; set; }
+    public string  ReciboMes  { get; set; } = string.Empty;
+    public decimal PagadoMes  { get; set; }
+    public bool    CobradaMes { get; set; }
+}
+
+public sealed class GenerarGastoLineaResultadoDto
+{
+    public string  Puesto { get; set; } = string.Empty;
+    public decimal Monto  { get; set; }
+
+    /// <summary>GENERADA o DUPLICADA.</summary>
+    public string  Estado { get; set; } = string.Empty;
+
+    public string  Recibo { get; set; } = string.Empty;
+}
+
+public sealed class GenerarGastoResultadoDto
+{
+    public int Insertadas { get; set; }
+    public int Omitidas   { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public List<GenerarGastoLineaResultadoDto> Detalle { get; set; } = [];
 }
 
 public sealed class ConceptoMantenimientoDto

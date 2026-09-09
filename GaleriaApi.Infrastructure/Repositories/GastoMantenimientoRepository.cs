@@ -11,20 +11,82 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     public GastoMantenimientoRepository(IConfiguration configuration) : base(configuration) { }
 
     public async Task<IReadOnlyList<GastoMantenimientoItem>> ObtenerPadronAsync(
-        int empresaId, CancellationToken ct = default)
+        int empresaId, int? mes, int? anno, string? cconcepto, CancellationToken ct = default)
     {
+        // El nombre util en la grilla es el del cliente que ocupa la tienda: Padron.Nombre
+        // suele traer el nombre del local ("LOCAL 101") y no dice a quien se le cobra. Se
+        // prioriza el del inquilino, igual que en el recibo de cobranza.
+        //
+        // Cuando llegan mes/anno/concepto se adjunta el estado del cargo de ese mes, para que
+        // la pantalla distinga la tienda que falta facturar de la que ya esta generada (y se
+        // omitiria en silencio al volver a generar) y de la que ya se cobro.
         const string sql = """
+            DECLARE @Consultar bit = CASE WHEN @Mes IS NULL OR @Anno IS NULL OR @CConcepto IS NULL
+                                          THEN 0 ELSE 1 END;
+
             SELECT
                 p.Puesto,
                 COALESCE(p.PisoTexto, pi.Nombre, '') AS PisoNombre,
-                p.Nombre,
+                ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), ISNULL(p.Nombre, '')) AS Nombre,
+                ISNULL(p.Nombre, '')  AS Local,
+                CASE WHEN NULLIF(LTRIM(RTRIM(i.Nombre)), '') IS NULL THEN 0 ELSE 1 END AS TieneCliente,
+                -- Sin inquilino el padron a veces guarda el nombre de la persona y a veces
+                -- solo la etiqueta del local. Solo el segundo caso deja la fila sin saber
+                -- a quien se le cobra, y es el que la grilla marca.
+                CASE WHEN NULLIF(LTRIM(RTRIM(i.Nombre)), '') IS NULL
+                      AND (NULLIF(LTRIM(RTRIM(ISNULL(p.Nombre, ''))), '') IS NULL
+                           OR UPPER(LTRIM(RTRIM(p.Nombre))) = 'LIBRE'
+                           OR UPPER(LTRIM(RTRIM(p.Nombre))) = UPPER(LTRIM(RTRIM(p.Puesto)))
+                           OR UPPER(LTRIM(RTRIM(p.Nombre))) = 'LOCAL ' + UPPER(LTRIM(RTRIM(p.Puesto))))
+                     THEN 1 ELSE 0 END AS SinCliente,
                 ISNULL(p.Metraje, 0)  AS Metraje,
                 ISNULL(p.Varios, 0)   AS Varios,
                 ISNULL(p.Situacion,'') AS Situacion,
                 ISNULL(p.Reg, 0)      AS Reg,
-                ISNULL(p.Libre, '')   AS Libre
+                ISNULL(p.Libre, '')   AS Libre,
+                ISNULL(cc.MontoD, 0)  AS MontoMes,
+                CASE WHEN cc.Recibo IS NULL THEN 0 ELSE 1 END AS YaGenerada,
+                ISNULL(cc.Recibo, '') AS ReciboMes,
+                ISNULL(mv.Pagado, 0)  AS PagadoMes,
+                ISNULL(mv.Estado, 0)  AS CobradaMes
             FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso pi WITH (NOLOCK) ON pi.PisoId = p.PisoId
+            LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            OUTER APPLY (
+                SELECT TOP 1 c.MontoD, c.Recibo, c.Concepto
+                FROM dbo.CtaCte c WITH (NOLOCK)
+                WHERE @Consultar = 1
+                  AND c.EmpresaId = p.EmpresaId
+                  AND LTRIM(RTRIM(c.Puesto))    = LTRIM(RTRIM(p.Puesto))
+                  AND LTRIM(RTRIM(c.Mes))       = @Mes
+                  AND c.Anno                    = @Anno
+                  AND LTRIM(RTRIM(c.CConcepto)) = @CConcepto
+                  AND UPPER(LTRIM(RTRIM(ISNULL(c.Concepto,'')))) <> 'ANULADO'
+                ORDER BY c.CtaCteId DESC
+            ) cc
+            OUTER APPLY (
+                SELECT TOP 1
+                    CAST(ISNULL(m.Estado, 0) AS int) AS Estado,
+                    ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc WITH (NOLOCK)
+                            WHERE pc.EmpresaId = m.EmpresaId
+                              AND pc.CuotaId   = m.MovimientoId
+                              AND pc.Anulado   = 0), 0) AS Pagado
+                FROM dbo.Movimiento m WITH (NOLOCK)
+                WHERE @Consultar = 1
+                  AND cc.Recibo IS NOT NULL
+                  AND m.EmpresaId = p.EmpresaId
+                  AND LTRIM(RTRIM(ISNULL(m.Codigo,''))) = LTRIM(RTRIM(p.Puesto))
+                  AND m.Grupo = 'MANTENIMIENTO'
+                  AND m.Op    = 'I'
+                  AND m.Serie IS NULL
+                  -- Movimiento no guarda el codigo de concepto, solo su texto: sin este
+                  -- filtro la cuota de luz o de agua del mismo mes se tomaba como si
+                  -- fuera la del concepto consultado.
+                  AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto,'')))) = UPPER(LTRIM(RTRIM(cc.Concepto)))
+                  AND LTRIM(RTRIM(ISNULL(m.Mes,''))) = @Mes
+                  AND m.Anno = @Anno
+                ORDER BY m.MovimientoId DESC
+            ) mv
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo,'') <> 'N'
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion,'')))) = 'ACTUAL'
@@ -36,19 +98,31 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         await conn.OpenAsync(ct);
         await using var cmd = new SqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Mes",  mes.HasValue  ? (object)mes.Value.ToString() : DBNull.Value);
+        cmd.Parameters.AddWithValue("@Anno", anno.HasValue ? (object)anno.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("@CConcepto", string.IsNullOrWhiteSpace(cconcepto)
+                                                  ? DBNull.Value : (object)cconcepto.Trim());
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             items.Add(new GastoMantenimientoItem
             {
-                Puesto     = reader.GetString(0),
-                PisoNombre = reader.GetString(1),
-                Nombre     = reader.GetString(2),
-                Metraje    = reader.GetDecimal(3),
-                Varios     = reader.GetDecimal(4),
-                Situacion  = reader.GetString(5),
-                Reg        = reader.GetInt32(6),
-                Libre      = reader.GetString(7),
+                Puesto       = reader.GetString(0),
+                PisoNombre   = reader.GetString(1),
+                Nombre       = reader.GetString(2),
+                Local        = reader.GetString(3),
+                TieneCliente = reader.GetInt32(4) == 1,
+                SinCliente   = reader.GetInt32(5) == 1,
+                Metraje      = reader.GetDecimal(6),
+                Varios       = reader.GetDecimal(7),
+                Situacion    = reader.GetString(8),
+                Reg          = reader.GetInt32(9),
+                Libre        = reader.GetString(10),
+                MontoMes     = reader.GetDecimal(11),
+                YaGenerada   = reader.GetInt32(12) == 1,
+                ReciboMes    = reader.GetString(13),
+                PagadoMes    = reader.GetDecimal(14),
+                CobradaMes   = reader.GetInt32(15) == 1,
             });
         }
         return items;
@@ -136,9 +210,11 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return dict;
     }
 
-    public async Task<int> GenerarDeudaAsync(
+    public async Task<GenerarGastoMantenimientoResultado> GenerarDeudaAsync(
         int empresaId, GenerarGastoMantenimientoRequest req, CancellationToken ct = default)
     {
+        var resultado = new GenerarGastoMantenimientoResultado();
+
         const string checkSql = """
             SELECT COUNT(1) FROM dbo.CtaCte
             WHERE EmpresaId  = @EmpresaId
@@ -201,7 +277,17 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 checkCmd.Parameters.AddWithValue("@Anno",      req.Anno);
                 checkCmd.Parameters.AddWithValue("@CConcepto", req.CConcepto);
                 var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct));
-                if (count > 0) continue;
+                if (count > 0)
+                {
+                    resultado.Detalle.Add(new GenerarGastoMantenimientoLineaResultado
+                    {
+                        Puesto = linea.Puesto,
+                        Monto  = linea.Monto,
+                        Estado = "DUPLICADA",
+                    });
+                    resultado.Omitidas++;
+                    continue;
+                }
 
                 // Insertar en CtaCte
                 var recibo = numeroActual.ToString().PadLeft(8, '0');
@@ -244,6 +330,14 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 saldoCmd.Parameters.AddWithValue("@Monto",     linea.Monto);
                 await saldoCmd.ExecuteNonQueryAsync(ct);
 
+                resultado.Detalle.Add(new GenerarGastoMantenimientoLineaResultado
+                {
+                    Puesto = linea.Puesto,
+                    Monto  = linea.Monto,
+                    Estado = "GENERADA",
+                    Recibo = recibo,
+                });
+
                 inserted++;
                 numeroActual++;
             }
@@ -256,7 +350,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             throw;
         }
 
-        return inserted;
+        resultado.Insertadas = inserted;
+        return resultado;
     }
 
     public async Task<IReadOnlyList<PadronLuzItem>> ObtenerPadronConLecturasAsync(

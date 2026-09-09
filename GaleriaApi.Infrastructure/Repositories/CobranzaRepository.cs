@@ -128,14 +128,19 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             string? monedaContrato = null;
             string? nombreContrato = null;
             string? dniContrato = null;
+            string? pisoContrato = null;
             // El nombre del recibo es el del inquilino (quien paga); Padron.Nombre suele traer
             // el nombre del local ("LOCAL 1101"), así que se prioriza el del cliente.
             const string padronSql = """
                 SELECT TOP 1 pa.RUC, pa.RepresentanteLegal, pa.Moneda,
                        ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), pa.Nombre) AS Nombre,
-                       ISNULL(NULLIF(LTRIM(RTRIM(pa.DNI)), ''), i.Dni)       AS DNI
+                       ISNULL(NULLIF(LTRIM(RTRIM(pa.DNI)), ''), i.Dni)       AS DNI,
+                       COALESCE(NULLIF(LTRIM(RTRIM(pa.PisoTexto)), ''),
+                                NULLIF(LTRIM(RTRIM(pi.Nombre)), ''),
+                                CAST(pi.Numero AS NVARCHAR(50)))              AS Piso
                 FROM dbo.PadronActivo pa
                 LEFT JOIN dbo.Inquilino i ON i.InquilinoId = pa.InquilinoId
+                LEFT JOIN dbo.Piso pi ON pi.PisoId = pa.PisoId
                 WHERE pa.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(pa.Puesto)) = @Tienda
                   AND ISNULL(pa.Activo,'') <> 'N'
@@ -154,6 +159,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     monedaContrato = pr.IsDBNull(2) ? null : pr.GetString(2);
                     nombreContrato = pr.IsDBNull(3) ? null : pr.GetString(3);
                     dniContrato    = pr.IsDBNull(4) ? null : pr.GetString(4);
+                    pisoContrato   = pr.IsDBNull(5) ? null : pr.GetString(5);
                 }
             }
 
@@ -166,6 +172,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 : "SOLES";
             if (!string.IsNullOrWhiteSpace(nombreContrato)) afiliado = nombreContrato.Trim();
             if (string.IsNullOrWhiteSpace(dni) && !string.IsNullOrWhiteSpace(dniContrato)) dni = dniContrato.Trim();
+            // El piso es del local, no de quien cobra: se toma del padron y lo que mande el
+            // cliente HTTP queda solo de respaldo. Sin esto ningun recibo lo tenia grabado.
+            if (!string.IsNullOrWhiteSpace(pisoContrato)) piso = pisoContrato.Trim();
 
             // 3. Calcular Neg: "Neg" si el pago excede lo que la tienda debe.
             //    La deuda es la mayor entre el saldo de la cuenta corriente heredada y la suma
@@ -787,7 +796,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                    ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
                            WHERE pc.EmpresaId = m.EmpresaId
                              AND pc.CuotaId   = m.MovimientoId
-                             AND pc.Anulado   = 0), 0) AS Pagado
+                             AND pc.Anulado   = 0), 0) AS Pagado,
+                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND m.Codigo    = @Tienda
@@ -823,7 +833,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Mes:          r.IsDBNull(7) ? null : (int.TryParse(r.GetString(7), out var mes) ? mes : (int?)null),
                 Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null),
                 Monto:        r.IsDBNull(9)  ? 0m : r.GetDecimal(9),
-                Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10)
+                Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10),
+                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11)
             ));
         }
         return items;
