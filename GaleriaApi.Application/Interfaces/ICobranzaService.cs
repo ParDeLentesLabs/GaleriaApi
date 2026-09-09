@@ -70,6 +70,7 @@ public interface ICobranzaService
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default);
 
     /// <summary>

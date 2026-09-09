@@ -261,11 +261,13 @@ public sealed class CobranzaService : ICobranzaService
         DateTime? fechaHasta,
         string? tipoOp = "I",
         string? usuario = null,
+        bool incluirAnulados = false,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var items = await _cobranzaRepository.ObtenerHistorialAsync(
-            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario, cancellationToken);
+            empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario,
+            incluirAnulados, cancellationToken);
         return items.Select(i => new HistorialCobranzaItemDto
         {
             MovimientoId = i.MovimientoId,
