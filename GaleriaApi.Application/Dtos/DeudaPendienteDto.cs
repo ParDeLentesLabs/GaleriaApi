@@ -16,5 +16,7 @@ public sealed record DeudaPendienteDto(
     int? Anno,
     decimal Monto,
     decimal Pagado,
-    decimal Saldo
+    decimal Saldo,
+    /// <summary>De qué es la cuota: ALQUILER, MANTENIMIENTO, ENERGIA ELECTRICA…</summary>
+    string Concepto = ""
 );
