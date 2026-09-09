@@ -89,6 +89,7 @@ public sealed class CtaCteFilaDto
     public string? Piso      { get; init; }
     public string? Grupo     { get; init; }
     public string? CConcepto { get; init; }
+    public string? Concepto  { get; init; }
     public string? Mes       { get; init; }
     public int?    Anno      { get; init; }
     public decimal MontoD    { get; init; }
