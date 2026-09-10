@@ -8,6 +8,29 @@ public sealed class GenerarGastoMantenimientoLinea
     public decimal Monto  { get; set; }
 }
 
+/// <summary>Que paso con una linea concreta al generar la deuda.</summary>
+public sealed class GenerarGastoMantenimientoLineaResultado
+{
+    public string  Puesto { get; set; } = string.Empty;
+    public decimal Monto  { get; set; }
+
+    /// <summary>GENERADA cuando se inserto; DUPLICADA cuando ya existia el cargo del mes.</summary>
+    public string  Estado { get; set; } = string.Empty;
+
+    public string  Recibo { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Resultado de generar la deuda. Se devuelve el detalle porque las lineas duplicadas
+/// se omiten en silencio: sin esto la pantalla decia "generadas" tambien de las que no.
+/// </summary>
+public sealed class GenerarGastoMantenimientoResultado
+{
+    public int Insertadas { get; set; }
+    public int Omitidas   { get; set; }
+    public List<GenerarGastoMantenimientoLineaResultado> Detalle { get; set; } = [];
+}
+
 public sealed class GenerarGastoMantenimientoRequest
 {
     public string    CConcepto  { get; set; } = string.Empty;

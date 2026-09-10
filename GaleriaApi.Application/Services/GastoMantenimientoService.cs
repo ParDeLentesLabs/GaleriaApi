@@ -15,20 +15,28 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
     }
 
     public async Task<IReadOnlyList<GastoMantenimientoItemDto>> ObtenerPadronAsync(
-        int empresaId, CancellationToken ct = default)
+        int empresaId, int? mes = null, int? anno = null, string? cconcepto = null, CancellationToken ct = default)
     {
-        var items = await _repo.ObtenerPadronAsync(empresaId, ct);
+        var items = await _repo.ObtenerPadronAsync(empresaId, mes, anno, cconcepto, ct);
         return items.Select(i => new GastoMantenimientoItemDto
         {
-            Puesto     = i.Puesto,
-            PisoNombre = i.PisoNombre,
-            Nombre     = i.Nombre,
-            Metraje    = i.Metraje,
-            Varios     = i.Varios,
-            Situacion  = i.Situacion,
-            Reg        = i.Reg,
-            TieneLibre = !string.IsNullOrWhiteSpace(i.Libre)
-                      || string.Equals(i.Nombre?.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase),
+            Puesto       = i.Puesto,
+            PisoNombre   = i.PisoNombre,
+            Nombre       = i.Nombre,
+            Local        = i.Local,
+            TieneCliente = i.TieneCliente,
+            SinCliente   = i.SinCliente,
+            Metraje      = i.Metraje,
+            Varios       = i.Varios,
+            Situacion    = i.Situacion,
+            Reg          = i.Reg,
+            TieneLibre   = !string.IsNullOrWhiteSpace(i.Libre)
+                        || string.Equals(i.Local?.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase),
+            MontoMes     = i.MontoMes,
+            YaGenerada   = i.YaGenerada,
+            ReciboMes    = i.ReciboMes,
+            PagadoMes    = i.PagadoMes,
+            CobradaMes   = i.CobradaMes,
         }).ToList();
     }
 
@@ -50,11 +58,21 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         int empresaId, int mes, int anno, string cconcepto, CancellationToken ct = default)
         => _repo.ObtenerMontosMesAnteriorAsync(empresaId, mes, anno, cconcepto, ct);
 
-    public async Task<int> GenerarDeudaAsync(
+    public async Task<GenerarGastoResultadoDto> GenerarDeudaAsync(
         int empresaId, GenerarGastoMantenimientoDto dto, CancellationToken ct = default)
     {
         if (dto.Lineas.Count == 0)
             throw new ArgumentException("Debe incluir al menos una línea marcada.");
+
+        if (dto.Mes < 1 || dto.Mes > 12)
+            throw new ArgumentException("El mes debe estar entre 1 y 12.");
+
+        // Un cargo en cero no es deuda: no se puede cobrar y ensucia el estado de cuenta.
+        var sinImporte = dto.Lineas.Where(l => l.Monto <= 0).Select(l => l.Puesto).ToList();
+        if (sinImporte.Count > 0)
+            throw new ArgumentException(
+                $"Hay {sinImporte.Count} tienda(s) sin importe: {string.Join(", ", sinImporte.Take(8))}" +
+                (sinImporte.Count > 8 ? "…" : "") + ". El monto debe ser mayor a cero.");
 
         var request = new GenerarGastoMantenimientoRequest
         {
@@ -75,7 +93,27 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
             }).ToList(),
         };
 
-        return await _repo.GenerarDeudaAsync(empresaId, request, ct);
+        var res = await _repo.GenerarDeudaAsync(empresaId, request, ct);
+
+        var mensaje = res.Insertadas > 0
+            ? $"Se generaron {res.Insertadas} recibo(s) de {dto.Concepto}."
+            : "No se generó ningún recibo.";
+        if (res.Omitidas > 0)
+            mensaje += $" {res.Omitidas} tienda(s) ya tenían este concepto en el período y se omitieron.";
+
+        return new GenerarGastoResultadoDto
+        {
+            Insertadas = res.Insertadas,
+            Omitidas   = res.Omitidas,
+            Message    = mensaje,
+            Detalle    = res.Detalle.Select(d => new GenerarGastoLineaResultadoDto
+            {
+                Puesto = d.Puesto,
+                Monto  = d.Monto,
+                Estado = d.Estado,
+                Recibo = d.Recibo,
+            }).ToList(),
+        };
     }
 
     public async Task<IReadOnlyList<PadronLuzItemDto>> ObtenerPadronConLecturasAsync(

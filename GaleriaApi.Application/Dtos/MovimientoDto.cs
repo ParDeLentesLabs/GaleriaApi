@@ -13,6 +13,15 @@ public sealed class MovimientoDto
     public string? Moneda { get; init; }
     public decimal? TC { get; init; }
     public string? Afiliado { get; init; }
+
+    /// <summary>Tienda del movimiento. Anulacion de Recibos la mostraba vacia al buscar
+    /// por numero de recibo: el repositorio la traia, pero el DTO no la exponia.</summary>
+    public string? Codigo { get; init; }
+
+    public string? Piso { get; init; }
+    public string? DNI { get; init; }
+    public int? Reg { get; init; }
+
     public string? Obs { get; init; }
     public bool Estado { get; init; }
 

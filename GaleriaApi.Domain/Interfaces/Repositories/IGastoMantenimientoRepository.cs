@@ -4,7 +4,12 @@ using GaleriaApi.Domain.Entities;
 
 public interface IGastoMantenimientoRepository
 {
-    Task<IReadOnlyList<GastoMantenimientoItem>> ObtenerPadronAsync(int empresaId, CancellationToken ct = default);
+    /// <summary>
+    /// Padron activo con el nombre del cliente. Con mes/anno/cconcepto adjunta ademas el
+    /// estado del cargo de ese mes (generado, importe, recibo y cuanto se cobro).
+    /// </summary>
+    Task<IReadOnlyList<GastoMantenimientoItem>> ObtenerPadronAsync(
+        int empresaId, int? mes, int? anno, string? cconcepto, CancellationToken ct = default);
 
     Task<IReadOnlyList<ConceptoMantenimiento>> ObtenerConceptosAsync(int empresaId, CancellationToken ct = default);
 
@@ -17,9 +22,9 @@ public interface IGastoMantenimientoRepository
     /// <summary>
     /// Inserta en CtaCte un registro por cada línea recibida, omitiendo duplicados
     /// (mismo Puesto + Mes + Anno + CConcepto con Concepto != 'ANULADO').
-    /// Devuelve la cantidad de filas insertadas.
+    /// Devuelve el detalle linea a linea: lo generado con su recibo y lo omitido.
     /// </summary>
-    Task<int> GenerarDeudaAsync(int empresaId, GenerarGastoMantenimientoRequest request, CancellationToken ct = default);
+    Task<GenerarGastoMantenimientoResultado> GenerarDeudaAsync(int empresaId, GenerarGastoMantenimientoRequest request, CancellationToken ct = default);
 
     /// <summary>Padrón activo con campos de lectura de luz eléctrica.</summary>
     Task<IReadOnlyList<PadronLuzItem>> ObtenerPadronConLecturasAsync(int empresaId, CancellationToken ct = default);
