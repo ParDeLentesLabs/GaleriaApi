@@ -303,7 +303,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 insertCmd.Parameters.AddWithValue("@MontoD",    linea.Monto);
                 insertCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
                 insertCmd.Parameters.AddWithValue("@Reg",       linea.Reg);
-                insertCmd.Parameters.AddWithValue("@Piso",      linea.Piso);
+                insertCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(linea.Piso, 20));
                 insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
                 await insertCmd.ExecuteNonQueryAsync(ct);
 
@@ -313,7 +313,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 movCmd.Parameters.AddWithValue("@Concepto",  req.Concepto);
                 movCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
                 movCmd.Parameters.AddWithValue("@Reg",       linea.Reg > 0 ? (object)linea.Reg : DBNull.Value);
-                movCmd.Parameters.AddWithValue("@Piso",      string.IsNullOrWhiteSpace(linea.Piso) ? DBNull.Value : (object)linea.Piso);
+                movCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(linea.Piso, 10));
                 movCmd.Parameters.AddWithValue("@Fecha",     req.FechaEmision.Date);
                 movCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
                 movCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
@@ -352,6 +352,18 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
 
         resultado.Insertadas = inserted;
         return resultado;
+    }
+
+    /// <summary>
+    /// El piso del padrón puede ser más largo que la columna: CtaCte.Piso es nvarchar(20) y
+    /// Movimiento.Piso nvarchar(10). Sin recortar, una sola tienda con un piso largo hacía
+    /// fallar la generación de todas.
+    /// </summary>
+    private static object RecortarPiso(string? piso, int largo)
+    {
+        if (string.IsNullOrWhiteSpace(piso)) return DBNull.Value;
+        var limpio = piso.Trim();
+        return limpio.Length <= largo ? limpio : limpio[..largo];
     }
 
     public async Task<IReadOnlyList<PadronLuzItem>> ObtenerPadronConLecturasAsync(

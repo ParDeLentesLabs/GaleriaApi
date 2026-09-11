@@ -88,31 +88,6 @@ public sealed class DeudaService : IDeudaService
         return await _deudaRepository.GenerarCtaCteAsync(empresaId, lineas, cancellationToken);
     }
 
-    public async Task<int> GenerarArbitriosAsync(int empresaId, GenerarArbitriosDto dto, CancellationToken cancellationToken = default)
-    {
-        if (dto.Lineas.Count == 0)
-            throw new ArgumentException("Debe incluir al menos una línea de arbitrio.");
-
-        var lineas = dto.Lineas.Select((l, i) => new CtaCteLinea
-        {
-            Puesto           = l.Puesto.Trim(),
-            Reg              = l.Reg,
-            Piso             = l.Piso?.Trim(),
-            CConcepto        = "ARB",
-            Concepto         = "ARBITRIO",
-            Grupo            = "ARBITRIO",
-            Mes              = dto.Mes,
-            Anno             = dto.Anno,
-            Monto            = l.Monto,
-            Moneda           = "MN",
-            Recibo           = (dto.NumeroInicial + i).ToString().PadLeft(8, '0'),
-            FechaEmision     = dto.FechaEmision,
-            FechaVencimiento = dto.FechaVencimiento,
-        }).ToList();
-
-        return await _deudaRepository.GenerarCtaCteAsync(empresaId, lineas, cancellationToken);
-    }
-
     public async Task<IReadOnlyList<CtaCteFilaDto>> BuscarCtaCteRangoAsync(
         int empresaId, string reciboDesde, string reciboHasta, CancellationToken cancellationToken = default)
     {

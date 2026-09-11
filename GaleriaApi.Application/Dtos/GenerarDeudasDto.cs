@@ -61,24 +61,6 @@ public sealed class GenerarDeudasVariasDto
     [MaxLength(200)]            public string? Obs             { get; init; }
 }
 
-public sealed class ArbitrioLineaDto
-{
-    [Required] [MaxLength(10)] public string  Puesto { get; init; } = string.Empty;
-    public int     Reg   { get; init; }
-    [MaxLength(60)] public string? Piso  { get; init; }
-    [Required] [Range(0.01, double.MaxValue)] public decimal Monto { get; init; }
-}
-
-public sealed class GenerarArbitriosDto
-{
-    [Required] public int     Mes               { get; init; }
-    [Required] [Range(2000,2100)] public int Anno { get; init; }
-    [Required] public DateTime FechaEmision      { get; init; }
-    [Required] public DateTime FechaVencimiento  { get; init; }
-    [Required] public int     NumeroInicial      { get; init; }
-    [Required] [MinLength(1)] public List<ArbitrioLineaDto> Lineas { get; init; } = [];
-}
-
 public sealed class CtaCteFilaDto
 {
     public int     Id        { get; init; }
