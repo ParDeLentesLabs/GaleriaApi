@@ -175,6 +175,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             // El piso es del local, no de quien cobra: se toma del padron y lo que mande el
             // cliente HTTP queda solo de respaldo. Sin esto ningun recibo lo tenia grabado.
             if (!string.IsNullOrWhiteSpace(pisoContrato)) piso = pisoContrato.Trim();
+            // Movimiento.Piso es nvarchar(10): un piso más largo hacía fallar el cobro entero.
+            if (piso is { Length: > 10 }) piso = piso[..10];
 
             // 3. Calcular Neg: "Neg" si el pago excede lo que la tienda debe.
             //    La deuda es la mayor entre el saldo de la cuenta corriente heredada y la suma
