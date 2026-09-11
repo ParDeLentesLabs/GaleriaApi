@@ -83,7 +83,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 insertCmd.Parameters.AddWithValue("@FechaVen",  l.FechaVencimiento.Date);
                 insertCmd.Parameters.AddWithValue("@Grupo",     l.Grupo);
                 insertCmd.Parameters.AddWithValue("@Reg",       l.Reg);
-                insertCmd.Parameters.AddWithValue("@Piso",      (object?)l.Piso ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(l.Piso, 20));
                 insertCmd.Parameters.AddWithValue("@Obs",       (object?)l.Obs  ?? DBNull.Value);
                 await insertCmd.ExecuteNonQueryAsync(cancellationToken);
                 inserted++;
@@ -235,7 +235,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 command.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
                 command.Parameters.AddWithValue("@Codigo", linea.Tienda);
                 command.Parameters.AddWithValue("@Reg", (object?)reg ?? DBNull.Value);
-                command.Parameters.AddWithValue("@Piso", (object?)linea.Piso ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Piso", RecortarPiso(linea.Piso, 10));
                 command.Parameters.AddWithValue("@FechaVencimiento", linea.FechaVencimiento);
                 command.Parameters.AddWithValue("@FInicio", linea.Desde);
                 command.Parameters.AddWithValue("@FFinal", linea.Hasta);
@@ -270,6 +270,18 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             await tx.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    /// <summary>
+    /// El piso del contrato puede ser más largo que la columna: CtaCte.Piso es nvarchar(20) y
+    /// Movimiento.Piso nvarchar(10). Sin recortar, una tienda con un piso largo hacía fallar
+    /// la generación de todo el lote.
+    /// </summary>
+    private static object RecortarPiso(string? piso, int largo)
+    {
+        if (string.IsNullOrWhiteSpace(piso)) return DBNull.Value;
+        var limpio = piso.Trim();
+        return limpio.Length <= largo ? limpio : limpio[..largo];
     }
 
     public async Task<IReadOnlyList<CtaCteFila>> BuscarCtaCteRangoAsync(

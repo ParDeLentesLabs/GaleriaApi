@@ -10,7 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/deudas")]
 [Authorize(Policy = "AccessToken")]
-// Generacion de deudas: alquiler, varias, energia y arbitrios.
+// Generacion de deudas: alquiler, varias y energia. Los arbitrios tienen su propio
+// controlador (ArbitriosController), que guarda el historico de cada generacion.
 [Modulo(25, 26, 27, 28)]
 public sealed class DeudasController : ControllerBase
 {
@@ -65,26 +66,6 @@ public sealed class DeudasController : ControllerBase
         {
             var count = await _deudaService.GenerarDeudasVariasAsync(empresaId, dto, cancellationToken);
             return Ok(new { insertadas = count, message = $"Se generaron {count} deuda(s) varias correctamente." });
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-    }
-
-    [HttpPost("arbitrios")]
-    public async Task<ActionResult> GenerarArbitrios([FromBody] GenerarArbitriosDto dto, CancellationToken cancellationToken)
-    {
-        if (!TryGetContext(out _, out var empresaId, out var error))
-            return error;
-
-        if (dto is null || dto.Lineas.Count == 0)
-            return BadRequest(new { message = "Debe incluir al menos una línea de arbitrio." });
-
-        try
-        {
-            var count = await _deudaService.GenerarArbitriosAsync(empresaId, dto, cancellationToken);
-            return Ok(new { insertadas = count, message = $"Se generaron {count} arbitrio(s) correctamente." });
         }
         catch (ArgumentException ex)
         {

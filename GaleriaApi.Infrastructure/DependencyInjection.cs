@@ -35,6 +35,7 @@ public static class DependencyInjection
         services.AddScoped<IAuditoriaSeguridadRepository, AuditoriaSeguridadRepository>();
         services.AddScoped<IInquilinoRepository, InquilinoRepository>();
         services.AddScoped<IGastoMantenimientoRepository, GastoMantenimientoRepository>();
+        services.AddScoped<IArbitrioRepository, ArbitrioRepository>();
         services.AddScoped<IGastosRepository, GastosRepository>();
         services.AddScoped<ITipoCambioRepository, TipoCambioRepository>();
         services.AddScoped<IExternalTipoCambioClient, PeruApiTipoCambioClient>();
