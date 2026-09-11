@@ -150,4 +150,64 @@ public class ArbitriosTests
             [Arbitrios.Resultados.Generada, Arbitrios.Resultados.SinContrato, Arbitrios.Resultados.YaGenerada],
             plan.Select(l => l.Resultado));
     }
+    [Fact]
+    public void Planificar_Desmarcada_ConservaSuImportePeroNoSeCobra()
+    {
+        var excluidas = new HashSet<int> { 1 };
+        var plan = Arbitrios.Planificar([new(1, D("20"), true, false)], D("1.5"), null, excluidas);
+
+        var linea = Assert.Single(plan);
+        Assert.Equal(Arbitrios.Resultados.Excluida, linea.Resultado);
+        Assert.Equal(D("30"), linea.MontoFinal);       // el importe queda en el histórico
+    }
+
+    [Fact]
+    public void Planificar_DesmarcarNoCambiaLoQueNoSePodiaCobrar()
+    {
+        var excluidas = new HashSet<int> { 1, 2 };
+        var plan = Arbitrios.Planificar(
+            [new(1, D("20"), false, false), new(2, D("20"), true, true)], D("1.5"), null, excluidas);
+
+        Assert.Equal(
+            new[] { Arbitrios.Resultados.SinContrato, Arbitrios.Resultados.YaGenerada },
+            plan.Select(l => l.Resultado));
+    }
+
+    [Fact]
+    public void Planificar_DesmarcadaYSinImporte_CuentaComoDesmarcada()
+    {
+        var excluidas = new HashSet<int> { 1 };
+        var plan = Arbitrios.Planificar([new(1, 0m, true, false)], D("1.5"), null, excluidas);
+
+        Assert.Equal(Arbitrios.Resultados.Excluida, Assert.Single(plan).Resultado);
+    }
+
+    [Theory]
+    [InlineData("SETIEMBRE 2026")]
+    [InlineData("setiembre 2026")]
+    [InlineData("  Setiembre   2026 ")]
+    [InlineData("SEPTIEMBRE 2026")]        // como lo escribe mucha gente
+    public void ConfirmacionValida_AceptaElPeriodoEscritoDeCualquierForma(string texto)
+    {
+        Assert.True(Arbitrios.ConfirmacionValida(texto, 9, 2026));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("SETIEMBRE")]              // falta el año
+    [InlineData("SETIEMBRE 2025")]         // otro año
+    [InlineData("OCTUBRE 2026")]           // otro mes
+    [InlineData("GUARDAR")]
+    public void ConfirmacionValida_RechazaTodoLoQueNoSeaElPeriodo(string? texto)
+    {
+        Assert.False(Arbitrios.ConfirmacionValida(texto, 9, 2026));
+    }
+
+    [Fact]
+    public void NombrePeriodo_EsLoQueSeMuestraYLoQueSePideEscribir()
+    {
+        Assert.Equal("Octubre 2027", Arbitrios.NombrePeriodo(10, 2027));
+        Assert.True(Arbitrios.ConfirmacionValida("octubre 2027", 10, 2027));
+    }
 }
