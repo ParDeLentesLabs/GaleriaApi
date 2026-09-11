@@ -11,10 +11,6 @@ public sealed class ArbitrioService : IArbitrioService
 {
     private const int MaximoHistorial = 200;
 
-    private static readonly string[] Meses =
-        ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-         "Julio", "Agosto", "Setiembre", "Octubre", "Noviembre", "Diciembre"];
-
     private readonly IArbitrioRepository _repo;
 
     public ArbitrioService(IArbitrioRepository repo)
@@ -67,6 +63,8 @@ public sealed class ArbitrioService : IArbitrioService
             PagadoMes        = t.PagadoMes,
             CobradaMes       = t.CobradaMes,
             MontoMesAnterior = t.MontoMesAnterior,
+            ExcluidaEnPeriodo   = t.ExcluidaEnPeriodo,
+            ExcluidaMesAnterior = t.ExcluidaMesAnterior,
         }).ToList();
 
         return new ArbitrioCalculoDto
@@ -89,6 +87,9 @@ public sealed class ArbitrioService : IArbitrioService
         int empresaId, string usuario, GenerarArbitriosPeriodoDto dto, CancellationToken ct = default)
     {
         ValidarPeriodo(dto.Mes, dto.Anno);
+        if (!Arbitrios.ConfirmacionValida(dto.Confirmacion, dto.Mes, dto.Anno))
+            throw new ArgumentException(
+                $"Para guardar escriba el período tal cual: {Arbitrios.NombrePeriodo(dto.Mes, dto.Anno).ToUpperInvariant()}.");
         if (dto.FechaEmision == default)
             throw new ArgumentException("Falta la fecha de emisión.");
         if (dto.FechaVencimiento == default)
@@ -104,6 +105,15 @@ public sealed class ArbitrioService : IArbitrioService
                 throw new ArgumentException("La misma tienda aparece dos veces entre los importes.");
         }
 
+        var excluidas = new HashSet<int>();
+        foreach (var tiendaId in dto.Excluidas ?? [])
+        {
+            if (tiendaId <= 0)
+                throw new ArgumentException("Hay una tienda desmarcada que no indica cuál es.");
+            if (!excluidas.Add(tiendaId))
+                throw new ArgumentException("La misma tienda aparece dos veces entre las desmarcadas.");
+        }
+
         var resultado = await _repo.GenerarAsync(empresaId, new GenerarArbitriosRequest
         {
             Mes              = dto.Mes,
@@ -112,6 +122,7 @@ public sealed class ArbitrioService : IArbitrioService
             FechaVencimiento = dto.FechaVencimiento.Date,
             Usuario          = usuario,
             Ajustes          = ajustes,
+            Excluidas        = excluidas,
         }, ct);
 
         return MapGeneracion(resultado.Cabecera, Mensaje(resultado.Cabecera));
@@ -158,15 +169,16 @@ public sealed class ArbitrioService : IArbitrioService
             throw new ArgumentException("El año debe estar entre 2000 y 2100.");
     }
 
-    private static string NombrePeriodo(int mes, int anno) =>
-        mes is >= 1 and <= 12 ? $"{Meses[mes - 1]} {anno}" : $"{mes}/{anno}";
+    private static string NombrePeriodo(int mes, int anno) => Arbitrios.NombrePeriodo(mes, anno);
 
     private static string Mensaje(ArbitrioGeneracion g)
     {
         var partes = new List<string>
         {
-            $"Se {Segun(g.Generadas, "generó", "generaron")} {g.Generadas} cargo{Plural(g.Generadas)} de arbitrios " +
-            $"de {NombrePeriodo(g.Mes, g.Anno)} por S/ {Soles(g.TotalGenerado)}."
+            g.Generadas > 0
+                ? $"Se {Segun(g.Generadas, "generó", "generaron")} {g.Generadas} cargo{Plural(g.Generadas)} de arbitrios " +
+                  $"de {NombrePeriodo(g.Mes, g.Anno)} por S/ {Soles(g.TotalGenerado)}."
+                : $"Se guardaron los arbitrios de {NombrePeriodo(g.Mes, g.Anno)} sin cargos nuevos."
         };
         if (g.SinContrato > 0)
             partes.Add($"{g.SinContrato} tienda{Plural(g.SinContrato)} sin contrato " +
@@ -175,6 +187,9 @@ public sealed class ArbitrioService : IArbitrioService
         if (g.YaGeneradas > 0)
             partes.Add($"{g.YaGeneradas} ya {Segun(g.YaGeneradas, "tenía", "tenían")} el cargo del período " +
                        $"y no se {Segun(g.YaGeneradas, "duplicó", "duplicaron")}.");
+        if (g.Excluidas > 0)
+            partes.Add($"{g.Excluidas} {Segun(g.Excluidas, "quedó desmarcada", "quedaron desmarcadas")} " +
+                       $"y no se {Segun(g.Excluidas, "cobró", "cobraron")}.");
         if (g.SinMonto > 0)
             partes.Add($"{g.SinMonto} con importe cero no se {Segun(g.SinMonto, "cobró", "cobraron")}.");
         return string.Join(" ", partes);
@@ -215,6 +230,7 @@ public sealed class ArbitrioService : IArbitrioService
         YaGeneradas      = g.YaGeneradas,
         SinContrato      = g.SinContrato,
         SinMonto         = g.SinMonto,
+        Excluidas        = g.Excluidas,
         Usuario          = g.Usuario,
         FechaRegistro    = g.FechaRegistro,
         Message          = mensaje,

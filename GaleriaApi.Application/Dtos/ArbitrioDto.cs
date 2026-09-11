@@ -42,6 +42,12 @@ public sealed class ArbitrioTiendaDto
     public decimal  PagadoMes        { get; init; }
     public bool     CobradaMes       { get; init; }
     public decimal? MontoMesAnterior { get; init; }
+
+    /// <summary>Se la desmarcó en el último guardado del período: arranca desmarcada.</summary>
+    public bool     ExcluidaEnPeriodo   { get; init; }
+
+    /// <summary>Se la desmarcó en el último guardado del mes anterior.</summary>
+    public bool     ExcluidaMesAnterior { get; init; }
 }
 
 public sealed class ArbitrioCalculoDto
@@ -83,6 +89,16 @@ public sealed class GenerarArbitriosPeriodoDto
 
     /// <summary>Importes escritos a mano. Las tiendas que no figuran usan el calculado.</summary>
     public List<AjusteArbitrioDto> Ajustes { get; init; } = [];
+
+    /// <summary>Tiendas con contrato que no se cobran este período (desmarcadas).</summary>
+    public List<int> Excluidas { get; init; } = [];
+
+    /// <summary>
+    /// El período escrito por quien guarda («SETIEMBRE 2026»). Se exige también aquí, no solo
+    /// en la pantalla: guardar crea la deuda de todo un período y no se deshace con un clic.
+    /// </summary>
+    [MaxLength(40)]
+    public string? Confirmacion { get; init; }
 }
 
 public sealed class ArbitrioGeneracionDto
@@ -103,6 +119,7 @@ public sealed class ArbitrioGeneracionDto
     public int      YaGeneradas      { get; init; }
     public int      SinContrato      { get; init; }
     public int      SinMonto         { get; init; }
+    public int      Excluidas        { get; init; }
     public string   Usuario          { get; init; } = string.Empty;
     public DateTime FechaRegistro    { get; init; }
 
@@ -122,7 +139,7 @@ public sealed class ArbitrioGeneracionDetalleDto
     public decimal  MontoCalculado { get; init; }
     public decimal  MontoFinal     { get; init; }
 
-    /// <summary>GENERADA, YA_GENERADA, SIN_CONTRATO o SIN_MONTO.</summary>
+    /// <summary>GENERADA, YA_GENERADA, SIN_CONTRATO, SIN_MONTO o EXCLUIDA.</summary>
     public string   Resultado      { get; init; } = string.Empty;
 
     public string?  Recibo         { get; init; }

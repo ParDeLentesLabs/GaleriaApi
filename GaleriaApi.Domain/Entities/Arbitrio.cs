@@ -36,6 +36,15 @@ public sealed class ArbitrioTienda
     /// <summary>Importe con el que se generó el mes anterior, para poder copiarlo.</summary>
     public decimal? MontoMesAnterior { get; set; }
 
+    /// <summary>
+    /// En el último guardado de este período se la desmarcó. Sigue desmarcada en los guardados
+    /// siguientes: si no, se le cobraría sin que nadie lo decida.
+    /// </summary>
+    public bool     ExcluidaEnPeriodo   { get; set; }
+
+    /// <summary>En el último guardado del mes anterior se la desmarcó.</summary>
+    public bool     ExcluidaMesAnterior { get; set; }
+
     public bool TieneContrato => Reg.HasValue;
 }
 
@@ -49,6 +58,9 @@ public sealed class GenerarArbitriosRequest
 
     /// <summary>Importes escritos a mano por tienda; el resto usa el calculado con el factor.</summary>
     public IReadOnlyDictionary<int, decimal> Ajustes { get; set; } = new Dictionary<int, decimal>();
+
+    /// <summary>Tiendas con contrato que se desmarcaron: quedan en la foto, pero no se cobran.</summary>
+    public IReadOnlySet<int> Excluidas { get; set; } = new HashSet<int>();
 }
 
 /// <summary>Cabecera de una generación: una fila por cada vez que se generan arbitrios.</summary>
@@ -71,6 +83,7 @@ public sealed class ArbitrioGeneracion
     public int      YaGeneradas          { get; set; }
     public int      SinContrato          { get; set; }
     public int      SinMonto             { get; set; }
+    public int      Excluidas            { get; set; }
     public string   Usuario              { get; set; } = string.Empty;
     public DateTime FechaRegistro        { get; set; }
 }

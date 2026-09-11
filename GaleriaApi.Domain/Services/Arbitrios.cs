@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace GaleriaApi.Domain.Services;
 
 /// <summary>
@@ -37,6 +40,42 @@ public static class Arbitrios
 
         /// <summary>Con contrato pero importe cero (sin metraje o exonerada a mano).</summary>
         public const string SinMonto = "SIN_MONTO";
+
+        /// <summary>Con contrato e importe, pero quien guardó la desmarcó: no se cobra.</summary>
+        public const string Excluida = "EXCLUIDA";
+    }
+
+    private static readonly string[] Meses =
+        ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+         "Julio", "Agosto", "Setiembre", "Octubre", "Noviembre", "Diciembre"];
+
+    /// <summary>«Setiembre 2026». Es también el texto que se pide escribir para guardar.</summary>
+    public static string NombrePeriodo(int mes, int anno) =>
+        mes is >= 1 and <= 12 ? $"{Meses[mes - 1]} {anno}" : $"{mes}/{anno}";
+
+    /// <summary>
+    /// Guardar los arbitrios crea la deuda de todo un período de una vez, así que se pide
+    /// escribir el período. Da igual mayúsculas, tildes y espacios de más; se acepta también
+    /// «Septiembre», que es como lo escribe mucha gente.
+    /// </summary>
+    public static bool ConfirmacionValida(string? texto, int mes, int anno)
+    {
+        if (string.IsNullOrWhiteSpace(texto) || mes is < 1 or > 12) return false;
+        var escrito = Normalizar(texto);
+        var esperado = Normalizar(NombrePeriodo(mes, anno));
+        return escrito == esperado
+            || (mes == 9 && escrito == Normalizar($"Septiembre {anno}"));
+    }
+
+    private static string Normalizar(string texto)
+    {
+        var sinTildes = new StringBuilder();
+        foreach (var c in texto.Normalize(NormalizationForm.FormD))
+            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+                sinTildes.Append(c);
+        var partes = sinTildes.ToString().ToUpperInvariant()
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', partes);
     }
 
     /// <summary>Metraje × factor, redondeado a céntimos. Sin metraje o sin factor no hay arbitrio.</summary>
@@ -78,12 +117,14 @@ public static class Arbitrios
     /// <summary>
     /// Decide qué pasa con cada tienda en una generación. El importe final es el calculado
     /// con el factor, salvo que se haya escrito otro a mano. La falta de contrato manda sobre
-    /// todo lo demás: sin contrato no hay deuda aunque la tienda tenga cargos antiguos.
+    /// todo lo demás: sin contrato no hay deuda aunque la tienda tenga cargos antiguos. Una
+    /// tienda desmarcada conserva su importe en el histórico, pero no se cobra.
     /// </summary>
     public static IReadOnlyList<ArbitrioPlanLinea> Planificar(
         IEnumerable<ArbitrioPlanEntrada> tiendas,
         decimal factor,
-        IReadOnlyDictionary<int, decimal>? ajustes)
+        IReadOnlyDictionary<int, decimal>? ajustes,
+        IReadOnlySet<int>? excluidas = null)
     {
         var lineas = new List<ArbitrioPlanLinea>();
         foreach (var tienda in tiendas)
@@ -93,9 +134,10 @@ public static class Arbitrios
                 ? ajuste
                 : calculado;
 
-            var resultado = !tienda.TieneContrato ? Resultados.SinContrato
-                          : tienda.YaGenerada     ? Resultados.YaGenerada
-                          : final <= 0            ? Resultados.SinMonto
+            var resultado = !tienda.TieneContrato                                 ? Resultados.SinContrato
+                          : tienda.YaGenerada                                     ? Resultados.YaGenerada
+                          : excluidas is not null && excluidas.Contains(tienda.TiendaId) ? Resultados.Excluida
+                          : final <= 0                                            ? Resultados.SinMonto
                           : Resultados.Generada;
 
             lineas.Add(new ArbitrioPlanLinea(tienda.TiendaId, calculado, final, resultado));
