@@ -66,6 +66,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             YaGeneradas      int            NOT NULL,
             SinContrato      int            NOT NULL,
             SinMonto         int            NOT NULL,
+            Excluidas        int            NOT NULL CONSTRAINT DF_ArbitrioGeneracion_Excluidas DEFAULT 0,
             Usuario          nvarchar(100)  NULL,
             FechaRegistro    datetime2(0)   NOT NULL CONSTRAINT DF_ArbitrioGeneracion_Fecha DEFAULT SYSDATETIME()
         );
@@ -94,6 +95,13 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             CONSTRAINT FK_ArbitrioGeneracionDetalle_Generacion
                 FOREIGN KEY (ArbitrioGeneracionId) REFERENCES dbo.ArbitrioGeneracion (ArbitrioGeneracionId)
         );
+        """;
+
+    // 022: las tablas creadas antes de poder desmarcar tiendas no tienen la columna.
+    private const string SqlAgregarExcluidas = """
+        IF COL_LENGTH('dbo.ArbitrioGeneracion', 'Excluidas') IS NULL
+            ALTER TABLE dbo.ArbitrioGeneracion
+                ADD Excluidas int NOT NULL CONSTRAINT DF_ArbitrioGeneracion_Excluidas DEFAULT 0;
         """;
 
     private static readonly (string Tabla, string Crear)[] Tablas =
@@ -160,6 +168,8 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                 if (!await ExisteTablaAsync(conn, null, tabla, ct))
                     await EjecutarEsquemaAsync(conn, crear, ct);
 
+            await EjecutarEsquemaAsync(conn, SqlAgregarExcluidas, ct);
+
             foreach (var (preferido, alternativo) in Indices)
             {
                 try
@@ -198,9 +208,9 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             await using var cmd = new SqlCommand(sql, conn);
             await cmd.ExecuteNonQueryAsync(ct);
         }
-        // 2714: el objeto ya existe; 1913: el índice ya existe. Pasa si dos instancias de la
-        // API crean el esquema a la vez, y no es un error.
-        catch (SqlException ex) when (ex.Number is 2714 or 1913)
+        // 2714: el objeto ya existe; 1913: el índice ya existe; 2705: la columna ya existe.
+        // Pasa si dos instancias de la API crean el esquema a la vez, y no es un error.
+        catch (SqlException ex) when (ex.Number is 2714 or 1913 or 2705)
         {
         }
     }
@@ -256,10 +266,10 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
         int empresaId, decimal valor, string usuario, string? observacion, CancellationToken ct = default)
     {
         const string sql = """
-            INSERT INTO dbo.ArbitrioFactor (EmpresaId, Valor, Usuario, Observacion)
+            INSERT INTO dbo.ArbitrioFactor (EmpresaId, Valor, VigenteDesde, Usuario, Observacion)
             OUTPUT INSERTED.ArbitrioFactorId, INSERTED.EmpresaId, INSERTED.Valor, INSERTED.VigenteDesde,
                    ISNULL(INSERTED.Usuario, ''), INSERTED.Observacion
-            VALUES (@EmpresaId, @Valor, @Usuario, @Observacion);
+            VALUES (@EmpresaId, @Valor, SYSUTCDATETIME(), @Usuario, @Observacion);
             """;
 
         await using var conn = CreateConnection();
@@ -298,7 +308,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
         ArbitrioFactorId = r.GetInt32(0),
         EmpresaId        = r.GetInt32(1),
         Valor            = r.GetDecimal(2),
-        VigenteDesde     = r.GetDateTime(3),
+        VigenteDesde     = Utc(r.GetDateTime(3)),
         Usuario          = r.GetString(4),
         Observacion      = r.IsDBNull(5) ? null : r.GetString(5),
     };
@@ -361,8 +371,18 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                   AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto, '')))) IN ('ARBITRIOS', 'ARBITRIO')
             ),
             Pagos AS ({pagos}),
+            Guardado AS (
+                -- Qué se decidió con cada tienda en el último guardado del período. Una tienda
+                -- desmarcada sigue desmarcada en el siguiente guardado, o se le cobraría sin querer.
+                SELECT d.TiendaId, d.Resultado,
+                       ROW_NUMBER() OVER (PARTITION BY d.TiendaId ORDER BY d.ArbitrioGeneracionId DESC) AS Orden
+                FROM dbo.ArbitrioGeneracionDetalle d
+                WHERE d.EmpresaId = @EmpresaId
+                  AND d.Anno = @Anno
+                  AND d.Mes = @Mes
+            ),
             Anterior AS (
-                SELECT d.TiendaId, d.MontoFinal,
+                SELECT d.TiendaId, d.MontoFinal, d.Resultado,
                        ROW_NUMBER() OVER (PARTITION BY d.TiendaId ORDER BY d.ArbitrioGeneracionId DESC) AS Orden
                 FROM dbo.ArbitrioGeneracionDetalle d
                 WHERE d.EmpresaId = @EmpresaId
@@ -386,7 +406,9 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                 ISNULL(COALESCE(NULLIF(LTRIM(RTRIM(t.PisoTexto)), ''),
                                 NULLIF(LTRIM(RTRIM(pi.Nombre)), ''),
                                 CAST(pi.Numero AS nvarchar(20))), '') AS Piso,
-                CAST(COALESCE(NULLIF(t.Metraje, 0), k.Metraje, 0) AS decimal(18,2)) AS Metraje,
+                -- El metraje es el del catálogo de tiendas, y solo se cambia en su mantenimiento.
+                -- El del contrato es una copia que no se actualiza al editar la tienda.
+                CAST(ISNULL(t.Metraje, 0) AS decimal(18,2)) AS Metraje,
                 k.Reg,
                 ISNULL(COALESCE(NULLIF(LTRIM(RTRIM(i.Nombre)), ''),
                                 NULLIF(LTRIM(RTRIM(k.Nombre)), '')), '') AS Cliente,
@@ -396,7 +418,10 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                 CAST(ISNULL(pg.Pagado, 0) AS decimal(18,2)) AS PagadoMes,
                 CASE WHEN cu.Estado = 1 OR (cu.MovimientoId IS NULL AND cg.Estado = 1)
                      THEN 1 ELSE 0 END AS CobradaMes,
-                CAST(COALESCE(an.MontoFinal, ac.MontoD) AS decimal(18,2)) AS MontoMesAnterior
+                -- Lo que de verdad se cargó manda sobre la foto del guardado.
+                CAST(COALESCE(ac.MontoD, an.MontoFinal) AS decimal(18,2)) AS MontoMesAnterior,
+                CASE WHEN gu.Resultado = @Excluida THEN 1 ELSE 0 END AS ExcluidaEnPeriodo,
+                CASE WHEN an.Resultado = @Excluida THEN 1 ELSE 0 END AS ExcluidaMesAnterior
             FROM dbo.Tienda t
             LEFT JOIN dbo.Piso pi       ON pi.PisoId = t.PisoId
             LEFT JOIN Contrato k        ON k.TiendaId = t.TiendaId AND k.Orden = 1
@@ -407,6 +432,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             LEFT JOIN Pagos pg          ON pg.CuotaId = cu.MovimientoId
             LEFT JOIN Anterior an       ON an.TiendaId = t.TiendaId AND an.Orden = 1
             LEFT JOIN AnteriorCtaCte ac ON ac.Puesto = LTRIM(RTRIM(t.Codigo)) AND ac.Orden = 1
+            LEFT JOIN Guardado gu       ON gu.TiendaId = t.TiendaId AND gu.Orden = 1
             WHERE t.EmpresaId = @EmpresaId
               AND ISNULL(t.Activo, '') <> 'N'
             ORDER BY LTRIM(RTRIM(t.Codigo));
@@ -419,6 +445,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
         cmd.Parameters.AddWithValue("@MesAnterior", mes == 1 ? 12 : mes - 1);
         cmd.Parameters.AddWithValue("@AnnoAnterior", mes == 1 ? anno - 1 : anno);
         cmd.Parameters.AddWithValue("@CodigoConcepto", Arbitrios.CodigoConcepto);
+        cmd.Parameters.AddWithValue("@Excluida", Arbitrios.Resultados.Excluida);
 
         var lista = new List<ArbitrioTienda>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -438,6 +465,8 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                 PagadoMes        = r.GetDecimal(9),
                 CobradaMes       = r.GetInt32(10) == 1,
                 MontoMesAnterior = r.IsDBNull(11) ? null : r.GetDecimal(11),
+                ExcluidaEnPeriodo   = r.GetInt32(12) == 1,
+                ExcluidaMesAnterior = r.GetInt32(13) == 1,
             });
         }
         return lista;
@@ -469,16 +498,25 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             var plan = Arbitrios.Planificar(
                 tiendas.Select(t => new ArbitrioPlanEntrada(t.TiendaId, t.Metraje, t.TieneContrato, t.YaGenerada)),
                 factor.Valor,
-                request.Ajustes);
+                request.Ajustes,
+                request.Excluidas);
 
+            // Un guardado sin cargos nuevos solo tiene sentido si desmarca a alguien que no lo
+            // estaba: queda registrado a quién no se le cobra. Si no cambia nada, es ruido.
             var generadas = plan.Count(l => l.Resultado == Arbitrios.Resultados.Generada);
-            if (generadas == 0)
+            var desmarcadasNuevas = plan.Count(l =>
+                l.Resultado == Arbitrios.Resultados.Excluida && !porTienda[l.TiendaId].ExcluidaEnPeriodo);
+            if (generadas == 0 && desmarcadasNuevas == 0)
                 throw new InvalidOperationException(MotivoNadaQueGenerar(plan));
 
             // El número de cargo de CtaCte es un correlativo de la empresa que comparten
             // mantenimiento y servicios: se reserva bajo candado para no repetir números.
-            await TomarCandadoAsync(conn, tx, $"ctacte-recibo:{empresaId}", ct);
-            var siguienteRecibo = await SiguienteReciboAsync(conn, tx, empresaId, ct);
+            var siguienteRecibo = 0;
+            if (generadas > 0)
+            {
+                await TomarCandadoAsync(conn, tx, $"ctacte-recibo:{empresaId}", ct);
+                siguienteRecibo = await SiguienteReciboAsync(conn, tx, empresaId, ct);
+            }
 
             var desde = new DateTime(request.Anno, request.Mes, 1);
             var hasta = desde.AddMonths(1).AddDays(-1);
@@ -513,7 +551,10 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                     Metraje        = tienda.Metraje,
                     Factor         = factor.Valor,
                     MontoCalculado = linea.MontoCalculado,
-                    MontoFinal     = linea.MontoFinal,
+                    // La que ya tenía el cargo figura con lo que de verdad se le cargó.
+                    MontoFinal     = linea.Resultado == Arbitrios.Resultados.YaGenerada
+                                         ? tienda.MontoGenerado
+                                         : linea.MontoFinal,
                     Resultado      = linea.Resultado,
                     Recibo         = recibo,
                     MovimientoId   = movimientoId,
@@ -538,6 +579,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                 YaGeneradas      = plan.Count(l => l.Resultado == Arbitrios.Resultados.YaGenerada),
                 SinContrato      = plan.Count(l => l.Resultado == Arbitrios.Resultados.SinContrato),
                 SinMonto         = plan.Count(l => l.Resultado == Arbitrios.Resultados.SinMonto),
+                Excluidas        = plan.Count(l => l.Resultado == Arbitrios.Resultados.Excluida),
                 Usuario          = Recortar(request.Usuario, LargoUsuario) ?? string.Empty,
             };
 
@@ -567,8 +609,9 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
                    "no hay cargos nuevos que generar.";
 
         var sinMonto = plan.Count(l => l.Resultado == Arbitrios.Resultados.SinMonto);
-        return $"No hay cargos nuevos que generar: {yaGeneradas} tienda(s) con contrato ya los tienen " +
-               $"y {sinMonto} tienen importe cero.";
+        var excluidas = plan.Count(l => l.Resultado == Arbitrios.Resultados.Excluida);
+        return $"No hay nada nuevo que guardar: {yaGeneradas} tienda(s) con contrato ya tienen el cargo, " +
+               $"{excluidas} siguen desmarcadas como en el guardado anterior y {sinMonto} tienen importe cero.";
     }
 
     private static async Task TomarCandadoAsync(
@@ -675,12 +718,12 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
             INSERT INTO dbo.ArbitrioGeneracion
                 (EmpresaId, Anno, Mes, ArbitrioFactorId, Factor, FechaEmision, FechaVencimiento,
                  TotalTiendas, TotalMetros, TotalCalculado, TotalGenerado, TotalSinContrato,
-                 Generadas, YaGeneradas, SinContrato, SinMonto, Usuario)
+                 Generadas, YaGeneradas, SinContrato, SinMonto, Excluidas, Usuario, FechaRegistro)
             OUTPUT INSERTED.ArbitrioGeneracionId, INSERTED.FechaRegistro
             VALUES
                 (@EmpresaId, @Anno, @Mes, @ArbitrioFactorId, @Factor, @FechaEmision, @FechaVencimiento,
                  @TotalTiendas, @TotalMetros, @TotalCalculado, @TotalGenerado, @TotalSinContrato,
-                 @Generadas, @YaGeneradas, @SinContrato, @SinMonto, @Usuario);
+                 @Generadas, @YaGeneradas, @SinContrato, @SinMonto, @Excluidas, @Usuario, SYSUTCDATETIME());
             """;
 
         await using var cmd = new SqlCommand(sql, conn, tx);
@@ -700,11 +743,12 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
         cmd.Parameters.AddWithValue("@YaGeneradas", g.YaGeneradas);
         cmd.Parameters.AddWithValue("@SinContrato", g.SinContrato);
         cmd.Parameters.AddWithValue("@SinMonto", g.SinMonto);
+        cmd.Parameters.AddWithValue("@Excluidas", g.Excluidas);
         cmd.Parameters.AddWithValue("@Usuario", string.IsNullOrEmpty(g.Usuario) ? DBNull.Value : g.Usuario);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        return (r.GetInt32(0), r.GetDateTime(1));
+        return (r.GetInt32(0), Utc(r.GetDateTime(1)));
     }
 
     /// <summary>
@@ -770,7 +814,7 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
     private const string ColumnasCabecera = """
         ArbitrioGeneracionId, EmpresaId, Mes, Anno, ArbitrioFactorId, Factor, FechaEmision, FechaVencimiento,
         TotalTiendas, TotalMetros, TotalCalculado, TotalGenerado, TotalSinContrato,
-        Generadas, YaGeneradas, SinContrato, SinMonto, ISNULL(Usuario, ''), FechaRegistro
+        Generadas, YaGeneradas, SinContrato, SinMonto, Excluidas, ISNULL(Usuario, ''), FechaRegistro
         """;
 
     public async Task<IReadOnlyList<ArbitrioGeneracion>> ListarGeneracionesAsync(
@@ -869,11 +913,16 @@ public sealed class ArbitrioRepository : BaseRepository, IArbitrioRepository
         YaGeneradas          = r.GetInt32(14),
         SinContrato          = r.GetInt32(15),
         SinMonto             = r.GetInt32(16),
-        Usuario              = r.GetString(17),
-        FechaRegistro        = r.GetDateTime(18),
+        Excluidas            = r.GetInt32(17),
+        Usuario              = r.GetString(18),
+        FechaRegistro        = Utc(r.GetDateTime(19)),
     };
 
     // ── utilidades ──────────────────────────────────────────────────────────
+
+    // El factor y los guardados se fechan en UTC. Sin marcarlos, el JSON sale sin «Z» y el
+    // navegador los muestra como hora local: en Lima, cinco horas adelantados.
+    private static DateTime Utc(DateTime valor) => DateTime.SpecifyKind(valor, DateTimeKind.Utc);
 
     private static string? Recortar(string? valor, int largo)
     {
