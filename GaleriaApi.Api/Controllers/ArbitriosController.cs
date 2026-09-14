@@ -8,8 +8,9 @@ using Microsoft.AspNetCore.Mvc;
 namespace GaleriaApi.Api.Controllers;
 
 /// <summary>
-/// Arbitrios: factor por m² con su histórico, cálculo para todas las tiendas del catálogo y
-/// generación de las deudas del período con la foto de cada tienda.
+/// Arbitrios: lo que la administración paga a la municipalidad por cada tienda. Factor por m² con
+/// su histórico, cálculo para todas las tiendas del catálogo y guardados del período con la foto
+/// de cada tienda. No crea deudas a los inquilinos.
 /// </summary>
 [ApiController]
 [Route("api/arbitrios")]
@@ -48,7 +49,7 @@ public sealed class ArbitriosController : ControllerBase
         }
     }
 
-    /// <summary>Todas las tiendas con su arbitrio calculado y el estado del período.</summary>
+    /// <summary>Todas las tiendas con su arbitrio calculado y lo guardado en el período.</summary>
     [HttpGet("calculo")]
     public async Task<ActionResult<ArbitrioCalculoDto>> Calculo(
         [FromQuery] int mes, [FromQuery] int anno, CancellationToken ct)
@@ -64,7 +65,7 @@ public sealed class ArbitriosController : ControllerBase
         }
     }
 
-    /// <summary>Genera las deudas del período y guarda la foto de todas las tiendas.</summary>
+    /// <summary>Guarda los arbitrios del período y reemplaza al guardado anterior, que queda en el historial.</summary>
     [HttpPost("generar")]
     public async Task<ActionResult<ArbitrioGeneracionDto>> Generar(
         [FromBody] GenerarArbitriosPeriodoDto dto, CancellationToken ct)
@@ -80,13 +81,13 @@ public sealed class ArbitriosController : ControllerBase
         }
         catch (InvalidOperationException ex)
         {
-            // Sin factor, nada nuevo que generar u otra generación en curso: el pedido es
+            // Sin factor, nada que guardar, nada cambió u otro guardado en curso: el pedido es
             // válido, pero el estado actual no lo permite.
             return Conflict(new { message = ex.Message });
         }
     }
 
-    /// <summary>Generaciones registradas, de la más reciente a la más antigua.</summary>
+    /// <summary>Guardados registrados, del más reciente al más antiguo.</summary>
     [HttpGet("generaciones")]
     public async Task<ActionResult<IReadOnlyList<ArbitrioGeneracionDto>>> Generaciones(
         [FromQuery] int? anno, CancellationToken ct)
@@ -95,14 +96,14 @@ public sealed class ArbitriosController : ControllerBase
         return Ok(await _service.ListarGeneracionesAsync(empresaId, anno, ct));
     }
 
-    /// <summary>Una generación con la foto de cada tienda.</summary>
+    /// <summary>Un guardado con la foto de cada tienda.</summary>
     [HttpGet("generaciones/{id:int}")]
     public async Task<ActionResult<ArbitrioGeneracionConDetalleDto>> Generacion(int id, CancellationToken ct)
     {
         if (!TryGetContext(out _, out var empresaId, out var error)) return error;
         var generacion = await _service.ObtenerGeneracionAsync(empresaId, id, ct);
         return generacion is null
-            ? NotFound(new { message = "No existe esa generación de arbitrios." })
+            ? NotFound(new { message = "No existe ese guardado de arbitrios." })
             : Ok(generacion);
     }
 
