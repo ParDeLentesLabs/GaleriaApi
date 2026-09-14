@@ -14,13 +14,23 @@ public interface IArbitrioRepository
     Task<ArbitrioFactor> RegistrarFactorAsync(
         int empresaId, decimal valor, string usuario, string? observacion, CancellationToken ct = default);
 
-    /// <summary>Todas las tiendas activas del catálogo, con su contrato si lo tienen y el estado del período.</summary>
+    /// <summary>
+    /// Todas las tiendas activas del catálogo, con su contrato si lo tienen y cómo quedaron en el
+    /// último guardado del período.
+    /// </summary>
     Task<IReadOnlyList<ArbitrioTienda>> ObtenerTiendasAsync(int empresaId, int mes, int anno, CancellationToken ct = default);
 
+    /// <summary>El guardado vigente del período (el último), o null si todavía no se guardó.</summary>
+    Task<ArbitrioGeneracion?> ObtenerUltimoGuardadoAsync(int empresaId, int mes, int anno, CancellationToken ct = default);
+
+    /// <summary>Si el último guardado de la galería, de cualquier período, fue en soles enteros; null si no hay ninguno.</summary>
+    Task<bool?> ObtenerUltimoRedondeoAsync(int empresaId, CancellationToken ct = default);
+
     /// <summary>
-    /// Genera las deudas del período en una sola transacción y guarda la foto de todas las
-    /// tiendas. Lanza InvalidOperationException si no hay factor, si no hay nada nuevo que
-    /// generar o si otra generación del mismo período está en curso.
+    /// Guarda los arbitrios del período con la foto de todas las tiendas; reemplaza al guardado
+    /// anterior, que queda en el historial. No crea cargos ni cuotas: el arbitrio lo paga la
+    /// administración. Lanza InvalidOperationException si no hay factor, si no hay nada que
+    /// guardar o nada cambió, o si otro guardado del mismo período está en curso.
     /// </summary>
     Task<ArbitrioGeneracionResultado> GenerarAsync(int empresaId, GenerarArbitriosRequest request, CancellationToken ct = default);
 

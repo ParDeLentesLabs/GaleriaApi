@@ -83,6 +83,11 @@ public sealed class GastosMantenimientoController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
+        catch (InvalidOperationException ex)
+        {
+            // Otra generación del mismo concepto y mes en curso.
+            return Conflict(new { message = ex.Message });
+        }
     }
 
     /// <summary>Padrón activo con lecturas de energía eléctrica.</summary>

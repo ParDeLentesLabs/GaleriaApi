@@ -6,43 +6,38 @@ namespace GaleriaApi.Domain.Services;
 /// <summary>
 /// Reglas del cálculo de arbitrios.
 ///
-/// El arbitrio de una tienda es su metraje por el factor vigente (soles por m²), redondeado
-/// a céntimos. Se calcula para TODAS las tiendas del catálogo, tengan o no contrato, porque
-/// el arbitrio municipal lo genera el local y no el inquilino. Pero solo se convierte en deuda
-/// cobrable donde hay un contrato activo: una tienda libre no tiene a quién cobrarle, así que
-/// su parte queda registrada en el histórico de la generación, a cargo de la galería.
+/// El arbitrio es lo que la administración le paga a la municipalidad por cada tienda. No se le
+/// cobra al inquilino, y por eso se calcula y se registra para TODAS las tiendas, tengan o no
+/// contrato. El de cada tienda es su metraje por el factor vigente (soles por m²), a céntimos o a
+/// soles enteros según se elija al guardar, salvo que se escriba otro importe a mano.
+///
+/// Cada guardado registra el arbitrio de todas las tiendas del período y reemplaza al guardado
+/// anterior del mismo período, que queda en el historial.
 /// </summary>
 public static class Arbitrios
 {
-    public const string CodigoConcepto = "ARB";
-    public const string Concepto = "ARBITRIOS";
-
-    /// <summary>
-    /// Mismo grupo que la luz y el agua: la cuota aparece en el panel de mantenimiento de
-    /// Cobranza con su concepto, y Deudores la cuenta una sola vez frente a su cargo en CtaCte
-    /// (deduplica por tienda, contrato, grupo y período).
-    /// </summary>
-    public const string Grupo = "MANTENIMIENTO";
-
     public const decimal FactorMaximo = 10_000m;
     public const decimal MontoMaximo = 1_000_000m;
 
     public static class Resultados
     {
-        /// <summary>Tenía contrato e importe: se creó la deuda.</summary>
+        /// <summary>Su arbitrio quedó registrado en el guardado.</summary>
         public const string Generada = "GENERADA";
 
-        /// <summary>Tenía contrato pero ya existía el cargo del período: no se duplica.</summary>
-        public const string YaGenerada = "YA_GENERADA";
+        /// <summary>Desmarcada: en el período no se registra arbitrio por esa tienda.</summary>
+        public const string Excluida = "EXCLUIDA";
 
-        /// <summary>Sin contrato activo: se calcula y se guarda, pero no hay a quién cobrarle.</summary>
-        public const string SinContrato = "SIN_CONTRATO";
-
-        /// <summary>Con contrato pero importe cero (sin metraje o exonerada a mano).</summary>
+        /// <summary>Importe cero: sin metraje, o puesto en cero a mano.</summary>
         public const string SinMonto = "SIN_MONTO";
 
-        /// <summary>Con contrato e importe, pero quien guardó la desmarcó: no se cobra.</summary>
-        public const string Excluida = "EXCLUIDA";
+        /// <summary>
+        /// De cuando el arbitrio se cargaba como deuda al inquilino (setiembre de 2026): la tienda
+        /// ya tenía su cargo. Solo aparece en guardados de esa época.
+        /// </summary>
+        public const string YaGenerada = "YA_GENERADA";
+
+        /// <summary>De esa misma época: tienda sin contrato a la que no se le cargó nada.</summary>
+        public const string SinContrato = "SIN_CONTRATO";
     }
 
     private static readonly string[] Meses =
@@ -54,9 +49,9 @@ public static class Arbitrios
         mes is >= 1 and <= 12 ? $"{Meses[mes - 1]} {anno}" : $"{mes}/{anno}";
 
     /// <summary>
-    /// Guardar los arbitrios crea la deuda de todo un período de una vez, así que se pide
-    /// escribir el período. Da igual mayúsculas, tildes y espacios de más; se acepta también
-    /// «Septiembre», que es como lo escribe mucha gente.
+    /// Guardar reemplaza los arbitrios de todo un período, así que se pide escribir el período.
+    /// Da igual mayúsculas, tildes y espacios de más; se acepta también «Septiembre», que es como
+    /// lo escribe mucha gente.
     /// </summary>
     public static bool ConfirmacionValida(string? texto, int mes, int anno)
     {
@@ -78,11 +73,18 @@ public static class Arbitrios
         return string.Join(' ', partes);
     }
 
-    /// <summary>Metraje × factor, redondeado a céntimos. Sin metraje o sin factor no hay arbitrio.</summary>
-    public static decimal CalcularMonto(decimal metraje, decimal factor) =>
+    /// <summary>
+    /// Metraje × factor, a céntimos o, con <paramref name="redondear"/>, a soles enteros como el
+    /// sistema anterior. Sin metraje o sin factor no hay arbitrio.
+    /// </summary>
+    public static decimal CalcularMonto(decimal metraje, decimal factor, bool redondear = false) =>
         metraje <= 0 || factor <= 0
             ? 0m
-            : Math.Round(metraje * factor, 2, MidpointRounding.AwayFromZero);
+            : Redondear(metraje * factor, redondear);
+
+    /// <summary>A céntimos, o a soles enteros si se eligió «Redondear». Mitad hacia arriba en los dos casos.</summary>
+    public static decimal Redondear(decimal monto, bool aSolesEnteros) =>
+        Math.Round(monto, aSolesEnteros ? 0 : 2, MidpointRounding.AwayFromZero);
 
     /// <summary>
     /// El factor que reparte un monto total entre los metros de la galería. Es como se
@@ -96,14 +98,14 @@ public static class Arbitrios
     public static void ValidarFactor(decimal factor)
     {
         if (factor <= 0)
-            throw new ArgumentException("El factor debe ser mayor a cero: es lo que se cobra por cada m².");
+            throw new ArgumentException("El factor debe ser mayor a cero: es lo que se paga por cada m².");
         if (factor > FactorMaximo)
             throw new ArgumentException($"El factor no puede superar S/ {FactorMaximo:0} por m².");
         if (decimal.Round(factor, 4) != factor)
             throw new ArgumentException("El factor admite como máximo 4 decimales.");
     }
 
-    /// <summary>Importe escrito a mano para una tienda. Cero es válido: la deja sin cobrar.</summary>
+    /// <summary>Importe escrito a mano para una tienda. Cero es válido: la tienda queda sin arbitrio.</summary>
     public static void ValidarAjuste(decimal monto)
     {
         if (monto < 0)
@@ -115,37 +117,61 @@ public static class Arbitrios
     }
 
     /// <summary>
-    /// Decide qué pasa con cada tienda en una generación. El importe final es el calculado
-    /// con el factor, salvo que se haya escrito otro a mano. La falta de contrato manda sobre
-    /// todo lo demás: sin contrato no hay deuda aunque la tienda tenga cargos antiguos. Una
-    /// tienda desmarcada conserva su importe en el histórico, pero no se cobra.
+    /// Decide qué se registra de cada tienda. El importe final es el calculado con el factor,
+    /// salvo que se haya escrito otro a mano; la tienda desmarcada conserva su importe en el
+    /// historial, pero no se registra.
     /// </summary>
     public static IReadOnlyList<ArbitrioPlanLinea> Planificar(
         IEnumerable<ArbitrioPlanEntrada> tiendas,
         decimal factor,
         IReadOnlyDictionary<int, decimal>? ajustes,
-        IReadOnlySet<int>? excluidas = null)
+        IReadOnlySet<int>? excluidas = null,
+        bool redondear = false)
     {
         var lineas = new List<ArbitrioPlanLinea>();
         foreach (var tienda in tiendas)
         {
-            var calculado = CalcularMonto(tienda.Metraje, factor);
+            var calculado = CalcularMonto(tienda.Metraje, factor, redondear);
+            // Con «Redondear» todo lo que se guarda va en soles enteros, también lo escrito a mano.
             var final = ajustes is not null && ajustes.TryGetValue(tienda.TiendaId, out var ajuste)
-                ? ajuste
+                ? Redondear(ajuste, redondear)
                 : calculado;
 
-            var resultado = !tienda.TieneContrato                                 ? Resultados.SinContrato
-                          : tienda.YaGenerada                                     ? Resultados.YaGenerada
-                          : excluidas is not null && excluidas.Contains(tienda.TiendaId) ? Resultados.Excluida
-                          : final <= 0                                            ? Resultados.SinMonto
+            var resultado = excluidas is not null && excluidas.Contains(tienda.TiendaId) ? Resultados.Excluida
+                          : final <= 0                                                  ? Resultados.SinMonto
                           : Resultados.Generada;
 
             lineas.Add(new ArbitrioPlanLinea(tienda.TiendaId, calculado, final, resultado));
         }
         return lineas;
     }
+
+    /// <summary>
+    /// Si el plan cambia algo respecto del último guardado del período: una tienda que entra o
+    /// sale, que se marca o se desmarca, o cuyo importe es otro. El importe de una tienda que
+    /// sigue desmarcada no cuenta. Guardar lo mismo otra vez solo ensuciaría el historial.
+    /// </summary>
+    public static bool CambiaRespectoDe(
+        IReadOnlyList<ArbitrioPlanLinea> plan, IReadOnlyDictionary<int, ArbitrioGuardado> guardado)
+    {
+        if (plan.Count != guardado.Count) return true;
+
+        foreach (var linea in plan)
+        {
+            if (!guardado.TryGetValue(linea.TiendaId, out var antes)) return true;
+
+            var desmarcadaAhora = linea.Resultado == Resultados.Excluida;
+            var desmarcadaAntes = antes.Resultado == Resultados.Excluida;
+            if (desmarcadaAhora != desmarcadaAntes) return true;
+            if (!desmarcadaAhora && linea.MontoFinal != antes.MontoFinal) return true;
+        }
+        return false;
+    }
 }
 
-public sealed record ArbitrioPlanEntrada(int TiendaId, decimal Metraje, bool TieneContrato, bool YaGenerada);
+public sealed record ArbitrioPlanEntrada(int TiendaId, decimal Metraje);
 
 public sealed record ArbitrioPlanLinea(int TiendaId, decimal MontoCalculado, decimal MontoFinal, string Resultado);
+
+/// <summary>Cómo quedó una tienda en un guardado.</summary>
+public sealed record ArbitrioGuardado(string Resultado, decimal MontoFinal);

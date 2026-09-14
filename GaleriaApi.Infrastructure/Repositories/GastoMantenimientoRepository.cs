@@ -215,13 +215,23 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     {
         var resultado = new GenerarGastoMantenimientoResultado();
 
-        const string checkSql = """
+        // El concepto y sus equivalentes: la energía que generaba antes la web con LUZ es la
+        // misma deuda que la de E004.
+        var conceptos = new[] { req.CConcepto }
+            .Concat(req.ConceptosEquivalentes ?? [])
+            .Select(c => c?.Trim() ?? string.Empty)
+            .Where(c => c.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var listaConceptos = string.Join(", ", conceptos.Select((_, i) => $"@CConcepto{i}"));
+
+        var checkSql = $"""
             SELECT COUNT(1) FROM dbo.CtaCte
             WHERE EmpresaId  = @EmpresaId
               AND LTRIM(RTRIM(Puesto))   = @Puesto
               AND LTRIM(RTRIM(Mes))      = @Mes
               AND Anno                   = @Anno
-              AND LTRIM(RTRIM(CConcepto))= @CConcepto
+              AND LTRIM(RTRIM(CConcepto)) IN ({listaConceptos})
               AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO';
             """;
 
@@ -267,6 +277,17 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
 
         try
         {
+            // Dos generaciones del mismo concepto y mes a la vez pasaban las dos el control de
+            // duplicados antes de insertar.
+            await TomarCandadoAsync(conn, transaction,
+                $"deuda:{empresaId}:{req.CConcepto.Trim()}:{req.Anno}:{req.Mes}", ct);
+
+            if (numeroActual <= 0)
+            {
+                await TomarCandadoAsync(conn, transaction, $"recibos:{empresaId}", ct);
+                numeroActual = await SiguienteReciboAsync(conn, transaction, empresaId, ct);
+            }
+
             foreach (var linea in req.Lineas)
             {
                 // Verificar duplicado
@@ -275,7 +296,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 checkCmd.Parameters.AddWithValue("@Puesto",    linea.Puesto);
                 checkCmd.Parameters.AddWithValue("@Mes",       req.Mes);
                 checkCmd.Parameters.AddWithValue("@Anno",      req.Anno);
-                checkCmd.Parameters.AddWithValue("@CConcepto", req.CConcepto);
+                for (var i = 0; i < conceptos.Count; i++)
+                    checkCmd.Parameters.AddWithValue($"@CConcepto{i}", conceptos[i]);
                 var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct));
                 if (count > 0)
                 {
@@ -352,6 +374,39 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
 
         resultado.Insertadas = inserted;
         return resultado;
+    }
+
+    private static async Task TomarCandadoAsync(
+        SqlConnection conn, SqlTransaction tx, string recurso, CancellationToken ct)
+    {
+        const string sql = """
+            DECLARE @Resultado int;
+            EXEC @Resultado = sp_getapplock @Resource = @Recurso, @LockMode = 'Exclusive',
+                                            @LockOwner = 'Transaction', @LockTimeout = 20000;
+            SELECT @Resultado;
+            """;
+
+        await using var cmd = new SqlCommand(sql, conn, tx) { CommandTimeout = 30 };
+        cmd.Parameters.AddWithValue("@Recurso", recurso);
+        if (Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) < 0)
+            throw new InvalidOperationException(
+                "Otra persona está generando esta deuda en este momento. Inténtelo de nuevo en unos segundos.");
+    }
+
+    /// <summary>Siguiente recibo, leído dentro de la transacción y con el candado de recibos tomado.</summary>
+    private static async Task<int> SiguienteReciboAsync(
+        SqlConnection conn, SqlTransaction tx, int empresaId, CancellationToken ct)
+    {
+        const string sql = """
+            SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
+            FROM dbo.CtaCte
+            WHERE EmpresaId = @EmpresaId
+              AND ISNUMERIC(Recibo) = 1;
+            """;
+
+        await using var cmd = new SqlCommand(sql, conn, tx) { CommandTimeout = 30 };
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
 
     /// <summary>
