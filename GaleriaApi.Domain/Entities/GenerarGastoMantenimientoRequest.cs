@@ -40,7 +40,16 @@ public sealed class GenerarGastoMantenimientoRequest
     public DateTime  FechaEmision    { get; set; }
     public DateTime  FechaVencimiento { get; set; }
     public DateTime  LecturaHasta    { get; set; }
+
+    /// <summary>Primer número de recibo. En 0 lo numera el servidor dentro de la transacción.</summary>
     public int       NumeroInicial   { get; set; }
+
+    /// <summary>
+    /// Otros códigos que cuentan como el mismo concepto al buscar si la tienda ya tiene el cargo del
+    /// mes. Energía: E004 y LUZ, el código con que la generaba antes la web.
+    /// </summary>
+    public IReadOnlyList<string> ConceptosEquivalentes { get; set; } = [];
+
     public IReadOnlyList<GenerarGastoMantenimientoLinea> Lineas { get; set; } = [];
 }
 
