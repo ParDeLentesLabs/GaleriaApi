@@ -5,8 +5,9 @@ using Xunit;
 namespace GaleriaApi.Tests;
 
 /// <summary>
-/// Reglas del cálculo de arbitrios: metraje × factor para todas las tiendas, y deuda solo
-/// donde hay contrato. Los importes van como texto para no arrastrar errores de double.
+/// Reglas del cálculo de arbitrios, lo que la administración paga por cada tienda: metraje × factor
+/// para todas las tiendas y guardados que reemplazan al anterior del período. Los importes van
+/// como texto para no arrastrar errores de double.
 /// </summary>
 public class ArbitriosTests
 {
@@ -23,6 +24,36 @@ public class ArbitriosTests
     public void CalcularMonto_EsMetrajePorFactorRedondeadoACentimos(string metraje, string factor, string esperado)
     {
         Assert.Equal(D(esperado), Arbitrios.CalcularMonto(D(metraje), D(factor)));
+    }
+
+    [Theory]
+    [InlineData("37.54", "1.1155", "42")]      // 41.875…
+    [InlineData("23.96", "1.1155", "27")]      // 26.727…
+    [InlineData("10", "1.05", "11")]           // 10.5: mitad hacia arriba
+    [InlineData("0", "1.5", "0")]
+    public void CalcularMonto_ConRedondeo_EsASolesEnteros(string metraje, string factor, string esperado)
+    {
+        Assert.Equal(D(esperado), Arbitrios.CalcularMonto(D(metraje), D(factor), redondear: true));
+    }
+
+    [Fact]
+    public void Planificar_ConRedondeo_RedondeaTambienLoEscritoAMano()
+    {
+        var ajustes = new Dictionary<int, decimal> { [1] = D("99.50") };
+        var plan = Arbitrios.Planificar([new(1, D("20")), new(2, D("37.54"))], D("1.1155"), ajustes, null, redondear: true);
+
+        Assert.Equal(D("100"), plan[0].MontoFinal);    // 99.50 → 100
+        Assert.Equal(D("42"), plan[1].MontoCalculado); // 41.875… → 42
+        Assert.Equal(D("42"), plan[1].MontoFinal);
+    }
+
+    [Fact]
+    public void Planificar_ConRedondeo_UnImporteQueQuedaEnCero_NoSeRegistra()
+    {
+        var ajustes = new Dictionary<int, decimal> { [1] = D("0.40") };
+        var plan = Arbitrios.Planificar([new(1, D("20"))], D("1"), ajustes, null, redondear: true);
+
+        Assert.Equal(Arbitrios.Resultados.SinMonto, Assert.Single(plan).Resultado);
     }
 
     [Fact]
@@ -64,15 +95,15 @@ public class ArbitriosTests
     }
 
     [Fact]
-    public void ValidarAjuste_AceptaCero_ParaDejarUnaTiendaSinCobrar()
+    public void ValidarAjuste_AceptaCero_ParaDejarUnaTiendaSinArbitrio()
     {
         Arbitrios.ValidarAjuste(0m);
     }
 
     [Fact]
-    public void Planificar_ConContratoEImporte_GeneraConElCalculado()
+    public void Planificar_ConImporte_RegistraElCalculado()
     {
-        var plan = Arbitrios.Planificar([new(1, D("20"), true, false)], D("1.5"), null);
+        var plan = Arbitrios.Planificar([new(1, D("20"))], D("1.5"), null);
 
         var linea = Assert.Single(plan);
         Assert.Equal(Arbitrios.Resultados.Generada, linea.Resultado);
@@ -81,49 +112,22 @@ public class ArbitriosTests
     }
 
     [Fact]
-    public void Planificar_SinContrato_SeCalculaPeroNoSeGenera()
-    {
-        var plan = Arbitrios.Planificar([new(1, D("20"), false, false)], D("1.5"), null);
-
-        var linea = Assert.Single(plan);
-        Assert.Equal(Arbitrios.Resultados.SinContrato, linea.Resultado);
-        Assert.Equal(D("30"), linea.MontoCalculado);   // el importe queda en el histórico
-    }
-
-    [Fact]
-    public void Planificar_SinContrato_MandaAunqueLaTiendaTengaElCargoDelMes()
-    {
-        // Una tienda que dejó de tener contrato pero conserva el cargo de un contrato anterior.
-        var plan = Arbitrios.Planificar([new(1, D("20"), false, true)], D("1.5"), null);
-
-        Assert.Equal(Arbitrios.Resultados.SinContrato, Assert.Single(plan).Resultado);
-    }
-
-    [Fact]
-    public void Planificar_YaGenerada_NoSeDuplica()
-    {
-        var plan = Arbitrios.Planificar([new(1, D("20"), true, true)], D("1.5"), null);
-
-        Assert.Equal(Arbitrios.Resultados.YaGenerada, Assert.Single(plan).Resultado);
-    }
-
-    [Fact]
     public void Planificar_ElImporteEscritoReemplazaAlCalculado_SinBorrarlo()
     {
         var ajustes = new Dictionary<int, decimal> { [1] = D("90") };
-        var plan = Arbitrios.Planificar([new(1, D("0"), true, false)], D("1.5"), ajustes);
+        var plan = Arbitrios.Planificar([new(1, D("0"))], D("1.5"), ajustes);
 
         var linea = Assert.Single(plan);
         Assert.Equal(Arbitrios.Resultados.Generada, linea.Resultado);
         Assert.Equal(0m, linea.MontoCalculado);        // sin metraje el cálculo da cero…
-        Assert.Equal(D("90"), linea.MontoFinal);       // …pero se cobra lo escrito
+        Assert.Equal(D("90"), linea.MontoFinal);       // …pero se registra lo escrito
     }
 
     [Fact]
-    public void Planificar_ImporteCero_DejaLaTiendaSinCobrar()
+    public void Planificar_ImporteCero_NoRegistraArbitrio()
     {
         var ajustes = new Dictionary<int, decimal> { [1] = 0m };
-        var plan = Arbitrios.Planificar([new(1, D("20"), true, false)], D("1.5"), ajustes);
+        var plan = Arbitrios.Planificar([new(1, D("20"))], D("1.5"), ajustes);
 
         var linea = Assert.Single(plan);
         Assert.Equal(Arbitrios.Resultados.SinMonto, linea.Resultado);
@@ -131,9 +135,9 @@ public class ArbitriosTests
     }
 
     [Fact]
-    public void Planificar_ConContratoPeroSinMetraje_NoGeneraUnCargoEnCero()
+    public void Planificar_SinMetraje_QuedaConImporteCero()
     {
-        var plan = Arbitrios.Planificar([new(1, 0m, true, false)], D("1.5"), null);
+        var plan = Arbitrios.Planificar([new(1, 0m)], D("1.5"), null);
 
         Assert.Equal(Arbitrios.Resultados.SinMonto, Assert.Single(plan).Resultado);
     }
@@ -141,45 +145,84 @@ public class ArbitriosTests
     [Fact]
     public void Planificar_RespetaElOrdenYCubreTodasLasTiendas()
     {
-        var plan = Arbitrios.Planificar(
-            [new(3, D("10"), true, false), new(1, D("10"), false, false), new(2, D("10"), true, true)],
-            D("2"), null);
+        var excluidas = new HashSet<int> { 2 };
+        var plan = Arbitrios.Planificar([new(3, D("10")), new(1, 0m), new(2, D("10"))], D("2"), null, excluidas);
 
         Assert.Equal([3, 1, 2], plan.Select(l => l.TiendaId));
         Assert.Equal(
-            [Arbitrios.Resultados.Generada, Arbitrios.Resultados.SinContrato, Arbitrios.Resultados.YaGenerada],
+            [Arbitrios.Resultados.Generada, Arbitrios.Resultados.SinMonto, Arbitrios.Resultados.Excluida],
             plan.Select(l => l.Resultado));
     }
+
     [Fact]
-    public void Planificar_Desmarcada_ConservaSuImportePeroNoSeCobra()
+    public void Planificar_Desmarcada_ConservaSuImporteEnElHistorial()
     {
         var excluidas = new HashSet<int> { 1 };
-        var plan = Arbitrios.Planificar([new(1, D("20"), true, false)], D("1.5"), null, excluidas);
+        var plan = Arbitrios.Planificar([new(1, D("20"))], D("1.5"), null, excluidas);
 
         var linea = Assert.Single(plan);
         Assert.Equal(Arbitrios.Resultados.Excluida, linea.Resultado);
-        Assert.Equal(D("30"), linea.MontoFinal);       // el importe queda en el histórico
-    }
-
-    [Fact]
-    public void Planificar_DesmarcarNoCambiaLoQueNoSePodiaCobrar()
-    {
-        var excluidas = new HashSet<int> { 1, 2 };
-        var plan = Arbitrios.Planificar(
-            [new(1, D("20"), false, false), new(2, D("20"), true, true)], D("1.5"), null, excluidas);
-
-        Assert.Equal(
-            new[] { Arbitrios.Resultados.SinContrato, Arbitrios.Resultados.YaGenerada },
-            plan.Select(l => l.Resultado));
+        Assert.Equal(D("30"), linea.MontoFinal);
     }
 
     [Fact]
     public void Planificar_DesmarcadaYSinImporte_CuentaComoDesmarcada()
     {
         var excluidas = new HashSet<int> { 1 };
-        var plan = Arbitrios.Planificar([new(1, 0m, true, false)], D("1.5"), null, excluidas);
+        var plan = Arbitrios.Planificar([new(1, 0m)], D("1.5"), null, excluidas);
 
         Assert.Equal(Arbitrios.Resultados.Excluida, Assert.Single(plan).Resultado);
+    }
+
+    private static IReadOnlyList<ArbitrioPlanLinea> Plan(params (int Tienda, string Monto, string Resultado)[] lineas) =>
+        lineas.Select(l => new ArbitrioPlanLinea(l.Tienda, D(l.Monto), D(l.Monto), l.Resultado)).ToList();
+
+    private static Dictionary<int, ArbitrioGuardado> Foto(params (int Tienda, string Monto, string Resultado)[] lineas) =>
+        lineas.ToDictionary(l => l.Tienda, l => new ArbitrioGuardado(l.Resultado, D(l.Monto)));
+
+    private const string Registrada = Arbitrios.Resultados.Generada;
+    private const string Desmarcada = Arbitrios.Resultados.Excluida;
+
+    [Fact]
+    public void CambiaRespectoDe_LoMismoQueLoGuardado_NoCambia()
+    {
+        var plan = Plan((1, "30", Registrada), (2, "15", Desmarcada));
+        Assert.False(Arbitrios.CambiaRespectoDe(plan, Foto((1, "30", Registrada), (2, "15", Desmarcada))));
+    }
+
+    [Fact]
+    public void CambiaRespectoDe_OtroImporte_Cambia()
+    {
+        var plan = Plan((1, "31", Registrada));
+        Assert.True(Arbitrios.CambiaRespectoDe(plan, Foto((1, "30", Registrada))));
+    }
+
+    [Fact]
+    public void CambiaRespectoDe_MarcarODesmarcar_Cambia()
+    {
+        Assert.True(Arbitrios.CambiaRespectoDe(Plan((1, "30", Desmarcada)), Foto((1, "30", Registrada))));
+        Assert.True(Arbitrios.CambiaRespectoDe(Plan((1, "30", Registrada)), Foto((1, "30", Desmarcada))));
+    }
+
+    [Fact]
+    public void CambiaRespectoDe_ElImporteDeUnaQueSigueDesmarcada_NoCuenta()
+    {
+        Assert.False(Arbitrios.CambiaRespectoDe(Plan((1, "99", Desmarcada)), Foto((1, "30", Desmarcada))));
+    }
+
+    [Fact]
+    public void CambiaRespectoDe_TiendaQueEntraOSale_Cambia()
+    {
+        var foto = Foto((1, "30", Registrada));
+        Assert.True(Arbitrios.CambiaRespectoDe(Plan((1, "30", Registrada), (2, "10", Registrada)), foto));
+        Assert.True(Arbitrios.CambiaRespectoDe(Plan((2, "30", Registrada)), foto));
+    }
+
+    [Fact]
+    public void CambiaRespectoDe_GuardadoDeCuandoSeCargabaAlInquilino_CuentaComoRegistrada()
+    {
+        var foto = Foto((1, "30", Arbitrios.Resultados.YaGenerada), (2, "12", Arbitrios.Resultados.SinContrato));
+        Assert.False(Arbitrios.CambiaRespectoDe(Plan((1, "30", Registrada), (2, "12", Registrada)), foto));
     }
 
     [Theory]

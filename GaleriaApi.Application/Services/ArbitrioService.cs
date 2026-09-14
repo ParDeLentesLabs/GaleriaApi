@@ -45,25 +45,25 @@ public sealed class ArbitrioService : IArbitrioService
 
         var factor = await _repo.ObtenerFactorVigenteAsync(empresaId, ct);
         var tiendas = await _repo.ObtenerTiendasAsync(empresaId, mes, anno, ct);
+        var ultimo = await _repo.ObtenerUltimoGuardadoAsync(empresaId, mes, anno, ct);
+        var redondeoSugerido = ultimo?.Redondeo ?? await _repo.ObtenerUltimoRedondeoAsync(empresaId, ct) ?? false;
         var valor = factor?.Valor ?? 0m;
 
         var filas = tiendas.Select(t => new ArbitrioTiendaDto
         {
-            TiendaId         = t.TiendaId,
-            Codigo           = t.Codigo,
-            Piso             = t.Piso,
-            Metraje          = t.Metraje,
-            Reg              = t.Reg,
-            TieneContrato    = t.TieneContrato,
-            Cliente          = t.Cliente,
-            MontoCalculado   = Arbitrios.CalcularMonto(t.Metraje, valor),
-            YaGenerada       = t.YaGenerada,
-            MontoGenerado    = t.MontoGenerado,
-            ReciboGenerado   = t.ReciboGenerado,
-            PagadoMes        = t.PagadoMes,
-            CobradaMes       = t.CobradaMes,
-            MontoMesAnterior = t.MontoMesAnterior,
-            ExcluidaEnPeriodo   = t.ExcluidaEnPeriodo,
+            TiendaId            = t.TiendaId,
+            Codigo              = t.Codigo,
+            Piso                = t.Piso,
+            Metraje             = t.Metraje,
+            Reg                 = t.Reg,
+            TieneContrato       = t.TieneContrato,
+            Libre               = t.Libre,
+            Cliente             = t.Cliente,
+            MontoCalculado      = Arbitrios.CalcularMonto(t.Metraje, valor),
+            MontoRedondeado     = Arbitrios.CalcularMonto(t.Metraje, valor, redondear: true),
+            GuardadoResultado   = t.GuardadoResultado,
+            GuardadoMonto       = t.GuardadoMonto,
+            MontoMesAnterior    = t.MontoMesAnterior,
             ExcluidaMesAnterior = t.ExcluidaMesAnterior,
         }).ToList();
 
@@ -72,6 +72,8 @@ public sealed class ArbitrioService : IArbitrioService
             Mes              = mes,
             Anno             = anno,
             Factor           = factor is null ? null : MapFactor(factor),
+            UltimoGuardado   = ultimo is null ? null : MapGeneracion(ultimo, null),
+            RedondeoSugerido = redondeoSugerido,
             TotalTiendas     = filas.Count,
             ConContrato      = filas.Count(f => f.TieneContrato),
             SinContrato      = filas.Count(f => !f.TieneContrato),
@@ -90,10 +92,6 @@ public sealed class ArbitrioService : IArbitrioService
         if (!Arbitrios.ConfirmacionValida(dto.Confirmacion, dto.Mes, dto.Anno))
             throw new ArgumentException(
                 $"Para guardar escriba el período tal cual: {Arbitrios.NombrePeriodo(dto.Mes, dto.Anno).ToUpperInvariant()}.");
-        if (dto.FechaEmision == default)
-            throw new ArgumentException("Falta la fecha de emisión.");
-        if (dto.FechaVencimiento == default)
-            throw new ArgumentException("Falta la fecha de vencimiento.");
 
         var ajustes = new Dictionary<int, decimal>();
         foreach (var ajuste in dto.Ajustes ?? [])
@@ -114,18 +112,22 @@ public sealed class ArbitrioService : IArbitrioService
                 throw new ArgumentException("La misma tienda aparece dos veces entre las desmarcadas.");
         }
 
+        // El arbitrio no emite recibos: las fechas solo quedan en la cabecera. Si no llegan, las
+        // del mes del período.
+        var inicio = new DateTime(dto.Anno, dto.Mes, 1);
         var resultado = await _repo.GenerarAsync(empresaId, new GenerarArbitriosRequest
         {
             Mes              = dto.Mes,
             Anno             = dto.Anno,
-            FechaEmision     = dto.FechaEmision.Date,
-            FechaVencimiento = dto.FechaVencimiento.Date,
+            FechaEmision     = dto.FechaEmision == default ? inicio : dto.FechaEmision.Date,
+            FechaVencimiento = dto.FechaVencimiento == default ? inicio.AddMonths(1).AddDays(-1) : dto.FechaVencimiento.Date,
             Usuario          = usuario,
             Ajustes          = ajustes,
             Excluidas        = excluidas,
+            Redondear        = dto.Redondear,
         }, ct);
 
-        return MapGeneracion(resultado.Cabecera, Mensaje(resultado.Cabecera));
+        return MapGeneracion(resultado.Cabecera, Mensaje(resultado));
     }
 
     public async Task<IReadOnlyList<ArbitrioGeneracionDto>> ListarGeneracionesAsync(
@@ -171,27 +173,21 @@ public sealed class ArbitrioService : IArbitrioService
 
     private static string NombrePeriodo(int mes, int anno) => Arbitrios.NombrePeriodo(mes, anno);
 
-    private static string Mensaje(ArbitrioGeneracion g)
+    private static string Mensaje(ArbitrioGeneracionResultado resultado)
     {
+        var g = resultado.Cabecera;
         var partes = new List<string>
         {
-            g.Generadas > 0
-                ? $"Se {Segun(g.Generadas, "generó", "generaron")} {g.Generadas} cargo{Plural(g.Generadas)} de arbitrios " +
-                  $"de {NombrePeriodo(g.Mes, g.Anno)} por S/ {Soles(g.TotalGenerado)}."
-                : $"Se guardaron los arbitrios de {NombrePeriodo(g.Mes, g.Anno)} sin cargos nuevos."
+            $"Se guardaron los arbitrios de {NombrePeriodo(g.Mes, g.Anno)}: {g.Generadas} tienda{Plural(g.Generadas)} " +
+            $"por S/ {Soles(g.TotalGenerado)}{(g.Redondeo ? " en soles enteros" : string.Empty)}, a cargo de la administración" +
+            (g.SinContrato > 0 ? $" ({g.SinContrato} sin contrato)." : ".")
         };
-        if (g.SinContrato > 0)
-            partes.Add($"{g.SinContrato} tienda{Plural(g.SinContrato)} sin contrato " +
-                       $"{Segun(g.SinContrato, "quedó calculada", "quedaron calculadas")} en el histórico " +
-                       $"(S/ {Soles(g.TotalSinContrato)} a cargo de la galería), sin deuda.");
-        if (g.YaGeneradas > 0)
-            partes.Add($"{g.YaGeneradas} ya {Segun(g.YaGeneradas, "tenía", "tenían")} el cargo del período " +
-                       $"y no se {Segun(g.YaGeneradas, "duplicó", "duplicaron")}.");
+        if (resultado.ReemplazaAnterior)
+            partes.Add("Reemplaza al guardado anterior del período, que queda en el historial.");
         if (g.Excluidas > 0)
-            partes.Add($"{g.Excluidas} {Segun(g.Excluidas, "quedó desmarcada", "quedaron desmarcadas")} " +
-                       $"y no se {Segun(g.Excluidas, "cobró", "cobraron")}.");
+            partes.Add($"{g.Excluidas} {Segun(g.Excluidas, "tienda desmarcada", "tiendas desmarcadas")}.");
         if (g.SinMonto > 0)
-            partes.Add($"{g.SinMonto} con importe cero no se {Segun(g.SinMonto, "cobró", "cobraron")}.");
+            partes.Add($"{g.SinMonto} con importe cero.");
         return string.Join(" ", partes);
     }
 
@@ -233,6 +229,7 @@ public sealed class ArbitrioService : IArbitrioService
         Excluidas        = g.Excluidas,
         Usuario          = g.Usuario,
         FechaRegistro    = g.FechaRegistro,
+        Redondeo         = g.Redondeo,
         Message          = mensaje,
     };
 }
