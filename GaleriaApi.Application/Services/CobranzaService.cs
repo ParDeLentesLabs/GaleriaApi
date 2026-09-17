@@ -269,12 +269,13 @@ public sealed class CobranzaService : ICobranzaService
         string? tipoOp = "I",
         string? usuario = null,
         bool incluirAnulados = false,
+        string? control = null,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var items = await _cobranzaRepository.ObtenerHistorialAsync(
             empresaId, tienda, piso, busqueda, grupo, fechaDesde, fechaHasta, tipoOp, usuario,
-            incluirAnulados, cancellationToken);
+            incluirAnulados, control, cancellationToken);
         return items.Select(i => new HistorialCobranzaItemDto
         {
             MovimientoId = i.MovimientoId,
@@ -291,7 +292,25 @@ public sealed class CobranzaService : ICobranzaService
             Usuario      = i.Usuario,
             Estado       = i.Estado,
             Reg          = i.Reg,
+            FechaCon     = i.FechaCon,
+            HoraCon      = i.HoraCon,
         }).ToList();
+    }
+
+    public async Task<int> MarcarControlAsync(
+        int usuarioId,
+        int empresaId,
+        IReadOnlyList<int> movimientoIds,
+        bool marcar,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var ids = movimientoIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0)
+            throw new ArgumentException("Seleccione al menos un recibo.");
+        if (ids.Count > 1000)
+            throw new ArgumentException("Se pueden marcar hasta 1000 recibos a la vez.");
+        return await _cobranzaRepository.MarcarControlAsync(empresaId, ids, marcar, cancellationToken);
     }
 
     public async Task<IReadOnlyList<DeudorDto>> ObtenerDeudoresAsync(

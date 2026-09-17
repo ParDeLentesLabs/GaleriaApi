@@ -146,6 +146,17 @@ public interface ICobranzaRepository
         string? tipoOp = "I",
         string? usuario = null,
         bool incluirAnulados = false,
+        string? control = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Control de Cobranza (FoxPro controlu): marca los recibos como revisados con la fecha y la
+    /// hora de Lima, o les quita la marca. Devuelve cuántos cambiaron.
+    /// </summary>
+    Task<int> MarcarControlAsync(
+        int empresaId,
+        IReadOnlyList<int> movimientoIds,
+        bool marcar,
         CancellationToken cancellationToken = default);
 
     /// <summary>

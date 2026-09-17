@@ -1202,10 +1202,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string grupo,
         CancellationToken cancellationToken = default)
     {
-        // Tres bloques: cargos heredados de CtaCte, cargos generados por el sistema web
-        // (cuotas) y pagos (recibos válidos). Antes todos los movimientos Op='I' se listaban
-        // como "PAGO RECIBIDO", con lo que las cuotas por cobrar y los recibos anulados
+        // Cuatro bloques: cargos heredados de CtaCte, cargos generados por el sistema web
+        // (cuotas), pagos (recibos válidos) y descuentos. Antes todos los movimientos Op='I' se
+        // listaban como "PAGO RECIBIDO", con lo que las cuotas por cobrar y los recibos anulados
         // aparecían como si fueran abonos.
+        //
+        // Un descuento rebaja el importe de la cuota. Aquí la cuota sale con lo que se generó y
+        // el descuento como abono aparte, como el memorándum de FoxPro: el saldo es el mismo y
+        // el cliente ve por qué paga menos.
         var sql = $"""
             -- Cargos heredados de CTA_CTE (Op='E')
             SELECT
@@ -1256,7 +1260,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     ISNULL(CAST(m.Anno AS varchar(4)), '') + ')' AS Concepto,
                 TRY_CAST(m.Mes AS INT)                       AS Mes,
                 m.Anno                                       AS Anno,
-                {string.Format(SqlMontoCuota, "m")}          AS Monto,
+                {string.Format(SqlMontoCuota, "m")}
+                    + ISNULL((SELECT SUM(dc.Descuento) FROM dbo.DescuentoCuota dc
+                              WHERE dc.EmpresaId = m.EmpresaId
+                                AND dc.CuotaId   = m.MovimientoId
+                                AND dc.Anulado   = 0), 0) AS Monto,
                 m.Moneda,
                 m.Piso,
                 m.FInicio,
@@ -1269,6 +1277,34 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND m.Op = 'I'
               AND m.Serie IS NULL
               AND m.Mes   IS NOT NULL
+
+            UNION ALL
+
+            -- Descuentos por inicio de contrato (abono, Op='S')
+            SELECT
+                'S'                                          AS Op,
+                m.Codigo                                     AS Tienda,
+                NULL                                         AS Recibo,
+                -- FechaRegistro está en UTC; el Perú no cambia de hora (UTC−5).
+                CAST(SWITCHOFFSET(TODATETIMEOFFSET(dc.FechaRegistro, '+00:00'), '-05:00') AS date) AS Fecha,
+                N'DESCUENTO INICIO DE CONTRATO (' + ISNULL(LTRIM(RTRIM(m.Mes)), '') + '/' +
+                    ISNULL(CAST(m.Anno AS varchar(4)), '') + ')' AS Concepto,
+                TRY_CAST(m.Mes AS INT)                       AS Mes,
+                m.Anno                                       AS Anno,
+                dc.Descuento                                 AS Monto,
+                m.Moneda,
+                m.Piso,
+                m.FInicio,
+                m.FFinal
+            FROM dbo.DescuentoCuota dc
+            JOIN dbo.Movimiento m
+              ON m.MovimientoId = dc.CuotaId
+             AND m.EmpresaId    = dc.EmpresaId
+            WHERE dc.EmpresaId = @EmpresaId
+              AND dc.Anulado   = 0
+              AND LTRIM(RTRIM(m.Codigo)) = @Tienda
+              AND (@Reg <= 0 OR m.Reg = @Reg)
+              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
 
             UNION ALL
 
@@ -1302,6 +1338,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(connection, cancellationToken);
 
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
@@ -1341,14 +1378,44 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         bool incluirAnulados,
         CancellationToken cancellationToken = default)
     {
-        // Equivalente FoxPro "Ver Alquileres" (grupo=ALQUILER) y "Ver Deudas del Cliente" (grupo=MANTENIMIENTO):
-        //   - Cargos  de CTA_CTE  WHERE GRUPO=@Grupo AND DNI=xdni [AND PUESTO=xpuesto]
-        //   - Cobros  de Movimiento WHERE GRUPO=@Grupo AND DNI=xdni [AND CODIGO=xpuesto] AND CONCEPTO<>'ANULADO'
-        //   - JOIN Padron en Puesto+Reg para filtrar cancela_al='CANCELADO' y activo='N'
-        //   - ALQUILER: Fecha=FechaVen1, Concepto incluye rango de fechas
-        //   - MANTENIMIENTO: Fecha=Hasta, Concepto sin rango de fechas (comentado en FoxPro)
-        const string sql = """
-            -- Cargos de CTA_CTE (Op='E')
+        // Equivalente FoxPro "Ver Alquileres" (grupo=ALQUILER) y "Ver Deudas del Cliente" (grupo=MANTENIMIENTO).
+        //
+        // FoxPro filtraba cada tabla por el DNI del registro. La web no guarda el DNI en la mayoría
+        // de las cuotas ni en los cargos que genera, y al filtrar Movimiento por DNI las cuotas que
+        // sí lo llevan salían como cobros y los recibos anulados sumaban como pagos. Ahora se buscan
+        // primero los contratos del cliente (por el DNI del padrón, de sus cargos o de sus recibos) y
+        // de ellos se leen, igual que en el estado de cuenta por tienda, los cargos, las cuotas, los
+        // descuentos y los recibos válidos.
+        //   - JOIN Padron en Puesto+Reg para excluir cancela_al='CANCELADO' y activo='N' (como FoxPro).
+        //   - ALQUILER: Fecha=FechaVen1, Concepto con el rango de fechas.
+        //   - MANTENIMIENTO: Fecha=Hasta.
+        //   - Con incluirAnulados los recibos anulados vuelven con Op='A': se ven, pero no suman.
+        var sql = $"""
+            WITH Claves AS (
+                SELECT LTRIM(RTRIM(p.Puesto)) AS Puesto, p.Reg
+                FROM dbo.PadronActivo p
+                WHERE p.EmpresaId = @EmpresaId AND LTRIM(RTRIM(p.DNI)) = @Dni
+                UNION
+                SELECT LTRIM(RTRIM(cc.Puesto)), cc.Reg
+                FROM dbo.CtaCte cc
+                WHERE cc.EmpresaId = @EmpresaId AND LTRIM(RTRIM(cc.DNI)) = @Dni
+                UNION
+                SELECT LTRIM(RTRIM(m.Codigo)), m.Reg
+                FROM dbo.Movimiento m
+                WHERE m.EmpresaId = @EmpresaId AND LTRIM(RTRIM(m.DNI)) = @Dni AND m.Op = 'I'
+            ),
+            Contratos AS (
+                SELECT DISTINCT k.Puesto, k.Reg
+                FROM Claves k
+                JOIN dbo.PadronActivo p
+                  ON p.EmpresaId = @EmpresaId
+                 AND LTRIM(RTRIM(p.Puesto)) = k.Puesto
+                 AND p.Reg = k.Reg
+                WHERE (@SoloTienda = 0 OR k.Puesto = @Tienda)
+                  AND (p.CancelaAlquiler IS NULL OR UPPER(LTRIM(RTRIM(p.CancelaAlquiler))) <> 'CANCELADO')
+                  AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
+            )
+            -- Cargos de CTA_CTE (Op='E'); los que tienen cuota se muestran desde la cuota
             SELECT
                 'E'                                                                    AS Op,
                 cc.Puesto                                                              AS Tienda,
@@ -1367,44 +1434,104 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 cc.FInicio,
                 cc.FFinal
             FROM dbo.CtaCte cc
-            JOIN dbo.PadronActivo p ON p.EmpresaId = cc.EmpresaId
-                              AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(cc.Puesto))
-                              AND p.Reg = cc.Reg
+            JOIN Contratos c ON c.Puesto = LTRIM(RTRIM(cc.Puesto)) AND c.Reg = cc.Reg
             WHERE cc.EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(cc.Grupo))) = @Grupo
-              AND cc.DNI = @Dni
-              AND (@SoloTienda = 0 OR LTRIM(RTRIM(cc.Puesto)) = @Tienda)
-              AND (p.CancelaAlquiler IS NULL OR UPPER(LTRIM(RTRIM(p.CancelaAlquiler))) <> 'CANCELADO')
-              AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
+              AND NOT EXISTS (
+                    SELECT 1 FROM dbo.Movimiento mc
+                    WHERE mc.EmpresaId = cc.EmpresaId
+                      AND LTRIM(RTRIM(mc.Codigo)) = LTRIM(RTRIM(cc.Puesto))
+                      AND mc.Reg   = cc.Reg
+                      AND mc.Op    = 'I'
+                      AND mc.Serie IS NULL
+                      AND mc.Mes   IS NOT NULL
+                      AND UPPER(LTRIM(RTRIM(ISNULL(mc.Grupo,'')))) = UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,''))))
+                      AND mc.Anno  = cc.Anno
+                      AND TRY_CAST(mc.Mes AS int) = TRY_CAST(cc.Mes AS int))
 
             UNION ALL
 
-            -- Cobros de Movimiento (Op='S')
+            -- Cuotas generadas por el sistema web (Op='E'), con el importe con que se generaron
             SELECT
-                'S'                                                                    AS Op,
-                m.Codigo                                                               AS Tienda,
+                'E'                                          AS Op,
+                m.Codigo                                     AS Tienda,
                 m.Recibo,
-                m.Fecha,
-                LTRIM(RTRIM(m.Concepto))                                               AS Concepto,
-                NULL                                                                   AS Mes,
-                NULL                                                                   AS Anno,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))                                  AS Monto,
+                ISNULL(m.FInicio, m.Fecha)                   AS Fecha,
+                LTRIM(RTRIM(ISNULL(m.Concepto, 'CUOTA'))) +
+                    ' (' + ISNULL(LTRIM(RTRIM(m.Mes)), '') + '/' +
+                    ISNULL(CAST(m.Anno AS varchar(4)), '') + ')' AS Concepto,
+                TRY_CAST(m.Mes AS INT)                       AS Mes,
+                m.Anno                                       AS Anno,
+                {string.Format(SqlMontoCuota, "m")}
+                    + ISNULL((SELECT SUM(dc.Descuento) FROM dbo.DescuentoCuota dc
+                              WHERE dc.EmpresaId = m.EmpresaId
+                                AND dc.CuotaId   = m.MovimientoId
+                                AND dc.Anulado   = 0), 0) AS Monto,
                 m.Moneda,
                 m.Piso,
                 m.FInicio,
                 m.FFinal
             FROM dbo.Movimiento m
-            JOIN dbo.PadronActivo p ON p.EmpresaId = m.EmpresaId
-                              AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(m.Codigo))
-                              AND p.Reg = m.Reg
+            JOIN Contratos c ON c.Puesto = LTRIM(RTRIM(m.Codigo)) AND c.Reg = m.Reg
             WHERE m.EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
-              AND m.DNI = @Dni
               AND m.Op = 'I'
-              AND (@SoloTienda = 0 OR LTRIM(RTRIM(m.Codigo)) = @Tienda)
-              AND (@IncluirAnulados = 1 OR UPPER(LTRIM(RTRIM(m.Concepto))) <> 'ANULADO')
-              AND (p.CancelaAlquiler IS NULL OR UPPER(LTRIM(RTRIM(p.CancelaAlquiler))) <> 'CANCELADO')
-              AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
+              AND m.Serie IS NULL
+              AND m.Mes   IS NOT NULL
+
+            UNION ALL
+
+            -- Descuentos por inicio de contrato (abono, Op='S')
+            SELECT
+                'S'                                          AS Op,
+                m.Codigo                                     AS Tienda,
+                NULL                                         AS Recibo,
+                CAST(SWITCHOFFSET(TODATETIMEOFFSET(dc.FechaRegistro, '+00:00'), '-05:00') AS date) AS Fecha,
+                N'DESCUENTO INICIO DE CONTRATO (' + ISNULL(LTRIM(RTRIM(m.Mes)), '') + '/' +
+                    ISNULL(CAST(m.Anno AS varchar(4)), '') + ')' AS Concepto,
+                TRY_CAST(m.Mes AS INT)                       AS Mes,
+                m.Anno                                       AS Anno,
+                dc.Descuento                                 AS Monto,
+                m.Moneda,
+                m.Piso,
+                m.FInicio,
+                m.FFinal
+            FROM dbo.DescuentoCuota dc
+            JOIN dbo.Movimiento m
+              ON m.MovimientoId = dc.CuotaId
+             AND m.EmpresaId    = dc.EmpresaId
+            JOIN Contratos c ON c.Puesto = LTRIM(RTRIM(m.Codigo)) AND c.Reg = m.Reg
+            WHERE dc.EmpresaId = @EmpresaId
+              AND dc.Anulado   = 0
+              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
+
+            UNION ALL
+
+            -- Recibos (Op='S'); los anulados solo si se piden, con Op='A'
+            SELECT
+                CASE WHEN ISNULL(m.Estado, 0) = 1 AND m.FechaAnu IS NULL
+                          AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto, '')))) <> 'ANULADO'
+                     THEN 'S' ELSE 'A' END                   AS Op,
+                m.Codigo                                     AS Tienda,
+                m.Recibo,
+                m.Fecha,
+                LTRIM(RTRIM(m.Concepto))                     AS Concepto,
+                NULL                                         AS Mes,
+                NULL                                         AS Anno,
+                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))        AS Monto,
+                m.Moneda,
+                m.Piso,
+                m.FInicio,
+                m.FFinal
+            FROM dbo.Movimiento m
+            JOIN Contratos c ON c.Puesto = LTRIM(RTRIM(m.Codigo)) AND c.Reg = m.Reg
+            WHERE m.EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(m.Grupo))) = @Grupo
+              AND m.Op = 'I'
+              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL)
+              AND (@IncluirAnulados = 1
+                   OR (ISNULL(m.Estado, 0) = 1 AND m.FechaAnu IS NULL
+                       AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto, '')))) <> 'ANULADO'))
 
             ORDER BY Tienda ASC, Fecha ASC, Op DESC;
             """;
@@ -1413,11 +1540,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(connection, cancellationToken);
 
-        await using var command = new SqlCommand(sql, connection);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         command.Parameters.AddWithValue("@Dni", dni.Trim());
-        command.Parameters.AddWithValue("@Tienda", string.IsNullOrWhiteSpace(tienda) ? (object)DBNull.Value : tienda.Trim());
+        command.Parameters.AddWithValue("@Tienda", string.IsNullOrWhiteSpace(tienda) ? string.Empty : tienda.Trim());
         command.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant().Trim());
         command.Parameters.AddWithValue("@SoloTienda", soloTienda ? 1 : 0);
         command.Parameters.AddWithValue("@IncluirAnulados", incluirAnulados ? 1 : 0);
@@ -1630,9 +1758,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string? tipoOp = "I",
         string? usuario = null,
         bool incluirAnulados = false,
+        string? control = null,
         CancellationToken cancellationToken = default)
     {
         var op = string.IsNullOrWhiteSpace(tipoOp) ? "I" : tipoOp.Trim().ToUpperInvariant();
+
+        // Control de Cobranza: revisados son los que tienen fecha de control (FoxPro miraba hora_con).
+        var filtroControl = (control ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "marcados"  => "\n              AND m.FechaCon IS NOT NULL",
+            "sinmarcar" => "\n              AND m.FechaCon IS NULL",
+            _           => string.Empty,
+        };
 
         // Un recibo anulado queda con Estado = 0. Como el historial no lo filtraba, el
         // Detalle de Ingresos sumaba como ingreso plata que ya se habia anulado, y no
@@ -1655,7 +1792,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 LTRIM(RTRIM(ISNULL(m.Piso, '')))      AS Piso,
                 m.Usuario,
                 m.Estado,
-                m.Reg
+                m.Reg,
+                m.FechaCon,
+                NULLIF(LTRIM(RTRIM(m.HoraCon)), '') AS HoraCon
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
@@ -1670,8 +1809,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND (@Usuario    IS NULL OR LTRIM(RTRIM(m.Usuario)) = @Usuario)
               -- Excluir cuotas generadas (Deuda Alquiler / Gastos Mant.): son cargos, no cobros.
               -- Se identifican por Mes informado y sin Serie (los recibos siempre llevan Serie).
-              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL){filtroAnulados}
-            ORDER BY m.Fecha DESC;
+              AND NOT (m.Serie IS NULL AND m.Mes IS NOT NULL){filtroAnulados}{filtroControl}
+            ORDER BY m.Fecha DESC, m.MovimientoId DESC;
             """;
 
         var items = new List<HistorialCobranzaItem>();
@@ -1707,9 +1846,57 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Usuario      = reader.IsDBNull(11) ? null : reader.GetString(11),
                 Estado       = !reader.IsDBNull(12) && reader.GetBoolean(12),
                 Reg          = reader.IsDBNull(13) ? null : reader.GetInt32(13),
+                FechaCon     = reader.IsDBNull(14) ? null : reader.GetDateTime(14),
+                HoraCon      = reader.IsDBNull(15) ? null : reader.GetString(15),
             });
         }
         return items;
+    }
+
+    public async Task<int> MarcarControlAsync(
+        int empresaId,
+        IReadOnlyList<int> movimientoIds,
+        bool marcar,
+        CancellationToken cancellationToken = default)
+    {
+        if (movimientoIds.Count == 0) return 0;
+
+        var nombres = string.Join(',', movimientoIds.Select((_, i) => $"@Id{i}"));
+
+        // FoxPro ponía date() y time() de la PC de la galería. El servidor de base de datos está
+        // en UTC, así que la marca se pasa a la hora de Lima (UTC−5, sin horario de verano).
+        // Solo recibos (no cuotas). Marcar no toca los que ya tienen marca: conservan su hora.
+        var sql = marcar
+            ? $"""
+                DECLARE @Ahora datetimeoffset = SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00');
+                UPDATE dbo.Movimiento
+                SET FechaCon = CAST(@Ahora AS date),
+                    HoraCon  = CONVERT(varchar(8), CAST(@Ahora AS time), 108)
+                WHERE EmpresaId = @EmpresaId
+                  AND MovimientoId IN ({nombres})
+                  AND UPPER(LTRIM(RTRIM(Op))) = 'I'
+                  AND NOT (Serie IS NULL AND Mes IS NOT NULL)
+                  AND FechaCon IS NULL
+                  AND NULLIF(LTRIM(RTRIM(HoraCon)), '') IS NULL;
+                """
+            : $"""
+                UPDATE dbo.Movimiento
+                SET FechaCon = NULL,
+                    HoraCon  = NULL
+                WHERE EmpresaId = @EmpresaId
+                  AND MovimientoId IN ({nombres})
+                  AND UPPER(LTRIM(RTRIM(Op))) = 'I'
+                  AND NOT (Serie IS NULL AND Mes IS NOT NULL)
+                  AND (FechaCon IS NOT NULL OR NULLIF(LTRIM(RTRIM(HoraCon)), '') IS NOT NULL);
+                """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 60 };
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        for (var i = 0; i < movimientoIds.Count; i++)
+            command.Parameters.AddWithValue($"@Id{i}", movimientoIds[i]);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>

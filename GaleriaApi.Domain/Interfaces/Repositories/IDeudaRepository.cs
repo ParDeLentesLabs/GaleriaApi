@@ -14,5 +14,10 @@ public interface IDeudaRepository
     Task<int> GenerarCtaCteAsync(int empresaId, IReadOnlyList<CtaCteLinea> lineas, CancellationToken cancellationToken = default);
     Task<int> ObtenerProximoReciboCtaCteAsync(int empresaId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CtaCteFila>> BuscarCtaCteRangoAsync(int empresaId, string reciboDesde, string reciboHasta, CancellationToken cancellationToken = default);
-    Task<int> EliminarCtaCteAsync(int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Borra los cargos y, en la misma transacción, la cuota que Cobranza cobraría por cada uno
+    /// y el saldo que sumó su generación.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Si algún cargo ya tiene cobros o descuento.</exception>
+    Task<EliminacionCtaCte> EliminarCtaCteAsync(int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
 }

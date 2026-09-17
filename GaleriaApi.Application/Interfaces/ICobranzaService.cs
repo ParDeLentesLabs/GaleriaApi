@@ -58,6 +58,14 @@ public interface ICobranzaService
         bool incluirAnulados,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Marca o desmarca recibos como revisados (Control de Cobranza).</summary>
+    Task<int> MarcarControlAsync(
+        int usuarioId,
+        int empresaId,
+        IReadOnlyList<int> movimientoIds,
+        bool marcar,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Historial de cobros registrados con filtros opcionales.</summary>
     Task<IReadOnlyList<HistorialCobranzaItemDto>> ObtenerHistorialAsync(
         int usuarioId,
@@ -71,6 +79,7 @@ public interface ICobranzaService
         string? tipoOp = "I",
         string? usuario = null,
         bool incluirAnulados = false,
+        string? control = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
