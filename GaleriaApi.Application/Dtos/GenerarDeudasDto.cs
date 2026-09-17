@@ -76,9 +76,26 @@ public sealed class CtaCteFilaDto
     public int?    Anno      { get; init; }
     public decimal MontoD    { get; init; }
     public string? Moneda    { get; init; }
+
+    /// <summary>Cuota de Cobranza del cargo (null si el cargo no tiene cuota).</summary>
+    public int?    CuotaId     { get; init; }
+    public decimal MontoCuota  { get; init; }
+    public decimal Pagado      { get; init; }
+    public decimal Descontado  { get; init; }
+    public string? ReciboCan   { get; init; }
+    /// <summary>PENDIENTE, SIN_CUOTA, COBRADA, A_CUENTA o CON_DESCUENTO.</summary>
+    public string  EstadoCobro { get; init; } = string.Empty;
+    public bool    Eliminable  { get; init; }
 }
 
 public sealed class EliminarCtaCteDto
 {
     [Required] [MinLength(1)] public List<int> Ids { get; init; } = [];
+}
+
+public sealed class EliminarCtaCteResultadoDto
+{
+    public int     Eliminados       { get; init; }
+    public int     CuotasEliminadas { get; init; }
+    public decimal SaldoRevertido   { get; init; }
 }

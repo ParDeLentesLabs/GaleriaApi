@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
@@ -9,7 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/descuentos")]
 [Authorize(Policy = "AccessToken")]
-// Descuentos.
+// Descuentos por inicio de contrato a mitad de mes. Aplicar rebaja la cuota de mantenimiento
+// que se cobra; no hay alta ni edición manual de la tabla, que dejaría descuentos registrados
+// sin efecto en la deuda.
 [Modulo(37)]
 public sealed class DescuentoController : ControllerBase
 {
@@ -23,38 +26,6 @@ public sealed class DescuentoController : ControllerBase
         return Ok(await _service.ListarAsync(empresaId, ct));
     }
 
-    [HttpPost]
-    public async Task<ActionResult> Create([FromBody] SaveDescuentoDto dto, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
-        {
-            var id = await _service.CrearAsync(empresaId, dto, ct);
-            return Ok(new { id, message = "Descuento creado correctamente." });
-        }
-        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
-    }
-
-    [HttpPut("{id:int}")]
-    public async Task<ActionResult> Update(int id, [FromBody] SaveDescuentoDto dto, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
-        {
-            await _service.ActualizarAsync(id, empresaId, dto, ct);
-            return Ok(new { message = "Descuento actualizado correctamente." });
-        }
-        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
-    }
-
-    [HttpDelete("{id:int}")]
-    public async Task<ActionResult> Delete(int id, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        await _service.EliminarAsync(id, empresaId, ct);
-        return Ok(new { message = "Descuento eliminado correctamente." });
-    }
-
     [HttpGet("calcular")]
     public async Task<ActionResult> Calcular([FromQuery] int mes, [FromQuery] int anno, CancellationToken ct)
     {
@@ -65,22 +36,49 @@ public sealed class DescuentoController : ControllerBase
         return Ok(filas);
     }
 
-    [HttpPost("grabar")]
-    public async Task<ActionResult> Grabar([FromBody] GrabarDescuentosDto dto, CancellationToken ct)
+    [HttpPost("aplicar")]
+    public async Task<ActionResult> Aplicar([FromBody] AplicarDescuentosDto dto, CancellationToken ct)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
         if (dto is null || dto.Filas.Count == 0)
-            return BadRequest(new { message = "No hay filas para grabar." });
+            return BadRequest(new { message = "Seleccione al menos un contrato." });
         try
         {
-            var afectados = await _service.GrabarAsync(empresaId, dto, ct);
-            return Ok(new { afectados, message = $"Se grabaron {afectados} descuento(s) correctamente." });
+            var aplicados = await _service.AplicarAsync(empresaId, dto, Usuario(), ct);
+            var total = aplicados.Sum(a => a.Descuento);
+            return Ok(new
+            {
+                aplicados,
+                total,
+                message = $"Se aplicaron {aplicados.Count} descuento(s) por S/ {total:N2}.",
+            });
         }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
     }
+
+    [HttpPost("{id:int}/quitar")]
+    public async Task<ActionResult> Quitar(int id, CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            var quitado = await _service.QuitarAsync(empresaId, id, Usuario(), ct);
+            if (quitado is null)
+                return NotFound(new { message = "No existe ese descuento." });
+            return Ok(new
+            {
+                quitado,
+                message = $"Se quitó el descuento de la tienda {quitado.Tienda}: S/ {quitado.Restituido:N2} vuelven a su deuda de mantenimiento.",
+            });
+        }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+    }
+
+    private string Usuario() =>
+        User.FindFirst(ClaimTypes.Name)?.Value
+        ?? User.FindFirst(ClaimTypes.Email)?.Value
+        ?? "sistema";
 
     private bool TryGetEmpresaId(out int empresaId)
     {

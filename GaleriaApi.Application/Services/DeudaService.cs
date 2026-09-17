@@ -107,9 +107,29 @@ public sealed class DeudaService : IDeudaService
             Anno      = r.Anno,
             MontoD    = r.MontoD,
             Moneda    = r.Moneda,
+            CuotaId        = r.CuotaId,
+            MontoCuota     = r.MontoCuota,
+            Pagado         = r.Pagado,
+            Descontado     = r.Descontado,
+            ReciboCan      = r.ReciboCan,
+            EstadoCobro    = r.EstadoCobro,
+            Eliminable     = r.Eliminable,
         }).ToList();
     }
 
-    public Task<int> EliminarCtaCteAsync(int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
-        => _deudaRepository.EliminarCtaCteAsync(empresaId, ids, cancellationToken);
+    public async Task<EliminarCtaCteResultadoDto> EliminarCtaCteAsync(
+        int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
+    {
+        var distintos = ids.Where(id => id > 0).Distinct().ToList();
+        if (distintos.Count == 0)
+            throw new ArgumentException("Debe enviar al menos un Id a eliminar.");
+
+        var r = await _deudaRepository.EliminarCtaCteAsync(empresaId, distintos, cancellationToken);
+        return new EliminarCtaCteResultadoDto
+        {
+            Eliminados       = r.Eliminados,
+            CuotasEliminadas = r.CuotasEliminadas,
+            SaldoRevertido   = r.SaldoRevertido,
+        };
+    }
 }
