@@ -284,68 +284,212 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         return limpio.Length <= largo ? limpio : limpio[..largo];
     }
 
+    /// <summary>
+    /// Cuota de Cobranza que corresponde a cada cargo. La generación de mantenimiento, energía y
+    /// agua no guarda el número de recibo en la cuota: se enlazan por tienda, concepto, mes y año
+    /// (la misma llave con que Gastos de Mantenimiento muestra si el mes ya se cobró).
+    /// </summary>
+    private static string SqlCargosConCuota(string filtro, bool bloquear) => $"""
+        SELECT c.CtaCteId, c.Recibo, c.Puesto,
+               ISNULL(NULLIF(LTRIM(RTRIM(c.Nombre)), ''), pn.Nombre),
+               c.Reg, c.Piso, c.Grupo, c.CConcepto,
+               c.Mes, c.Anno, c.MontoD, c.Moneda, c.Concepto,
+               q.MovimientoId, ISNULL(q.MontoS, 0), ISNULL(q.Pagado, 0),
+               CAST(CASE WHEN q.MovimientoId IS NOT NULL
+                          AND (q.Estado = 1 OR NULLIF(LTRIM(RTRIM(q.Recibo)), '') IS NOT NULL)
+                         THEN 1 ELSE 0 END AS bit),
+               ISNULL(q.Descontado, 0),
+               NULLIF(LTRIM(RTRIM(ISNULL(c.ReciboCan, ''))), '')
+        FROM dbo.CtaCte c {(bloquear ? "WITH (UPDLOCK, ROWLOCK)" : "")}
+        OUTER APPLY (
+            SELECT TOP 1 m.MovimientoId, m.MontoS, CAST(ISNULL(m.Estado, 0) AS int) AS Estado, m.Recibo,
+                   (SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                    WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId
+                      AND pc.Anulado = 0) AS Pagado,
+                   (SELECT SUM(dc.Descuento) FROM dbo.DescuentoCuota dc
+                    WHERE dc.EmpresaId = m.EmpresaId AND dc.CuotaId = m.MovimientoId
+                      AND dc.Anulado = 0) AS Descontado
+            FROM dbo.Movimiento m {(bloquear ? "WITH (UPDLOCK, ROWLOCK)" : "")}
+            WHERE UPPER(LTRIM(RTRIM(ISNULL(c.Grupo, '')))) = 'MANTENIMIENTO'
+              AND m.EmpresaId = c.EmpresaId
+              AND m.Op = 'I'
+              AND m.Serie IS NULL
+              AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = 'MANTENIMIENTO'
+              AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = LTRIM(RTRIM(c.Puesto))
+              AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto, '')))) = UPPER(LTRIM(RTRIM(ISNULL(c.Concepto, ''))))
+              AND TRY_CAST(m.Mes AS int) = TRY_CAST(c.Mes AS int)
+              AND m.Anno = c.Anno
+              AND (ISNULL(c.Reg, 0) = 0 OR m.Reg IS NULL OR m.Reg = c.Reg)
+            ORDER BY m.MovimientoId DESC
+        ) q
+        -- La generación web no guarda el nombre en CtaCte: se toma el del cliente del contrato.
+        OUTER APPLY (
+            SELECT TOP 1 NULLIF(ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), LTRIM(RTRIM(p.Nombre))), '') AS Nombre
+            FROM dbo.PadronActivo p
+            LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId
+            WHERE p.EmpresaId = c.EmpresaId
+              AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(c.Puesto))
+              AND (ISNULL(c.Reg, 0) = 0 OR p.Reg = c.Reg)
+            ORDER BY p.PadronId DESC
+        ) pn
+        WHERE c.EmpresaId = @EmpresaId
+          AND {filtro}
+        ORDER BY TRY_CAST(c.Recibo AS INT), c.Puesto;
+        """;
+
+    private static CtaCteFila LeerCargo(SqlDataReader r) => new()
+    {
+        Id             = r.GetInt32(0),
+        Recibo         = r.IsDBNull(1)  ? string.Empty : r.GetString(1),
+        Puesto         = r.GetString(2),
+        Nombre         = r.IsDBNull(3)  ? null : r.GetString(3),
+        Reg            = r.IsDBNull(4)  ? null : r.GetInt32(4),
+        Piso           = r.IsDBNull(5)  ? null : r.GetString(5),
+        Grupo          = r.IsDBNull(6)  ? null : r.GetString(6),
+        CConcepto      = r.IsDBNull(7)  ? null : r.GetString(7),
+        Mes            = r.IsDBNull(8)  ? null : r.GetString(8),
+        Anno           = r.IsDBNull(9)  ? null : r.GetInt32(9),
+        MontoD         = r.IsDBNull(10) ? 0m   : r.GetDecimal(10),
+        Moneda         = r.IsDBNull(11) ? null : r.GetString(11),
+        Concepto       = r.IsDBNull(12) ? null : r.GetString(12),
+        CuotaId        = r.IsDBNull(13) ? null : r.GetInt32(13),
+        MontoCuota     = r.GetDecimal(14),
+        Pagado         = r.GetDecimal(15),
+        CuotaCancelada = r.GetBoolean(16),
+        Descontado     = r.GetDecimal(17),
+        ReciboCan      = r.IsDBNull(18) ? null : r.GetString(18),
+    };
+
     public async Task<IReadOnlyList<CtaCteFila>> BuscarCtaCteRangoAsync(
         int empresaId, string reciboDesde, string reciboHasta, CancellationToken cancellationToken = default)
     {
-        const string sql = """
-            SELECT CtaCteId, Recibo, Puesto, Nombre, Reg, Piso, Grupo, CConcepto, Mes, Anno, MontoD, Moneda, Concepto
-            FROM dbo.CtaCte
-            WHERE EmpresaId = @EmpresaId
-              AND TRY_CAST(Recibo AS INT) IS NOT NULL
-              AND TRY_CAST(Recibo AS INT) >= TRY_CAST(@RecDesde AS INT)
-              AND TRY_CAST(Recibo AS INT) <= TRY_CAST(@RecHasta AS INT)
-            ORDER BY TRY_CAST(Recibo AS INT), Puesto;
-            """;
+        var sql = SqlCargosConCuota("""
+            TRY_CAST(c.Recibo AS INT) IS NOT NULL
+              AND TRY_CAST(c.Recibo AS INT) >= TRY_CAST(@RecDesde AS INT)
+              AND TRY_CAST(c.Recibo AS INT) <= TRY_CAST(@RecHasta AS INT)
+            """, bloquear: false);
 
         var list = new List<CtaCteFila>();
         await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(conn, cancellationToken);
         await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 30 };
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@RecDesde",  reciboDesde);
         cmd.Parameters.AddWithValue("@RecHasta",  reciboHasta);
         await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await r.ReadAsync(cancellationToken))
-        {
-            list.Add(new CtaCteFila
-            {
-                Id        = r.GetInt32(0),
-                Recibo    = r.GetString(1),
-                Puesto    = r.GetString(2),
-                Nombre    = r.IsDBNull(3)  ? null : r.GetString(3),
-                Reg       = r.IsDBNull(4)  ? null : r.GetInt32(4),
-                Piso      = r.IsDBNull(5)  ? null : r.GetString(5),
-                Grupo     = r.IsDBNull(6)  ? null : r.GetString(6),
-                CConcepto = r.IsDBNull(7)  ? null : r.GetString(7),
-                Mes       = r.IsDBNull(8)  ? null : r.GetString(8),
-                Anno      = r.IsDBNull(9)  ? null : r.GetInt32(9),
-                MontoD    = r.IsDBNull(10) ? 0m   : r.GetDecimal(10),
-                Moneda    = r.IsDBNull(11) ? null : r.GetString(11),
-                Concepto  = r.IsDBNull(12) ? null : r.GetString(12),
-            });
-        }
+            list.Add(LeerCargo(r));
         return list;
     }
 
-    public async Task<int> EliminarCtaCteAsync(
+    public async Task<EliminacionCtaCte> EliminarCtaCteAsync(
         int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
     {
-        if (ids.Count == 0) return 0;
+        if (ids.Count == 0) return new EliminacionCtaCte(0, 0, 0m);
 
         var paramNames = ids.Select((_, i) => $"@Id{i}").ToArray();
-        var sql = $"""
-            DELETE FROM dbo.CtaCte
-            WHERE EmpresaId = @EmpresaId
-              AND CtaCteId IN ({string.Join(',', paramNames)});
-            """;
+        var lista = string.Join(',', paramNames);
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(cancellationToken);
-        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 30 };
-        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-        for (int i = 0; i < ids.Count; i++)
-            cmd.Parameters.AddWithValue(paramNames[i], ids[i]);
+        await EsquemaDescuentos.AsegurarAsync(conn, cancellationToken);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(cancellationToken);
 
-        return await cmd.ExecuteNonQueryAsync(cancellationToken);
+        try
+        {
+            // 1. Los cargos con su cuota, bloqueados hasta el final: un cobro que llegue mientras
+            //    tanto espera y ya no encuentra la cuota.
+            var cargos = new List<CtaCteFila>();
+            await using (var cmd = new SqlCommand(SqlCargosConCuota($"c.CtaCteId IN ({lista})", bloquear: true), conn, tx)
+                         { CommandTimeout = 30 })
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                for (int i = 0; i < ids.Count; i++)
+                    cmd.Parameters.AddWithValue(paramNames[i], ids[i]);
+                await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await r.ReadAsync(cancellationToken))
+                    cargos.Add(LeerCargo(r));
+            }
+
+            // 2. Nada que ya tenga cobros o descuento: borrarlo dejaría recibos pagados sin deuda.
+            var bloqueados = cargos.Where(c => !c.Eliminable).ToList();
+            if (bloqueados.Count > 0)
+                throw new InvalidOperationException(
+                    "No se eliminó nada. " + string.Join(" ", bloqueados.Take(5).Select(MotivoBloqueo))
+                    + (bloqueados.Count > 5 ? $" Y {bloqueados.Count - 5} más." : string.Empty));
+
+            // 3. La cuota de Cobranza y el saldo que sumó su generación.
+            const string borrarCuotaSql = """
+                DELETE FROM dbo.Movimiento
+                WHERE MovimientoId = @CuotaId
+                  AND EmpresaId = @EmpresaId
+                  AND Op = 'I'
+                  AND Serie IS NULL
+                  AND ISNULL(Estado, 0) = 0
+                  AND Recibo IS NULL;
+                """;
+
+            const string revertirSaldoSql = """
+                UPDATE dbo.SituacionActual
+                SET SaldoSoles = ISNULL(SaldoSoles, 0) - @Monto
+                WHERE EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(Tienda)) = @Puesto
+                  AND Reg = @Reg;
+                """;
+
+            int cuotas = 0;
+            decimal saldo = 0m;
+            foreach (var c in cargos.Where(c => c.CuotaId is not null))
+            {
+                await using (var cmd = new SqlCommand(borrarCuotaSql, conn, tx))
+                {
+                    cmd.Parameters.AddWithValue("@CuotaId", c.CuotaId!.Value);
+                    cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    if (await cmd.ExecuteNonQueryAsync(cancellationToken) != 1)
+                        throw new InvalidOperationException(
+                            $"La deuda del recibo {c.Recibo} cambió mientras se eliminaba. Vuelva a buscar.");
+                }
+                cuotas++;
+
+                await using (var cmd = new SqlCommand(revertirSaldoSql, conn, tx))
+                {
+                    cmd.Parameters.AddWithValue("@Monto", c.MontoCuota);
+                    cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    cmd.Parameters.AddWithValue("@Puesto", c.Puesto.Trim());
+                    cmd.Parameters.AddWithValue("@Reg", c.Reg ?? 0);
+                    if (await cmd.ExecuteNonQueryAsync(cancellationToken) > 0)
+                        saldo += c.MontoCuota;
+                }
+            }
+
+            // 4. Los cargos.
+            int eliminados;
+            await using (var cmd = new SqlCommand(
+                $"DELETE FROM dbo.CtaCte WHERE EmpresaId = @EmpresaId AND CtaCteId IN ({lista});", conn, tx)
+                { CommandTimeout = 30 })
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                for (int i = 0; i < ids.Count; i++)
+                    cmd.Parameters.AddWithValue(paramNames[i], ids[i]);
+                eliminados = await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return new EliminacionCtaCte(eliminados, cuotas, saldo);
+        }
+        catch
+        {
+            await tx.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
+
+    private static string MotivoBloqueo(CtaCteFila c) => c.EstadoCobro switch
+    {
+        "COBRADA"       => $"El recibo {c.Recibo} (tienda {c.Puesto.Trim()}) ya está cobrado.",
+        "A_CUENTA"      => $"El recibo {c.Recibo} (tienda {c.Puesto.Trim()}) tiene pagos a cuenta por S/ {c.Pagado:N2}; anule esos cobros primero.",
+        "CON_DESCUENTO" => $"El recibo {c.Recibo} (tienda {c.Puesto.Trim()}) tiene un descuento aplicado; quítelo en Descuentos primero.",
+        _               => $"El recibo {c.Recibo} (tienda {c.Puesto.Trim()}) no se puede eliminar.",
+    };
 }

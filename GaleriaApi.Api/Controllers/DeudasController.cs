@@ -73,6 +73,9 @@ public sealed class DeudasController : ControllerBase
         }
     }
 
+    // Eliminación de Recibos Generados (módulo 17, de configuración: solo lo ve el SuperAdmin).
+    // Antes bastaba cualquiera de los módulos de generación, aunque el menú no la mostrara.
+    [Modulo(17)]
     [HttpGet("ctacte/buscar")]
     public async Task<ActionResult> BuscarCtaCteRango(
         [FromQuery] string reciboDesde,
@@ -89,6 +92,7 @@ public sealed class DeudasController : ControllerBase
         return Ok(rows);
     }
 
+    [Modulo(17)]
     [HttpDelete("ctacte")]
     public async Task<ActionResult> EliminarCtaCte([FromBody] EliminarCtaCteDto dto, CancellationToken cancellationToken)
     {
@@ -98,8 +102,29 @@ public sealed class DeudasController : ControllerBase
         if (dto is null || dto.Ids.Count == 0)
             return BadRequest(new { message = "Debe enviar al menos un Id a eliminar." });
 
-        var eliminados = await _deudaService.EliminarCtaCteAsync(empresaId, dto.Ids, cancellationToken);
-        return Ok(new { eliminados, message = $"Se eliminaron {eliminados} registro(s) de CtaCte." });
+        try
+        {
+            var r = await _deudaService.EliminarCtaCteAsync(empresaId, dto.Ids, cancellationToken);
+            var message = $"Se eliminaron {r.Eliminados} recibo(s).";
+            if (r.CuotasEliminadas > 0)
+                message += $" También se quitaron {r.CuotasEliminadas} deuda(s) de Cobranza"
+                         + (r.SaldoRevertido > 0 ? $" y S/ {r.SaldoRevertido:N2} del saldo de mantenimiento." : ".");
+            return Ok(new
+            {
+                eliminados = r.Eliminados,
+                cuotasEliminadas = r.CuotasEliminadas,
+                saldoRevertido = r.SaldoRevertido,
+                message,
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
     }
 
     private bool TryGetContext(out int usuarioId, out int empresaId, out ActionResult error)

@@ -16,4 +16,7 @@ public sealed class HistorialCobranzaItem
     public string?  Usuario      { get; init; }
     public bool     Estado       { get; init; }
     public int?     Reg          { get; init; }
+    /// <summary>Fecha en que un supervisor dio el recibo por revisado (Control de Cobranza).</summary>
+    public DateTime? FechaCon    { get; init; }
+    public string?  HoraCon      { get; init; }
 }

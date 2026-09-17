@@ -289,6 +289,7 @@ public sealed class CobranzasController : ControllerBase
         [FromQuery] string? tipoOp = "I",
         [FromQuery] string? usuario = null,
         [FromQuery] bool incluirAnulados = false,
+        [FromQuery] string? control = null,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -306,8 +307,42 @@ public sealed class CobranzasController : ControllerBase
                 string.IsNullOrWhiteSpace(tipoOp)   ? "I"  : tipoOp.Trim().ToUpperInvariant(),
                 string.IsNullOrWhiteSpace(usuario)  ? null : usuario.Trim(),
                 incluirAnulados,
+                string.IsNullOrWhiteSpace(control)  ? null : control.Trim(),
                 cancellationToken);
             return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Control de Cobranza de Usuarios (FoxPro controlu, botón Grabar): el supervisor da por
+    /// revisados los recibos de un cajero. Guarda la fecha y la hora de control.
+    /// </summary>
+    [Modulo(36)]
+    [HttpPost("control")]
+    public async Task<ActionResult> MarcarControl([FromBody] MarcarControlCobranzaDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (dto is null || dto.Ids.Count == 0)
+            return BadRequest(new { message = "Seleccione al menos un recibo." });
+
+        try
+        {
+            var cambiados = await _cobranzaService.MarcarControlAsync(
+                usuarioId, empresaId, dto.Ids, dto.Marcar, cancellationToken);
+            var message = dto.Marcar
+                ? $"Se marcaron {cambiados} recibo(s) como revisados."
+                : $"Se quitó la marca de {cambiados} recibo(s).";
+            return Ok(new { cambiados, message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
         catch (UnauthorizedAccessException)
         {

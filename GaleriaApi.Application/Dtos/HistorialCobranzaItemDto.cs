@@ -16,4 +16,16 @@ public sealed class HistorialCobranzaItemDto
     public string? Usuario     { get; init; }
     public bool    Estado      { get; init; }
     public int?    Reg         { get; init; }
+    public DateTime? FechaCon  { get; init; }
+    public string? HoraCon     { get; init; }
+}
+
+public sealed class MarcarControlCobranzaDto
+{
+    [System.ComponentModel.DataAnnotations.Required]
+    [System.ComponentModel.DataAnnotations.MinLength(1)]
+    public List<int> Ids { get; init; } = [];
+
+    /// <summary>true marca los recibos como revisados; false quita la marca.</summary>
+    public bool Marcar { get; init; } = true;
 }
