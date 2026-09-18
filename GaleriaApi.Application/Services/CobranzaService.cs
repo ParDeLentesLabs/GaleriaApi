@@ -327,11 +327,12 @@ public sealed class CobranzaService : ICobranzaService
         int usuarioId,
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var items = await _cobranzaRepository.ObtenerDeudoresAsync(
-            empresaId, grupo, cancellationToken);
+            empresaId, grupo, incluirPorVencer, cancellationToken);
         return items.Select(i => new DeudorDto
         {
             Puesto  = i.Puesto,

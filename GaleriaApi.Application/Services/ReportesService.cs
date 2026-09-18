@@ -55,8 +55,8 @@ public sealed class ReportesService : IReportesService
     }
 
     public async Task<IReadOnlyList<DeudaMantenimientoDto>> ObtenerDeudasMantenimientoAsync(
-        int empresaId, string? piso, CancellationToken ct = default)
-        => await _repo.ObtenerDeudasMantenimientoAsync(empresaId, piso?.Trim(), ct);
+        int empresaId, string? piso, bool incluirPorVencer, CancellationToken ct = default)
+        => await _repo.ObtenerDeudasMantenimientoAsync(empresaId, piso?.Trim(), incluirPorVencer, ct);
 
     public async Task<IReadOnlyList<MovimientoCajaDto>> ObtenerEgresoCajaAsync(
         int empresaId, string? fechaDesde, string? fechaHasta, string? concepto, CancellationToken ct = default)

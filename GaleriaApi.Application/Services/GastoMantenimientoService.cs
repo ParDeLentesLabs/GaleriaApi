@@ -2,6 +2,7 @@ using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 
 namespace GaleriaApi.Application.Services;
 
@@ -84,6 +85,8 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
             FechaVencimiento  = dto.FechaVencimiento,
             LecturaHasta      = dto.LecturaHasta,
             NumeroInicial     = dto.NumeroInicial,
+            // El mes generado con un código equivalente (VA002 para E006) no se vuelve a cobrar.
+            ConceptosEquivalentes = ConceptosEquivalentes.Con(dto.CConcepto).Skip(1).ToList(),
             Lineas            = dto.Lineas.Select(l => new GenerarGastoMantenimientoLinea
             {
                 Puesto = l.Puesto,

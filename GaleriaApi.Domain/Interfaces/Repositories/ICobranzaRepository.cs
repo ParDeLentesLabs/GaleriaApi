@@ -169,6 +169,7 @@ public interface ICobranzaRepository
     Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default);
 
     /// <summary>

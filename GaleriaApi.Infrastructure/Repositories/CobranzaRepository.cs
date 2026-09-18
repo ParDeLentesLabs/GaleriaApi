@@ -2009,8 +2009,15 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     public async Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default)
     {
+        // Solo lo vencido, como el botón DEUDORES de FoxPro (F_FINAL < DATE()). Antes las cuotas
+        // se sumaban todas: una tienda con el cronograma generado aparecía debiendo meses del año
+        // siguiente. Con incluirPorVencer se ve también lo generado que aún no vence.
+        var filtroVencidoCargo = incluirPorVencer ? "" : $"  AND {SqlVencimiento.CargoVencido("cc")}\n";
+        var filtroVencidoCuota = incluirPorVencer ? "" : $"  AND {SqlVencimiento.CuotaVencida("m")}\n";
+
         bool filtrarGrupo = !string.IsNullOrWhiteSpace(grupo);
         string grupoUp    = filtrarGrupo ? grupo.Trim().ToUpperInvariant() : string.Empty;
 
@@ -2030,8 +2037,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                              THEN ISNULL(cc.MontoD, 0) ELSE 0 END)                    AS DeudaDolares
                 FROM dbo.CtaCte cc
                 WHERE cc.EmpresaId = @EmpresaId
-                  AND ISNULL(cc.FFinal, cc.FechaVen) < CAST(GETDATE() AS date)
-                  -- La generación de mantenimiento del sistema web escribe el mismo cargo en
+            {filtroVencidoCargo}      -- La generación de mantenimiento del sistema web escribe el mismo cargo en
                   -- CtaCte y como cuota en Movimiento: se cuenta una sola vez (manda la cuota,
                   -- que es la que lleva el detalle de pagos).
                   AND NOT EXISTS (
@@ -2091,7 +2097,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                       AND m.Mes   IS NOT NULL
                       AND m.Recibo IS NULL
                       AND ISNULL(m.Estado, 0) = 0
-            {filtroGrupoMov}    ) x
+            {filtroGrupoMov}{filtroVencidoCuota}    ) x
                 GROUP BY x.Puesto, x.Reg
             ),
             Claves AS (
@@ -2104,8 +2110,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 ISNULL(NULLIF(c.Piso, ''), ISNULL(pad.PisoTexto, ''))                       AS Piso,
                 ISNULL(NULLIF(LTRIM(RTRIM(inq.Nombre)), ''),
                        ISNULL(NULLIF(c.Nombre, ''), pad.Nombre))                            AS Nombre,
-                ISNULL(c.DeudaSoles,   0) - ISNULL(pl.PagoSoles,   0) + ISNULL(q.CuotaSoles,   0) AS Soles,
-                ISNULL(c.DeudaDolares, 0) - ISNULL(pl.PagoDolares, 0) + ISNULL(q.CuotaDolares, 0) AS Dolares
+                -- Un saldo a favor en una moneda (pago adelantado) no es deuda: sin acotarlo, la
+                -- fila salía con soles negativos y restaba del total de la lista.
+                CASE WHEN ISNULL(c.DeudaSoles, 0) - ISNULL(pl.PagoSoles, 0) + ISNULL(q.CuotaSoles, 0) > 0
+                     THEN ISNULL(c.DeudaSoles, 0) - ISNULL(pl.PagoSoles, 0) + ISNULL(q.CuotaSoles, 0)
+                     ELSE 0 END AS Soles,
+                CASE WHEN ISNULL(c.DeudaDolares, 0) - ISNULL(pl.PagoDolares, 0) + ISNULL(q.CuotaDolares, 0) > 0
+                     THEN ISNULL(c.DeudaDolares, 0) - ISNULL(pl.PagoDolares, 0) + ISNULL(q.CuotaDolares, 0)
+                     ELSE 0 END AS Dolares
             FROM Claves k
             JOIN dbo.PadronActivo pad
               ON pad.EmpresaId = @EmpresaId

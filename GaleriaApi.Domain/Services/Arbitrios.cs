@@ -74,17 +74,25 @@ public static class Arbitrios
     }
 
     /// <summary>
-    /// Metraje × factor, a céntimos o, con <paramref name="redondear"/>, a soles enteros como el
-    /// sistema anterior. Sin metraje o sin factor no hay arbitrio.
+    /// Metraje × factor, a céntimos o, con <paramref name="redondear"/>, a soles enteros hacia
+    /// arriba como el sistema anterior. Sin metraje o sin factor no hay arbitrio.
     /// </summary>
     public static decimal CalcularMonto(decimal metraje, decimal factor, bool redondear = false) =>
         metraje <= 0 || factor <= 0
             ? 0m
             : Redondear(metraje * factor, redondear);
 
-    /// <summary>A céntimos, o a soles enteros si se eligió «Redondear». Mitad hacia arriba en los dos casos.</summary>
-    public static decimal Redondear(decimal monto, bool aSolesEnteros) =>
-        Math.Round(monto, aSolesEnteros ? 0 : 2, MidpointRounding.AwayFromZero);
+    /// <summary>
+    /// A céntimos (mitad hacia arriba) o, si se eligió «Redondear», al sol entero siguiente. Es lo
+    /// que hace arbitrio.scx desde 2018: guarda metraje × costo por metro (a céntimos) y luego
+    /// <c>ceiling(arbitrio)</c>; 69.30 da 70. La web replicaba la copia de 2015, que usaba
+    /// ROUND y daba 69.
+    /// </summary>
+    public static decimal Redondear(decimal monto, bool aSolesEnteros)
+    {
+        var centimos = Math.Round(monto, 2, MidpointRounding.AwayFromZero);
+        return aSolesEnteros ? Math.Ceiling(centimos) : centimos;
+    }
 
     /// <summary>
     /// El factor que reparte un monto total entre los metros de la galería. Es como se

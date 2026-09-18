@@ -39,7 +39,12 @@ public sealed class GenerarGastoMantenimientoRequest
     public int       Anno       { get; set; }
     public DateTime  FechaEmision    { get; set; }
     public DateTime  FechaVencimiento { get; set; }
-    public DateTime  LecturaHasta    { get; set; }
+
+    /// <summary>Fecha de la lectura del medidor. Deudas Varias no tiene lectura: va vacía.</summary>
+    public DateTime? LecturaHasta    { get; set; }
+
+    /// <summary>Observación del cargo (Deudas Varias, como FoxPro e_agua).</summary>
+    public string?   Obs             { get; set; }
 
     /// <summary>Primer número de recibo. En 0 lo numera el servidor dentro de la transacción.</summary>
     public int       NumeroInicial   { get; set; }

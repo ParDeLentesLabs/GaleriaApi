@@ -366,6 +366,7 @@ public sealed class CobranzasController : ControllerBase
     [HttpGet("deudores")]
     public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
         [FromQuery] string? grupo,
+        [FromQuery] bool incluirPorVencer = false,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -376,6 +377,7 @@ public sealed class CobranzasController : ControllerBase
             var items = await _cobranzaService.ObtenerDeudoresAsync(
                 usuarioId, empresaId,
                 string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim(),
+                incluirPorVencer,
                 cancellationToken);
             return Ok(items);
         }
