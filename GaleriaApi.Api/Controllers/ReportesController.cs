@@ -91,10 +91,11 @@ public sealed class ReportesController : ControllerBase
     [HttpGet("deudas-mantenimiento")]
     public async Task<ActionResult<IReadOnlyList<DeudaMantenimientoDto>>> DeudasMantenimiento(
         [FromQuery] string? piso,
+        [FromQuery] bool incluirPorVencer = false,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerDeudasMantenimientoAsync(empresaId, piso, ct));
+        return Ok(await _service.ObtenerDeudasMantenimientoAsync(empresaId, piso, incluirPorVencer, ct));
     }
 
     /// <summary>Reporte de egresos de caja (Op=EC).</summary>

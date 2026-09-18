@@ -29,9 +29,12 @@ public class ArbitriosTests
     [Theory]
     [InlineData("37.54", "1.1155", "42")]      // 41.875…
     [InlineData("23.96", "1.1155", "27")]      // 26.727…
-    [InlineData("10", "1.05", "11")]           // 10.5: mitad hacia arriba
+    [InlineData("10", "1.05", "11")]           // 10.5
+    [InlineData("30", "2.31", "70")]           // 69.30: hacia arriba, como arbitrio.scx (ceiling)
+    [InlineData("20", "3.45", "69")]           // 69.00 exacto se queda
+    [InlineData("10", "1.0004", "10")]         // 10.004 se guarda 10.00 antes del ceiling
     [InlineData("0", "1.5", "0")]
-    public void CalcularMonto_ConRedondeo_EsASolesEnteros(string metraje, string factor, string esperado)
+    public void CalcularMonto_ConRedondeo_EsAlSolEnteroSiguiente(string metraje, string factor, string esperado)
     {
         Assert.Equal(D(esperado), Arbitrios.CalcularMonto(D(metraje), D(factor), redondear: true));
     }
@@ -48,12 +51,13 @@ public class ArbitriosTests
     }
 
     [Fact]
-    public void Planificar_ConRedondeo_UnImporteQueQuedaEnCero_NoSeRegistra()
+    public void Planificar_ConRedondeo_UnImportePequeno_SubeAlSolEntero()
     {
+        // Hacia arriba nada positivo queda en cero: 0.40 se registra como 1.
         var ajustes = new Dictionary<int, decimal> { [1] = D("0.40") };
         var plan = Arbitrios.Planificar([new(1, D("20"))], D("1"), ajustes, null, redondear: true);
 
-        Assert.Equal(Arbitrios.Resultados.SinMonto, Assert.Single(plan).Resultado);
+        Assert.Equal(D("1"), Assert.Single(plan).MontoFinal);
     }
 
     [Fact]

@@ -388,7 +388,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     }
 
     public async Task<IReadOnlyList<DeudaMantenimientoDto>> ObtenerDeudasMantenimientoAsync(
-        int empresaId, string? piso, CancellationToken ct = default)
+        int empresaId, string? piso, bool incluirPorVencer, CancellationToken ct = default)
     {
         // Este reporte leia dbo.SituacionActual, que es el saldo acumulado heredado de
         // FoxPro y que el flujo de cuotas y pagos ya no mantiene al dia. Salian tres cosas
@@ -402,6 +402,11 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         var filtroPiso = string.IsNullOrWhiteSpace(piso)
             ? string.Empty
             : " AND UPPER(ISNULL(p.PisoTexto,'')) = UPPER(@Piso)";
+
+        // Solo lo vencido, como Deudores (FoxPro: F_FINAL < DATE()). Antes contaba también lo
+        // generado que aún no vence; con incluirPorVencer se vuelve a ver todo.
+        var cuotaVencida = incluirPorVencer ? "1 = 1" : SqlVencimiento.CuotaVencida("m");
+        var cargoVencido = incluirPorVencer ? "1 = 1" : SqlVencimiento.CargoVencido("cc");
 
         var sql = $"""
             WITH Cuotas AS (
@@ -430,6 +435,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                       AND m.Recibo IS NULL
                       AND ISNULL(m.Estado, 0) = 0
                       AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = 'MANTENIMIENTO'
+                      AND {cuotaVencida}
                 ) x
                 GROUP BY x.Puesto, x.Reg
             ),
@@ -444,7 +450,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                 FROM dbo.CtaCte cc
                 WHERE cc.EmpresaId = @EmpresaId
                   AND UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,'')))) = 'MANTENIMIENTO'
-                  AND ISNULL(cc.FFinal, cc.FechaVen) < CAST(GETDATE() AS date)
+                  AND {cargoVencido}
                   AND NOT EXISTS (
                         SELECT 1 FROM dbo.Movimiento mc
                         WHERE mc.EmpresaId = cc.EmpresaId

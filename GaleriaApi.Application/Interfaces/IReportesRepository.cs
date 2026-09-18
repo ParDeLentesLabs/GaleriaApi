@@ -22,7 +22,7 @@ public interface IReportesRepository
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, CancellationToken ct = default);
 
     Task<IReadOnlyList<DeudaMantenimientoDto>> ObtenerDeudasMantenimientoAsync(
-        int empresaId, string? piso, CancellationToken ct = default);
+        int empresaId, string? piso, bool incluirPorVencer, CancellationToken ct = default);
 
     Task<IReadOnlyList<MovimientoCajaDto>> ObtenerEgresoCajaAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, string? concepto, CancellationToken ct = default);

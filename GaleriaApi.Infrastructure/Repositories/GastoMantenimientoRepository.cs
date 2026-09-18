@@ -1,5 +1,6 @@
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
@@ -19,8 +20,13 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         //
         // Cuando llegan mes/anno/concepto se adjunta el estado del cargo de ese mes, para que
         // la pantalla distinga la tienda que falta facturar de la que ya esta generada (y se
-        // omitiria en silencio al volver a generar) y de la que ya se cobro.
-        const string sql = """
+        // omitiria en silencio al volver a generar) y de la que ya se cobro. Un cargo con un
+        // codigo equivalente (VA002 para E006) tambien cuenta como generado.
+        var equivalentes = ConceptosEquivalentes.Con(cconcepto).Skip(1).ToList();
+        var listaConceptos = string.Join(", ",
+            new[] { "@CConcepto" }.Concat(equivalentes.Select((_, i) => $"@CEq{i}")));
+
+        var sql = $"""
             DECLARE @Consultar bit = CASE WHEN @Mes IS NULL OR @Anno IS NULL OR @CConcepto IS NULL
                                           THEN 0 ELSE 1 END;
 
@@ -60,7 +66,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                   AND LTRIM(RTRIM(c.Puesto))    = LTRIM(RTRIM(p.Puesto))
                   AND LTRIM(RTRIM(c.Mes))       = @Mes
                   AND c.Anno                    = @Anno
-                  AND LTRIM(RTRIM(c.CConcepto)) = @CConcepto
+                  AND LTRIM(RTRIM(c.CConcepto)) IN ({listaConceptos})
                   AND UPPER(LTRIM(RTRIM(ISNULL(c.Concepto,'')))) <> 'ANULADO'
                 ORDER BY c.CtaCteId DESC
             ) cc
@@ -102,6 +108,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         cmd.Parameters.AddWithValue("@Anno", anno.HasValue ? (object)anno.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("@CConcepto", string.IsNullOrWhiteSpace(cconcepto)
                                                   ? DBNull.Value : (object)cconcepto.Trim());
+        for (var i = 0; i < equivalentes.Count; i++)
+            cmd.Parameters.AddWithValue($"@CEq{i}", equivalentes[i]);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -131,6 +139,10 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     public async Task<IReadOnlyList<ConceptoMantenimiento>> ObtenerConceptosAsync(
         int empresaId, CancellationToken ct = default)
     {
+        // Solo conceptos de cobro (Tc E), como gman.scx (PLAN_5 con TC="E" y grupo MANTENIMIENTO):
+        // antes salian tambien los egresos (VA002, PARINACOCHAS, TACNA) y la pantalla podia
+        // generar el mantenimiento un mes con un codigo y al siguiente con otro. Los arbitrios no
+        // se cargan al inquilino: los paga la administracion (regla del 14/09).
         const string sql = """
             SELECT
                 LTRIM(RTRIM(Codigo)) AS CConcepto,
@@ -138,6 +150,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             FROM dbo.ConceptoEgreso WITH (NOLOCK)
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Grupo))) = 'MANTENIMIENTO'
+              AND UPPER(LTRIM(RTRIM(ISNULL(Tc, '')))) = 'E'
+              AND UPPER(LTRIM(RTRIM(Codigo))) NOT IN ('E003', 'AR')
               AND Activo = 1
               AND Codigo IS NOT NULL AND Codigo <> ''
             ORDER BY Concepto;
@@ -182,14 +196,18 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     public async Task<IReadOnlyDictionary<string, decimal>> ObtenerMontosMesAnteriorAsync(
         int empresaId, int mes, int anno, string cconcepto, CancellationToken ct = default)
     {
-        const string sql = """
+        // El mes anterior generado con un codigo equivalente (VA002 para E006) tambien se copia.
+        var conceptos = ConceptosEquivalentes.Con(cconcepto);
+        var lista = string.Join(", ", conceptos.Select((_, i) => $"@CConcepto{i}"));
+        var sql = $"""
             SELECT LTRIM(RTRIM(Puesto)), ISNULL(MontoD, 0)
             FROM dbo.CtaCte WITH (NOLOCK)
             WHERE EmpresaId  = @EmpresaId
               AND LTRIM(RTRIM(Mes))      = @Mes
               AND Anno                   = @Anno
-              AND LTRIM(RTRIM(CConcepto))= @CConcepto
-              AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO';
+              AND UPPER(LTRIM(RTRIM(CConcepto))) IN ({lista})
+              AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO'
+            ORDER BY CtaCteId;
             """;
 
         var dict = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
@@ -199,7 +217,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Mes",       mes.ToString());
         cmd.Parameters.AddWithValue("@Anno",      anno);
-        cmd.Parameters.AddWithValue("@CConcepto", cconcepto);
+        for (var i = 0; i < conceptos.Count; i++)
+            cmd.Parameters.AddWithValue($"@CConcepto{i}", conceptos[i]);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -239,11 +258,11 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             INSERT INTO dbo.CtaCte
                 (EmpresaId, Puesto, Fecha, Recibo, Concepto, CConcepto,
                  Mes, Anno, Moneda, MontoD, FechaVen, Grupo,
-                 Reg, Piso, Hasta, Estado, FechaCreacion)
+                 Reg, Piso, Hasta, Obs, Estado, FechaCreacion)
             VALUES
                 (@EmpresaId, @Puesto, @Fecha, @Recibo, @Concepto, @CConcepto,
                  @Mes, @Anno, 'MN', @MontoD, @FechaVen, 'MANTENIMIENTO',
-                 @Reg, @Piso, @Hasta, 0, GETDATE());
+                 @Reg, @Piso, @Hasta, @Obs, 0, GETDATE());
             """;
 
         // Registers the charge as a pending debt in Movimiento so Cobranza can read and settle it.
@@ -326,7 +345,8 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 insertCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
                 insertCmd.Parameters.AddWithValue("@Reg",       linea.Reg);
                 insertCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(linea.Piso, 20));
-                insertCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
+                insertCmd.Parameters.AddWithValue("@Hasta",     (object?)req.LecturaHasta?.Date ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@Obs",       string.IsNullOrWhiteSpace(req.Obs) ? DBNull.Value : req.Obs.Trim());
                 await insertCmd.ExecuteNonQueryAsync(ct);
 
                 // Registrar en Movimiento como deuda pendiente (Estado=0) para que Cobranza la detecte
@@ -338,7 +358,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 movCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(linea.Piso, 10));
                 movCmd.Parameters.AddWithValue("@Fecha",     req.FechaEmision.Date);
                 movCmd.Parameters.AddWithValue("@FechaVen",  req.FechaVencimiento.Date);
-                movCmd.Parameters.AddWithValue("@Hasta",     req.LecturaHasta.Date);
+                movCmd.Parameters.AddWithValue("@Hasta",     (object?)req.LecturaHasta?.Date ?? DBNull.Value);
                 movCmd.Parameters.AddWithValue("@MontoD",    linea.Monto);
                 movCmd.Parameters.AddWithValue("@Mes",       req.Mes.ToString());
                 movCmd.Parameters.AddWithValue("@Anno",      req.Anno);

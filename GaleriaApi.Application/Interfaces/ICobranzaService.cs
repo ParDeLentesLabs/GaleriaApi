@@ -93,6 +93,7 @@ public interface ICobranzaService
         int usuarioId,
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default);
 
     /// <summary>
