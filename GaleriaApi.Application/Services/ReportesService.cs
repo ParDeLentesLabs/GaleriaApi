@@ -1,5 +1,6 @@
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Services;
 
 namespace GaleriaApi.Application.Services;
 
@@ -15,6 +16,22 @@ public sealed class ReportesService : IReportesService
         DateTime? desde = ParseFecha(fechaDesde);
         DateTime? hasta = ParseFecha(fechaHasta);
         return await _repo.ObtenerMovimientoCajaAsync(empresaId, desde, hasta, grupo?.Trim(), ct);
+    }
+
+    public async Task<CajaReporteDto> ObtenerCajaAsync(
+        int empresaId, string? fechaDesde, string? fechaHasta, string? grupo, string? concepto,
+        bool incluirAnulados, bool saldoAnteriorEnCero, CancellationToken ct = default)
+    {
+        DateTime? desde = ParseFecha(fechaDesde);
+        DateTime? hasta = ParseFecha(fechaHasta);
+        var grupoNormal = string.IsNullOrWhiteSpace(grupo) ? null : grupo.Trim().ToUpperInvariant();
+        if (grupoNormal is not null && grupoNormal != "ALQUILER" && grupoNormal != "MANTENIMIENTO")
+            throw new ArgumentException("La caja debe ser ALQUILER, MANTENIMIENTO o ambas.");
+
+        return await _repo.ObtenerCajaAsync(
+            empresaId, desde, hasta, grupoNormal,
+            string.IsNullOrWhiteSpace(concepto) ? null : concepto.Trim(),
+            incluirAnulados, saldoAnteriorEnCero, ct);
     }
 
     public async Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
@@ -51,11 +68,11 @@ public sealed class ReportesService : IReportesService
 
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
         int empresaId, int? anio, CancellationToken ct = default)
-        => await _repo.ObtenerAcumuladoIngresosAsync(empresaId, anio ?? DateTime.Today.Year, ct);
+        => await _repo.ObtenerAcumuladoIngresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
 
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
         int empresaId, int? anio, CancellationToken ct = default)
-        => await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? DateTime.Today.Year, ct);
+        => await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
 
     private static DateTime? ParseFecha(string? valor)
         => !string.IsNullOrWhiteSpace(valor) && DateTime.TryParse(valor, out var d) ? d : null;

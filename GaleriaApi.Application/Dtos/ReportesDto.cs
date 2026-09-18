@@ -16,6 +16,49 @@ public sealed class MovimientoCajaDto
     public string Usuario { get; init; } = string.Empty;
 }
 
+/// <summary>
+/// Movimiento de Caja completo, como <c>saldos.scx</c> / <c>saldo.frx</c> de FoxPro: ingresos
+/// (recibos) y salidas (egresos de caja y gastos) con saldo por moneda.
+/// </summary>
+public sealed class CajaReporteDto
+{
+    /// <summary>Saldo antes de la fecha inicial (0 si se pidió «saldos anteriores en 0»).</summary>
+    public decimal SaldoAnteriorSoles { get; init; }
+    public decimal SaldoAnteriorDolares { get; init; }
+    public IReadOnlyList<CajaMovimientoDto> Movimientos { get; init; } = [];
+}
+
+public sealed class CajaMovimientoDto
+{
+    public int MovimientoId { get; init; }
+    /// <summary>INGRESO (recibo de cobranza) o SALIDA (egreso de caja o gasto).</summary>
+    public string Tipo { get; init; } = string.Empty;
+    public string Op { get; init; } = string.Empty;
+    public string Recibo { get; init; } = string.Empty;
+    public DateTime Fecha { get; init; }
+    /// <summary>Inquilino del recibo o beneficiario del egreso.</summary>
+    public string Nombre { get; init; } = string.Empty;
+    /// <summary>Observación (en los egresos, la descripción).</summary>
+    public string? Descripcion { get; init; }
+    public string Concepto { get; init; } = string.Empty;
+    public string Grupo { get; init; } = string.Empty;
+    public string Tienda { get; init; } = string.Empty;
+    public string Moneda { get; init; } = string.Empty;
+    public decimal? TipoCambio { get; init; }
+    /// <summary>
+    /// Dólares que el inquilino pagó en soles: entran a la caja en soles
+    /// (FoxPro: «Soles dolarizados»), no en dólares.
+    /// </summary>
+    public decimal DolaresEnSoles { get; init; }
+    public decimal IngresoSoles { get; init; }
+    public decimal SalidaSoles { get; init; }
+    public decimal IngresoDolares { get; init; }
+    public decimal SalidaDolares { get; init; }
+    /// <summary>Anulado: se lista (si se pide) pero no mueve la caja.</summary>
+    public bool Anulado { get; init; }
+    public string Usuario { get; init; } = string.Empty;
+}
+
 public sealed class ReciboAnuladoDto
 {
     public string Recibo { get; init; } = string.Empty;
@@ -29,6 +72,9 @@ public sealed class ReciboAnuladoDto
     public string Afiliado { get; init; } = string.Empty;
     public string Usuario { get; init; } = string.Empty;
     public DateTime? FechaAnulacion { get; init; }
+    public int? Reg { get; init; }
+    /// <summary>I = recibo de cobranza, EC = egreso de caja.</summary>
+    public string Op { get; init; } = string.Empty;
 }
 
 public sealed class FechaVencimientoDto
@@ -51,6 +97,8 @@ public sealed class DetalleGastoDto
     public string Afiliado { get; init; } = string.Empty;
     public string DNI { get; init; } = string.Empty;
     public string Concepto { get; init; } = string.Empty;
+    /// <summary>Caja del gasto: ALQUILER o MANTENIMIENTO.</summary>
+    public string Grupo { get; init; } = string.Empty;
     public decimal MontoS { get; init; }
     public decimal MontoD { get; init; }
     public string Moneda { get; init; } = string.Empty;

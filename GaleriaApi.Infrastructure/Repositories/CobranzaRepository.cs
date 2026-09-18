@@ -106,6 +106,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         DateTime? fFinal,
         DateTime? fechaMod,
         string usuario,
+        DateTime fecha,
+        bool aceptarSinSaldo,
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default)
@@ -178,64 +180,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             // Movimiento.Piso es nvarchar(10): un piso más largo hacía fallar el cobro entero.
             if (piso is { Length: > 10 }) piso = piso[..10];
 
-            // 3. Calcular Neg: "Neg" si el pago excede lo que la tienda debe.
-            //    La deuda es la mayor entre el saldo de la cuenta corriente heredada y la suma
-            //    de saldos de las cuotas pendientes (las cuotas generadas por la web no
-            //    actualizan SituacionActual.TotalSoles, así que sin esto todo cobro de una
-            //    cuota nueva quedaba marcado como excedente).
+            // 3. No se cobra más de lo que se debe (FoxPro: «El monto ingresado es mayor al
+            //    SALDO»). Antes el exceso solo quedaba marcado «Neg» y la pantalla traía la
+            //    casilla de verificación ya marcada, así que se podía cobrar dos veces lo mismo.
+            //    Con el saldo en cero solo pasa un adelanto aceptado a propósito.
             await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
 
-            string? neg = null;
-            var saldoSql = $"""
-                SELECT
-                    ISNULL((SELECT CASE WHEN @EsAlquiler = 1
-                                        THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
-                                                  THEN ISNULL(SaldoDolares, 0)
-                                                  ELSE ISNULL(SaldoSoles, 0) END
-                                        ELSE ISNULL(SaldoSoles, 0)
-                                   END
-                            FROM dbo.SituacionActual
-                            WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
-                              AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)), 0) AS SaldoCtaCte,
-                    ISNULL((SELECT SUM(c.SaldoCuota)
-                            FROM (
-                                SELECT {string.Format(SqlMontoCuota, "m")} - ISNULL(p.Pagado, 0) AS SaldoCuota
-                                FROM dbo.Movimiento m
-                                OUTER APPLY (
-                                    SELECT SUM(pc.Monto) AS Pagado
-                                    FROM dbo.PagoCuota pc
-                                    WHERE pc.EmpresaId = m.EmpresaId
-                                      AND pc.CuotaId   = m.MovimientoId
-                                      AND pc.Anulado   = 0
-                                ) p
-                                WHERE m.EmpresaId = @EmpresaId
-                                  AND m.Codigo    = @Tienda
-                                  AND (@Reg IS NULL OR m.Reg = @Reg)
-                                  AND m.Grupo     = @Grupo
-                                  AND m.Op        = 'I'
-                                  AND m.Serie IS NULL
-                                  AND m.Mes   IS NOT NULL
-                                  AND m.Recibo IS NULL
-                                  AND ISNULL(m.Estado, 0) = 0
-                            ) c), 0) AS SaldoCuotas;
-                """;
-            await using (var saldoCmd = new SqlCommand(saldoSql, connection, transaction))
-            {
-                saldoCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                saldoCmd.Parameters.AddWithValue("@Tienda", tienda);
-                saldoCmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
-                saldoCmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
-                saldoCmd.Parameters.AddWithValue("@EsAlquiler", esAlquiler ? 1 : 0);
-                await using var saldoReader = await saldoCmd.ExecuteReaderAsync(cancellationToken);
-                if (await saldoReader.ReadAsync(cancellationToken))
-                {
-                    var saldoCtaCte = saldoReader.IsDBNull(0) ? 0m : saldoReader.GetDecimal(0);
-                    var saldoCuotas = saldoReader.IsDBNull(1) ? 0m : saldoReader.GetDecimal(1);
-                    var deuda = Math.Max(saldoCtaCte, saldoCuotas);
-                    if (monto - deuda > ToleranciaMonto)
-                        neg = "Neg";
-                }
-            }
+            var deuda = await ObtenerDeudaContratoAsync(
+                connection, transaction, empresaId, tienda, reg, grupo, esAlquiler,
+                Monedas.EsDolares(moneda), cancellationToken);
+            var neg = ReglasCobro.EvaluarExceso(
+                monto, deuda, aceptarSinSaldo, Monedas.EsDolares(moneda) ? "US$" : "S/");
 
             // 4. Determinar montos por campo
             bool esDolares = Monedas.EsDolares(moneda);
@@ -257,7 +212,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                      RUC, RL, CCodigo, Serie, Neg,
                      Estado, FechaCreacion)
                 VALUES
-                    (@EmpresaId, @Recibo, CAST(GETDATE() AS date), 'I', @DNI, @Afiliado, @Concepto, @Codigo, @Obs,
+                    (@EmpresaId, @Recibo, @Fecha, 'I', @DNI, @Afiliado, @Concepto, @Codigo, @Obs,
                      @MontoS, @MontoD, @TC, @TC, @Soles, @Moneda, @Grupo, @Reg, @Piso,
                      @FInicio, @FFinal, @FechaMod, @Usuario,
                      @RUC, @RL, @CCodigo, @Serie, @Neg,
@@ -268,6 +223,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             await using var insertCmd = new SqlCommand(insertSql, connection, transaction);
             insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             insertCmd.Parameters.AddWithValue("@Recibo", recibo);
+            insertCmd.Parameters.Add("@Fecha", System.Data.SqlDbType.Date).Value = fecha.Date;
             insertCmd.Parameters.AddWithValue("@DNI", (object?)dni ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@Afiliado", (object?)afiliado ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@Concepto", esAlquiler ? "ALQUILER" : "MANTENIMIENTO");
@@ -310,14 +266,19 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             foreach (var (cuotaId, montoAplicado, saldoQueda) in aplicaciones)
             {
-                const string insertPagoCuotaSql = """
+                // El pago de la cuota lleva la fecha del recibo con la hora de Lima: así el
+                // historial de la cuota y el recibo dicen el mismo día.
+                var insertPagoCuotaSql = $"""
                     INSERT INTO dbo.PagoCuota
                         (EmpresaId, CuotaId, ReciboId, Recibo, Monto, Moneda, Fecha, Usuario, Anulado)
                     VALUES
-                        (@EmpresaId, @CuotaId, @ReciboId, @Recibo, @Monto, @Moneda, GETDATE(), @Usuario, 0);
+                        (@EmpresaId, @CuotaId, @ReciboId, @Recibo, @Monto, @Moneda,
+                         DATEADD(day, DATEDIFF(day, 0, @Fecha), CAST(CAST({HoraPeru.SqlAhora} AS time) AS datetime)),
+                         @Usuario, 0);
                     """;
                 await using (var pcCmd = new SqlCommand(insertPagoCuotaSql, connection, transaction))
                 {
+                    pcCmd.Parameters.Add("@Fecha", System.Data.SqlDbType.Date).Value = fecha.Date;
                     pcCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     pcCmd.Parameters.AddWithValue("@CuotaId", cuotaId);
                     pcCmd.Parameters.AddWithValue("@ReciboId", movimientoId);
@@ -359,6 +320,113 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
     /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
     private const decimal ToleranciaMonto = DistribucionPagoCuotas.Tolerancia;
+
+    /// <summary>
+    /// Lo que un contrato debe en un grupo (ALQUILER o MANTENIMIENTO), en la moneda del cobro:
+    /// el «Saldo» de Cobranzas en FoxPro (cargos − pagos), armado con las fuentes de la web.
+    /// <para>· Cuotas web pendientes, menos lo ya pagado a cuenta de cada una.</para>
+    /// <para>· Cargos heredados de CtaCte sin cuota espejo, menos lo cobrado que no quedó
+    /// aplicado a ninguna cuota (eso es lo que los amortiza).</para>
+    /// <para>· En contratos viejos sin cuotas manda, si es mayor, el saldo de
+    /// dbo.SituacionActual: es lo único que la pantalla de cobro conoce de ellos.</para>
+    /// </summary>
+    private static async Task<decimal> ObtenerDeudaContratoAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        bool esAlquiler,
+        bool esDolares,
+        CancellationToken cancellationToken)
+    {
+        const string esDolaresCtaCte = "CASE WHEN UPPER(LTRIM(RTRIM(ISNULL({0}.Moneda,'{1}')))) IN ('DOLARES','ME','DOLAR','USD','US$') THEN 1 ELSE 0 END";
+
+        var sql = $"""
+            SELECT
+                CASE WHEN EXISTS (
+                        SELECT 1 FROM dbo.Movimiento c
+                        WHERE c.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(c.Codigo)) = @Tienda
+                          AND (@Reg IS NULL OR c.Reg = @Reg)
+                          AND UPPER(LTRIM(RTRIM(ISNULL(c.Grupo,'')))) = @Grupo
+                          AND c.Op = 'I' AND c.Serie IS NULL AND c.Mes IS NOT NULL)
+                     THEN 1 ELSE 0 END AS TieneCuotas,
+                ISNULL((SELECT SUM({string.Format(SqlMontoCuota, "m")} - ISNULL(p.Pagado, 0))
+                        FROM dbo.Movimiento m
+                        OUTER APPLY (
+                            SELECT SUM(pc.Monto) AS Pagado
+                            FROM dbo.PagoCuota pc
+                            WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId AND pc.Anulado = 0
+                        ) p
+                        WHERE m.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(m.Codigo)) = @Tienda
+                          AND (@Reg IS NULL OR m.Reg = @Reg)
+                          AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = @Grupo
+                          AND m.Op = 'I' AND m.Serie IS NULL AND m.Mes IS NOT NULL
+                          AND m.Recibo IS NULL AND ISNULL(m.Estado, 0) = 0), 0) AS SaldoCuotas,
+                ISNULL((SELECT SUM(ISNULL(cc.MontoD, 0))
+                        FROM dbo.CtaCte cc
+                        WHERE cc.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(cc.Puesto)) = @Tienda
+                          AND (@Reg IS NULL OR cc.Reg = @Reg)
+                          AND UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,'')))) = @Grupo
+                          AND {string.Format(esDolaresCtaCte, "cc", "MN")} = @EsDolares
+                          AND NOT EXISTS (
+                                SELECT 1 FROM dbo.Movimiento mc
+                                WHERE mc.EmpresaId = cc.EmpresaId
+                                  AND LTRIM(RTRIM(mc.Codigo)) = LTRIM(RTRIM(cc.Puesto))
+                                  AND mc.Reg = cc.Reg
+                                  AND mc.Op = 'I' AND mc.Serie IS NULL AND mc.Mes IS NOT NULL
+                                  AND UPPER(LTRIM(RTRIM(ISNULL(mc.Grupo,'')))) = UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,''))))
+                                  AND mc.Anno = cc.Anno
+                                  AND TRY_CAST(mc.Mes AS int) = TRY_CAST(cc.Mes AS int))), 0) AS CargosCtaCte,
+                ISNULL((SELECT SUM(CASE WHEN @EsDolares = 1 THEN ISNULL(r.MontoD, 0) ELSE ISNULL(r.MontoS, 0) END
+                                   - ISNULL(a.Asignado, 0))
+                        FROM dbo.Movimiento r
+                        OUTER APPLY (
+                            SELECT SUM(pc.Monto) AS Asignado
+                            FROM dbo.PagoCuota pc
+                            WHERE pc.EmpresaId = r.EmpresaId AND pc.ReciboId = r.MovimientoId AND pc.Anulado = 0
+                        ) a
+                        WHERE r.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(r.Codigo)) = @Tienda
+                          AND (@Reg IS NULL OR r.Reg = @Reg)
+                          AND UPPER(LTRIM(RTRIM(ISNULL(r.Grupo,'')))) = @Grupo
+                          AND r.Op = 'I' AND r.Serie IS NOT NULL AND ISNULL(r.Estado, 0) = 1
+                          AND {string.Format(esDolaresCtaCte, "r", "SOLES")} = @EsDolares), 0) AS PagosLibres,
+                ISNULL((SELECT TOP 1
+                               CASE WHEN @EsAlquiler = 1
+                                    THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
+                                              THEN ISNULL(SaldoDolares, 0)
+                                              ELSE ISNULL(SaldoSoles, 0) END
+                                    ELSE ISNULL(SaldoSoles, 0) END
+                        FROM dbo.SituacionActual
+                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
+                          AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)
+                        ORDER BY CASE WHEN Reg = @Reg THEN 0 ELSE 1 END), 0) AS SaldoLegado;
+            """;
+
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda.Trim());
+        cmd.Parameters.AddWithValue("@Reg", reg > 0 ? (object)reg : DBNull.Value);
+        cmd.Parameters.AddWithValue("@Grupo", grupo.Trim().ToUpperInvariant());
+        cmd.Parameters.AddWithValue("@EsDolares", esDolares ? 1 : 0);
+        cmd.Parameters.AddWithValue("@EsAlquiler", esAlquiler ? 1 : 0);
+
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await r.ReadAsync(cancellationToken)) return 0m;
+
+        var tieneCuotas = r.GetInt32(0) == 1;
+        var saldoCuotas = Math.Max(0m, r.GetDecimal(1));
+        var heredado    = Math.Max(0m, r.GetDecimal(2) - r.GetDecimal(3));
+        var saldoLegado = r.GetDecimal(4);
+
+        var deuda = saldoCuotas + heredado;
+        return tieneCuotas ? deuda : Math.Max(deuda, saldoLegado);
+    }
 
     /// <summary>
     /// Decide cuánto del cobro se aplica a cada cuota.
@@ -510,7 +578,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 ISNULL(Obs,'')         AS Obs,
                 ISNULL(Serie,'')       AS Serie,
                 Estado,
-                FechaCreacion
+                FechaCreacion,
+                FechaAnu
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
@@ -557,13 +626,15 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         try
         {
-            var reciboFinal = string.IsNullOrWhiteSpace(recibo)
+            var esNuevo = string.IsNullOrWhiteSpace(recibo);
+            var reciboFinal = esNuevo
                 ? await GenerarReciboEgresoCajaAsync(connection, transaction, empresaId, seriePrefix, cancellationToken)
-                : recibo.Trim().ToUpperInvariant();
+                : recibo!.Trim().ToUpperInvariant();
 
             int? existingId = null;
+            var existingActivo = true;
             const string checkSql = """
-                SELECT TOP 1 MovimientoId
+                SELECT TOP 1 MovimientoId, CAST(ISNULL(Estado, 1) AS int) AS Activo
                 FROM dbo.Movimiento
                 WHERE EmpresaId = @EmpresaId
                   AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
@@ -574,10 +645,24 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             {
                 checkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 checkCmd.Parameters.AddWithValue("@Recibo", reciboFinal);
-                var scalar = await checkCmd.ExecuteScalarAsync(cancellationToken);
-                if (scalar != null && scalar != DBNull.Value)
-                    existingId = Convert.ToInt32(scalar);
+                await using var checkReader = await checkCmd.ExecuteReaderAsync(cancellationToken);
+                if (await checkReader.ReadAsync(cancellationToken))
+                {
+                    existingId = checkReader.GetInt32(0);
+                    existingActivo = checkReader.GetInt32(1) == 1;
+                }
             }
+
+            // Un egreso nuevo nunca pisa otro: el número sale con candado, pero si aun así
+            // existiera, se rechaza en vez de sobrescribir el egreso de otro cajero.
+            if (esNuevo && existingId.HasValue)
+                throw new InvalidOperationException(
+                    $"El número {reciboFinal} ya está en uso. Vuelva a grabar para tomar el siguiente.");
+
+            // Modificar un egreso anulado lo reactivaba en silencio.
+            if (existingId.HasValue && !existingActivo)
+                throw new InvalidOperationException(
+                    $"El egreso {reciboFinal} está anulado: no se puede modificar.");
 
             if (existingId.HasValue)
             {
@@ -642,19 +727,19 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string usuario,
         CancellationToken cancellationToken = default)
     {
-        const string sql = """
+        // Antes se reemplazaban el beneficiario y el concepto por «ANULADO» y el importe por 0:
+        // el reporte de anulados ya no podía decir a quién era el egreso ni por cuánto
+        // (FoxPro conservaba el beneficiario). Estado = 0 y FechaAnu bastan para excluirlo de
+        // la caja; el usuario sigue siendo el que lo registró.
+        var sql = $"""
             UPDATE dbo.Movimiento
-            SET Afiliado = 'ANULADO',
-                Concepto = 'ANULADO',
-                MontoS = 0,
-                MontoD = 0,
-                Usuario = @Usuario,
-                Estado = 0,
-                FechaAnu = GETDATE(),
-                FechaMod = GETDATE()
+            SET Estado = 0,
+                FechaAnu = {HoraPeru.SqlHoy},
+                FechaMod = {HoraPeru.SqlHoy}
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
-              AND UPPER(LTRIM(RTRIM(Op))) = 'EC';
+              AND UPPER(LTRIM(RTRIM(Op))) = 'EC'
+              AND ISNULL(Estado, 1) <> 0;
             """;
 
         await using var connection = CreateConnection();
@@ -711,11 +796,13 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string prefix,
         CancellationToken cancellationToken)
     {
+        // Con candado, como los recibos de cobranza: sin él dos cajeros tomaban el mismo número
+        // y el segundo egreso sobrescribía al primero.
         const string sql = """
             SELECT ISNULL(MAX(
                 TRY_CAST(SUBSTRING(Recibo, LEN(@Prefix) + 2, 20) AS int)
             ), 0) + 1
-            FROM dbo.Movimiento
+            FROM dbo.Movimiento WITH (UPDLOCK, HOLDLOCK)
             WHERE EmpresaId = @EmpresaId
               AND Op = 'EC'
               AND Recibo LIKE @Prefix + '-%';
@@ -751,9 +838,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         command.Parameters.AddWithValue("@Afiliado", string.IsNullOrWhiteSpace(afiliado) ? DBNull.Value : afiliado.Trim());
         command.Parameters.AddWithValue("@Concepto", string.IsNullOrWhiteSpace(concepto) ? DBNull.Value : concepto.Trim());
         command.Parameters.AddWithValue("@Grupo", string.IsNullOrWhiteSpace(grupo) ? DBNull.Value : grupo.Trim().ToUpperInvariant());
-        command.Parameters.AddWithValue("@MontoS", monto);
-        command.Parameters.AddWithValue("@MontoD", 0m);
-        command.Parameters.AddWithValue("@Moneda", moneda);
+        // Un egreso en dólares va en MontoD. Antes todo iba a MontoS y los reportes de caja
+        // lo sumaban como soles (FoxPro separaba por la moneda).
+        var enDolares = Monedas.EsDolares(moneda);
+        command.Parameters.AddWithValue("@MontoS", enDolares ? 0m : monto);
+        command.Parameters.AddWithValue("@MontoD", enDolares ? monto : 0m);
+        command.Parameters.AddWithValue("@Moneda", Monedas.Normalizar(moneda));
         command.Parameters.AddWithValue("@Reg", reg.HasValue ? reg.Value : DBNull.Value);
         command.Parameters.AddWithValue("@Obs", string.IsNullOrWhiteSpace(obs) ? DBNull.Value : obs.Trim());
         command.Parameters.AddWithValue("@Usuario", usuario);
@@ -780,6 +870,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         Serie        = r.IsDBNull(15) ? null : r.GetString(15),
         Estado       = !r.IsDBNull(16) && r.GetBoolean(16),
         FechaCreacion = r.GetDateTime(17),
+        FechaAnu     = r.FieldCount > 18 && !r.IsDBNull(18) ? r.GetDateTime(18) : null,
     };
 
     public async Task<IReadOnlyList<GaleriaApi.Domain.Entities.DeudaPendiente>> ObtenerDeudasPendientesAsync(
@@ -1794,7 +1885,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 m.Estado,
                 m.Reg,
                 m.FechaCon,
-                NULLIF(LTRIM(RTRIM(m.HoraCon)), '') AS HoraCon
+                NULLIF(LTRIM(RTRIM(m.HoraCon)), '') AS HoraCon,
+                COALESCE(NULLIF(m.T_C, 0), NULLIF(m.TC, 0)) AS TipoCambio,
+                ISNULL(m.Soles, 0)                          AS Soles,
+                NULLIF(LTRIM(RTRIM(m.Neg)), '')             AS Neg
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
@@ -1848,6 +1942,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Reg          = reader.IsDBNull(13) ? null : reader.GetInt32(13),
                 FechaCon     = reader.IsDBNull(14) ? null : reader.GetDateTime(14),
                 HoraCon      = reader.IsDBNull(15) ? null : reader.GetString(15),
+                TipoCambio   = reader.IsDBNull(16) ? null : reader.GetDecimal(16),
+                Soles        = reader.GetDecimal(17),
+                Neg          = reader.IsDBNull(18) ? null : reader.GetString(18),
             });
         }
         return items;
@@ -2087,11 +2184,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             if (!mov.Estado)
                 throw new InvalidOperationException($"El recibo '{recibo}' ya se encuentra anulado.");
 
-            // 2. Marcar como anulado
-            const string updateSql = """
+            // 2. Marcar como anulado (con la fecha de Lima: el reporte de anulados filtra por ella)
+            var updateSql = $"""
                 UPDATE dbo.Movimiento
                 SET Estado   = 0,
-                    FechaAnu = CAST(GETDATE() AS DATE)
+                    FechaAnu = {HoraPeru.SqlHoy}
                 WHERE EmpresaId = @EmpresaId AND MovimientoId = @MovimientoId AND Estado = 1;
                 """;
 
@@ -2107,7 +2204,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             var revertirCuotasSql = $"""
                 UPDATE dbo.PagoCuota
-                SET Anulado = 1, FechaAnu = GETDATE()
+                SET Anulado = 1, FechaAnu = {HoraPeru.SqlAhora}
                 WHERE EmpresaId = @EmpresaId AND ReciboId = @ReciboId AND Anulado = 0;
 
                 UPDATE m

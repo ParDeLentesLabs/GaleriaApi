@@ -19,4 +19,10 @@ public sealed class HistorialCobranzaItem
     /// <summary>Fecha en que un supervisor dio el recibo por revisado (Control de Cobranza).</summary>
     public DateTime? FechaCon    { get; init; }
     public string?  HoraCon      { get; init; }
+    /// <summary>Tipo de cambio del recibo en dólares (si se pagó en soles).</summary>
+    public decimal? TipoCambio   { get; init; }
+    /// <summary>Soles que entregó el inquilino por un recibo en dólares (0 si pagó en dólares).</summary>
+    public decimal  Soles        { get; init; }
+    /// <summary>«Neg»: adelanto cobrado sin saldo pendiente.</summary>
+    public string?  Neg          { get; init; }
 }
