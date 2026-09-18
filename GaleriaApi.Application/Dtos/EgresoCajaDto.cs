@@ -18,4 +18,6 @@ public sealed class EgresoCajaDto
     public string? Obs { get; init; }
     public string? Serie { get; init; }
     public bool Estado { get; init; }
+    /// <summary>Día en que se anuló (Estado = false).</summary>
+    public DateTime? FechaAnu { get; init; }
 }

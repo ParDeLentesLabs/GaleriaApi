@@ -13,116 +13,38 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
     {
     }
 
-    public async Task<int> ObtenerProximoReciboCtaCteAsync(int empresaId, CancellationToken cancellationToken = default)
-    {
-        const string sql = """
-            SELECT ISNULL(MAX(TRY_CAST(Recibo AS INT)), 0) + 1
-            FROM dbo.CtaCte WITH (NOLOCK)
-            WHERE EmpresaId = @EmpresaId AND ISNUMERIC(Recibo) = 1;
-            """;
-        await using var conn = CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 10 };
-        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
-    }
-
-    public async Task<int> GenerarCtaCteAsync(
-        int empresaId, IReadOnlyList<CtaCteLinea> lineas, CancellationToken cancellationToken = default)
-    {
-        const string checkSql = """
-            SELECT COUNT(1) FROM dbo.CtaCte
-            WHERE EmpresaId = @EmpresaId
-              AND LTRIM(RTRIM(Puesto))    = @Puesto
-              AND LTRIM(RTRIM(Mes))       = @Mes
-              AND Anno                    = @Anno
-              AND LTRIM(RTRIM(CConcepto)) = @CConcepto
-              AND UPPER(LTRIM(RTRIM(ISNULL(Concepto,'')))) <> 'ANULADO';
-            """;
-
-        const string insertSql = """
-            INSERT INTO dbo.CtaCte
-                (EmpresaId, Puesto, Fecha, Recibo, Concepto, CConcepto,
-                 Mes, Anno, Moneda, MontoD, FechaVen, Grupo,
-                 Reg, Piso, Obs, FechaCreacion)
-            VALUES
-                (@EmpresaId, @Puesto, @Fecha, @Recibo, @Concepto, @CConcepto,
-                 @Mes, @Anno, @Moneda, @Monto, @FechaVen, @Grupo,
-                 @Reg, @Piso, @Obs, GETDATE());
-            """;
-
-        await using var conn = CreateConnection();
-        await conn.OpenAsync(cancellationToken);
-        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(cancellationToken);
-
-        int inserted = 0;
-        try
-        {
-            foreach (var l in lineas)
-            {
-                await using var checkCmd = new SqlCommand(checkSql, conn, tx);
-                checkCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                checkCmd.Parameters.AddWithValue("@Puesto",    l.Puesto);
-                checkCmd.Parameters.AddWithValue("@Mes",       l.Mes.ToString());
-                checkCmd.Parameters.AddWithValue("@Anno",      l.Anno);
-                checkCmd.Parameters.AddWithValue("@CConcepto", l.CConcepto);
-                var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(cancellationToken));
-                if (count > 0) continue;
-
-                await using var insertCmd = new SqlCommand(insertSql, conn, tx);
-                insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                insertCmd.Parameters.AddWithValue("@Puesto",    l.Puesto);
-                insertCmd.Parameters.AddWithValue("@Fecha",     l.FechaEmision.Date);
-                insertCmd.Parameters.AddWithValue("@Recibo",    l.Recibo);
-                insertCmd.Parameters.AddWithValue("@Concepto",  l.Concepto);
-                insertCmd.Parameters.AddWithValue("@CConcepto", l.CConcepto);
-                insertCmd.Parameters.AddWithValue("@Mes",       l.Mes.ToString());
-                insertCmd.Parameters.AddWithValue("@Anno",      l.Anno);
-                insertCmd.Parameters.AddWithValue("@Moneda",    l.Moneda);
-                insertCmd.Parameters.AddWithValue("@Monto",     l.Monto);
-                insertCmd.Parameters.AddWithValue("@FechaVen",  l.FechaVencimiento.Date);
-                insertCmd.Parameters.AddWithValue("@Grupo",     l.Grupo);
-                insertCmd.Parameters.AddWithValue("@Reg",       l.Reg);
-                insertCmd.Parameters.AddWithValue("@Piso",      RecortarPiso(l.Piso, 20));
-                insertCmd.Parameters.AddWithValue("@Obs",       (object?)l.Obs  ?? DBNull.Value);
-                await insertCmd.ExecuteNonQueryAsync(cancellationToken);
-                inserted++;
-            }
-            await tx.CommitAsync(cancellationToken);
-            return inserted;
-        }
-        catch
-        {
-            await tx.RollbackAsync(cancellationToken);
-            throw;
-        }
-    }
-
     public async Task<(int Insertadas, int Omitidas, int FueraDeContrato)> GenerarLoteAsync(
         int empresaId, IReadOnlyList<DeudaLinea> lineas, CancellationToken cancellationToken = default)
     {
         // Se lee tambien el Reg y el periodo del contrato: sin Reg la cuota no aparece en
         // Cobranzas (filtra por contrato) y sin el periodo se podian generar cuotas de meses
         // posteriores al fin del contrato, que descuadraban el total impreso en el recibo.
-        // Tras una renovacion la tienda tiene varios contratos: manda el vigente.
+        // El Reg de la linea elige el contrato, como en FoxPro (alquiler.scx graba el reg, el
+        // DNI y el nombre del contrato elegido): antes se tomaba el ultimo contrato de la
+        // tienda y las cuotas de otro contrato se descartaban como "fuera del periodo" o
+        // quedaban con el DNI y el nombre de otro inquilino. Sin Reg manda el vigente.
         const string padronSql = """
             SELECT TOP 1 DNI, RUC, Nombre, Reg, FechaInicio, FechaFin
             FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
+              AND (@Reg IS NULL OR Reg = @Reg)
               AND ISNULL(Activo,'') <> 'N'
             ORDER BY FechaFin DESC, PadronId DESC;
             -- Se ordena por FechaFin y no por EstadoContrato: dbo.PadronActivo es una vista
             -- SELECT * creada antes de que existiera esa columna, asi que no la expone.
             """;
 
-        // Evita generar dos veces la cuota del mismo mes para la misma tienda: se ignoran las
-        // cuotas anuladas para poder regenerar una que se dio de baja.
+        // Evita generar dos veces la cuota del mismo mes para el mismo contrato. Antes bastaba
+        // la tienda: si el inquilino anterior dejaba cuotas pendientes, al contrato nuevo se le
+        // omitian esos meses. Las cuotas sin Reg (antiguas) siguen contando para no duplicar.
+        // Se ignoran las anuladas para poder regenerar una que se dio de baja.
         const string duplicadaSql = """
             SELECT COUNT(1)
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Codigo)) = @Codigo
+              AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)
               AND Op    = 'I'
               AND Serie IS NULL
               AND Mes   IS NOT NULL
@@ -150,40 +72,53 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
 
-        // Resuelve los datos de Padrón una sola vez por puesto único.
-        // Evita N consultas repetidas para el mismo puesto dentro del mismo lote.
-        var uniquePuestos = lineas
-            .Select(l => l.Tienda)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+        // Resuelve el contrato una sola vez por tienda y Reg: evita N consultas repetidas para
+        // el mismo contrato dentro del mismo lote.
+        static string Llave(string tienda, int? reg) => $"{tienda.Trim().ToUpperInvariant()}|{reg}";
+
+        var contratos = lineas
+            .Select(l => (Tienda: l.Tienda.Trim(), l.Reg))
+            .DistinctBy(c => Llave(c.Tienda, c.Reg))
             .ToList();
 
-        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado, int? Reg, DateTime? Inicio, DateTime? Fin)>(
-            StringComparer.OrdinalIgnoreCase);
+        var padronMap = new Dictionary<string, (string? Dni, string? Ruc, string? Afiliado, int? Reg, DateTime? Inicio, DateTime? Fin)>();
+        var sinContrato = new List<string>();
 
-        foreach (var puesto in uniquePuestos)
+        foreach (var (tienda, regLinea) in contratos)
         {
             await using var padronCmd = new SqlCommand(padronSql, connection);
             padronCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-            padronCmd.Parameters.AddWithValue("@Tienda", puesto);
+            padronCmd.Parameters.AddWithValue("@Tienda", tienda);
+            padronCmd.Parameters.AddWithValue("@Reg", (object?)regLinea ?? DBNull.Value);
 
             await using var pr = await padronCmd.ExecuteReaderAsync(cancellationToken);
-            padronMap[puesto] = await pr.ReadAsync(cancellationToken)
-                ? (
-                    pr.IsDBNull(0) ? null : pr.GetString(0),
-                    pr.IsDBNull(1) ? null : pr.GetString(1),
-                    pr.IsDBNull(2) ? null : pr.GetString(2),
-                    pr.IsDBNull(3) ? (int?)null : pr.GetInt32(3),
-                    pr.IsDBNull(4) ? (DateTime?)null : pr.GetDateTime(4),
-                    pr.IsDBNull(5) ? (DateTime?)null : pr.GetDateTime(5)
-                  )
-                : (null, null, null, null, null, null);
+            if (!await pr.ReadAsync(cancellationToken))
+            {
+                sinContrato.Add(regLinea is null ? tienda : $"{tienda} (Reg {regLinea})");
+                continue;
+            }
+
+            padronMap[Llave(tienda, regLinea)] = (
+                pr.IsDBNull(0) ? null : pr.GetString(0),
+                pr.IsDBNull(1) ? null : pr.GetString(1),
+                pr.IsDBNull(2) ? null : pr.GetString(2),
+                pr.IsDBNull(3) ? (int?)null : pr.GetInt32(3),
+                pr.IsDBNull(4) ? (DateTime?)null : pr.GetDateTime(4),
+                pr.IsDBNull(5) ? (DateTime?)null : pr.GetDateTime(5));
         }
+
+        // Sin contrato activo no hay periodo que validar ni inquilino a quien cobrar: antes la
+        // cuota se grababa igual, sin DNI ni nombre, y quedaba como deuda de nadie.
+        if (sinContrato.Count > 0)
+            throw new ArgumentException(
+                $"No hay un contrato activo para: {string.Join(", ", sinContrato)}. No se generó ninguna cuota.");
 
         const string markPendienteSql = """
             UPDATE dbo.Padron
             SET CancelaAlquiler = 'PENDIENTE'
             WHERE EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(Puesto)) = @Tienda
+              AND (@Reg IS NULL OR Reg = @Reg)
               AND ISNULL(Activo, '') <> 'N'
               AND (CancelaAlquiler IS NULL OR CancelaAlquiler = '' OR CancelaAlquiler = 'CANCELADO');
             """;
@@ -195,12 +130,12 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             int inserted = 0;
             int omitidas = 0;
             int fueraDeContrato = 0;
+            // Contratos que recibieron cuotas nuevas: solo esos pasan a PENDIENTE.
+            var conCuotasNuevas = new Dictionary<string, (string Tienda, int? Reg)>();
             foreach (var linea in lineas)
             {
-                var (dni, ruc, afiliado, regPadron, inicio, fin) = padronMap.TryGetValue(linea.Tienda, out var pd)
-                    ? pd
-                    : (null, null, null, null, null, null);
-                var reg = linea.Reg ?? regPadron;
+                var (dni, ruc, afiliado, regPadron, inicio, fin) = padronMap[Llave(linea.Tienda, linea.Reg)];
+                var reg = regPadron ?? linea.Reg;
 
                 // El contrato manda: una cuota de un mes que no toca el periodo vigente
                 // dejaria al inquilino debiendo meses que no contrato. Para ampliar el
@@ -221,6 +156,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 {
                     dupCmd.Parameters.AddWithValue("@EmpresaId", linea.EmpresaId);
                     dupCmd.Parameters.AddWithValue("@Codigo", linea.Tienda);
+                    dupCmd.Parameters.AddWithValue("@Reg", (object?)reg ?? DBNull.Value);
                     dupCmd.Parameters.AddWithValue("@Mes", linea.Mes);
                     dupCmd.Parameters.AddWithValue("@Anno", linea.Anno);
                     var yaExiste = Convert.ToInt32(await dupCmd.ExecuteScalarAsync(cancellationToken)) > 0;
@@ -249,16 +185,21 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
                 command.Parameters.AddWithValue("@RUC", (object?)ruc ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Mes", linea.Mes);
                 command.Parameters.AddWithValue("@Anno", linea.Anno);
-                inserted += await command.ExecuteNonQueryAsync(cancellationToken);
+                var filas = await command.ExecuteNonQueryAsync(cancellationToken);
+                inserted += filas;
+                if (filas > 0)
+                    conCuotasNuevas[Llave(linea.Tienda, reg)] = (linea.Tienda, reg);
             }
 
-            // After inserting debts, mark each affected tienda as PENDIENTE in Padron
-            // (only if it wasn't already PENDIENTE — don't overwrite an active pending state)
-            foreach (var puesto in uniquePuestos)
+            // El contrato que recibió cuotas nuevas queda con alquiler PENDIENTE (si ya lo
+            // estaba no se toca). Antes se marcaban todos los contratos activos de la tienda,
+            // aunque no se hubiera generado nada.
+            foreach (var (tienda, reg) in conCuotasNuevas.Values)
             {
                 await using var markCmd = new SqlCommand(markPendienteSql, connection, tx);
                 markCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-                markCmd.Parameters.AddWithValue("@Tienda", puesto);
+                markCmd.Parameters.AddWithValue("@Tienda", tienda);
+                markCmd.Parameters.AddWithValue("@Reg", (object?)reg ?? DBNull.Value);
                 await markCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -477,6 +418,260 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
 
             await tx.CommitAsync(cancellationToken);
             return new EliminacionCtaCte(eliminados, cuotas, saldo);
+        }
+        catch
+        {
+            await tx.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Cuotas de alquiler con lo cobrado (PagoCuota) y lo descontado (DescuentoCuota) de cada una.
+    /// Con <paramref name="bloquear"/> las filas quedan tomadas hasta el final de la transacción:
+    /// un cobro que llegue mientras tanto espera y ya encuentra la cuota corregida o borrada.
+    /// </summary>
+    private static string SqlCuotasAlquiler(string filtro, bool bloquear) => $"""
+        SELECT m.MovimientoId, LTRIM(RTRIM(ISNULL(m.Codigo, ''))), m.Reg, m.Mes, m.Anno,
+               ISNULL(m.FechaVen1, m.Fecha), m.FInicio, m.FFinal, m.Moneda, m.MontoS, m.MontoD,
+               ISNULL((SELECT SUM(pc.Monto) FROM dbo.PagoCuota pc
+                       WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId
+                         AND pc.Anulado = 0), 0),
+               ISNULL((SELECT SUM(dc.Descuento) FROM dbo.DescuentoCuota dc
+                       WHERE dc.EmpresaId = m.EmpresaId AND dc.CuotaId = m.MovimientoId
+                         AND dc.Anulado = 0), 0),
+               m.Estado,
+               NULLIF(LTRIM(RTRIM(ISNULL(m.Recibo, ''))), '')
+        FROM dbo.Movimiento m {(bloquear ? "WITH (UPDLOCK, ROWLOCK)" : "")}
+        WHERE m.EmpresaId = @EmpresaId
+          AND m.Op = 'I'
+          AND m.Serie IS NULL
+          AND m.Mes IS NOT NULL
+          AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = 'ALQUILER'
+          AND m.FechaAnu IS NULL
+          AND {filtro}
+        ORDER BY m.Anno, TRY_CAST(m.Mes AS int), m.MovimientoId;
+        """;
+
+    private static CuotaAlquiler LeerCuotaAlquiler(SqlDataReader r)
+    {
+        var moneda = Monedas.Normalizar(r.IsDBNull(8) ? null : r.GetString(8));
+        decimal? montoS = r.IsDBNull(9) ? null : r.GetDecimal(9);
+        decimal? montoD = r.IsDBNull(10) ? null : r.GetDecimal(10);
+        return new CuotaAlquiler
+        {
+            Id               = r.GetInt32(0),
+            Tienda           = r.GetString(1),
+            Reg              = r.IsDBNull(2) ? null : r.GetInt32(2),
+            Mes              = r.IsDBNull(3) || !int.TryParse(r.GetString(3), out var mes) ? null : mes,
+            Anno             = r.IsDBNull(4) ? null : r.GetInt32(4),
+            FechaVencimiento = r.IsDBNull(5) ? null : r.GetDateTime(5),
+            Desde            = r.IsDBNull(6) ? null : r.GetDateTime(6),
+            Hasta            = r.IsDBNull(7) ? null : r.GetDateTime(7),
+            Moneda           = moneda,
+            // La columna de su moneda y la otra de respaldo para los registros antiguos, como Cobranza.
+            Importe          = moneda == Monedas.Dolares
+                ? (montoD is > 0 ? montoD.Value : montoS ?? 0m)
+                : montoS ?? montoD ?? 0m,
+            Pagado           = r.GetDecimal(11),
+            Descontado       = r.GetDecimal(12),
+            Cancelada        = r.GetBoolean(13),
+            Recibo           = r.IsDBNull(14) ? null : r.GetString(14),
+        };
+    }
+
+    public async Task<IReadOnlyList<CuotaAlquiler>> ListarCuotasAlquilerAsync(
+        int empresaId, string tienda, int reg, CancellationToken cancellationToken = default)
+    {
+        var sql = SqlCuotasAlquiler("LTRIM(RTRIM(m.Codigo)) = @Tienda AND m.Reg = @Reg", bloquear: false);
+
+        var list = new List<CuotaAlquiler>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(conn, cancellationToken);
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 30 };
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda.Trim());
+        cmd.Parameters.AddWithValue("@Reg", reg);
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+            list.Add(LeerCuotaAlquiler(r));
+        return list;
+    }
+
+    /// <summary>
+    /// Lee y bloquea las cuotas pedidas. Si falta alguna o alguna ya tiene cobros o descuento,
+    /// no se toca nada: corregirla dejaría recibos emitidos que no cuadran con la deuda.
+    /// </summary>
+    private static async Task<List<CuotaAlquiler>> TomarCuotasModificablesAsync(
+        SqlConnection conn, SqlTransaction tx, int empresaId, IReadOnlyList<int> ids, string accion,
+        CancellationToken cancellationToken)
+    {
+        var paramNames = ids.Select((_, i) => $"@Id{i}").ToArray();
+        var cuotas = new List<CuotaAlquiler>();
+        await using (var cmd = new SqlCommand(
+            SqlCuotasAlquiler($"m.MovimientoId IN ({string.Join(',', paramNames)})", bloquear: true), conn, tx)
+            { CommandTimeout = 30 })
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            for (int i = 0; i < ids.Count; i++)
+                cmd.Parameters.AddWithValue(paramNames[i], ids[i]);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+                cuotas.Add(LeerCuotaAlquiler(r));
+        }
+
+        if (cuotas.Count != ids.Count)
+            throw new InvalidOperationException(
+                $"No se {accion} nada: alguna cuota ya no existe o no es de alquiler. Vuelva a elegir el contrato.");
+
+        var bloqueadas = cuotas.Where(c => !c.Modificable).ToList();
+        if (bloqueadas.Count > 0)
+            throw new InvalidOperationException(
+                $"No se {accion} nada. " + string.Join(" ", bloqueadas.Take(5).Select(MotivoCuotaBloqueada))
+                + (bloqueadas.Count > 5 ? $" Y {bloqueadas.Count - 5} más." : string.Empty));
+
+        return cuotas;
+    }
+
+    private static string MotivoCuotaBloqueada(CuotaAlquiler c)
+    {
+        var cuota = c.Mes is null || c.Anno is null ? $"La cuota {c.Id}" : $"La cuota {c.Mes:00}/{c.Anno}";
+        return c.EstadoCobro switch
+        {
+            "COBRADA"       => $"{cuota} ya está cobrada.",
+            "A_CUENTA"      => $"{cuota} tiene pagos a cuenta: anule esos cobros primero.",
+            "CON_DESCUENTO" => $"{cuota} tiene un descuento aplicado: quítelo en Descuentos primero.",
+            _               => $"{cuota} no se puede cambiar.",
+        };
+    }
+
+    public async Task<int> ModificarCuotasAlquilerAsync(
+        int empresaId, IReadOnlyList<CuotaAlquilerCambio> cambios, CancellationToken cancellationToken = default)
+    {
+        if (cambios.Count == 0) return 0;
+
+        // El importe va a la columna de su moneda y la otra queda vacía: así lo graba la
+        // generación y así lo leen Cobranza, Deudores e Impuestos.
+        const string updateSql = """
+            UPDATE dbo.Movimiento
+            SET MontoS    = @MontoS,
+                MontoD    = @MontoD,
+                Moneda    = @Moneda,
+                Fecha     = @FechaVen,
+                FechaVen1 = @FechaVen,
+                FechaMod  = @Hoy
+            WHERE MovimientoId = @Id
+              AND EmpresaId = @EmpresaId
+              AND Op = 'I'
+              AND Serie IS NULL
+              AND ISNULL(Estado, 0) = 0
+              AND Recibo IS NULL;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(conn, cancellationToken);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await TomarCuotasModificablesAsync(
+                conn, tx, empresaId, cambios.Select(c => c.Id).ToList(), "cambió", cancellationToken);
+
+            int modificadas = 0;
+            foreach (var c in cambios)
+            {
+                var dolares = Monedas.EsDolares(c.Moneda);
+                await using var cmd = new SqlCommand(updateSql, conn, tx);
+                cmd.Parameters.AddWithValue("@Id", c.Id);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@MontoS", dolares ? DBNull.Value : c.Importe);
+                cmd.Parameters.AddWithValue("@MontoD", dolares ? c.Importe : DBNull.Value);
+                cmd.Parameters.AddWithValue("@Moneda", Monedas.Normalizar(c.Moneda));
+                cmd.Parameters.AddWithValue("@FechaVen", c.FechaVencimiento.Date);
+                cmd.Parameters.AddWithValue("@Hoy", HoraPeru.Hoy());
+                modificadas += await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return modificadas;
+        }
+        catch
+        {
+            await tx.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<int> EliminarCuotasAlquilerAsync(
+        int empresaId, IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0) return 0;
+
+        const string borrarSql = """
+            DELETE FROM dbo.Movimiento
+            WHERE MovimientoId = @Id
+              AND EmpresaId = @EmpresaId
+              AND Op = 'I'
+              AND Serie IS NULL
+              AND ISNULL(Estado, 0) = 0
+              AND Recibo IS NULL;
+            """;
+
+        // Sin cuotas pendientes el contrato queda con el alquiler al día, como cuando se cobra
+        // la última (CobranzaRepository marca CANCELADO con la misma condición).
+        const string recalcularSql = """
+            UPDATE dbo.Padron
+            SET CancelaAlquiler = CASE WHEN EXISTS (
+                    SELECT 1 FROM dbo.Movimiento m
+                    WHERE m.EmpresaId = @EmpresaId
+                      AND LTRIM(RTRIM(m.Codigo)) = @Tienda
+                      AND (m.Reg = @Reg OR m.Reg IS NULL)
+                      AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = 'ALQUILER'
+                      AND m.Op = 'I'
+                      AND m.Serie IS NULL
+                      AND m.Mes IS NOT NULL
+                      AND m.Recibo IS NULL
+                      AND ISNULL(m.Estado, 0) = 0
+                      AND m.FechaAnu IS NULL)
+                THEN 'PENDIENTE' ELSE 'CANCELADO' END
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Puesto)) = @Tienda
+              AND Reg = @Reg
+              AND ISNULL(Activo, '') <> 'N';
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(conn, cancellationToken);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var cuotas = await TomarCuotasModificablesAsync(conn, tx, empresaId, ids, "eliminó", cancellationToken);
+
+            int eliminadas = 0;
+            foreach (var c in cuotas)
+            {
+                await using var cmd = new SqlCommand(borrarSql, conn, tx);
+                cmd.Parameters.AddWithValue("@Id", c.Id);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                eliminadas += await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            foreach (var (tienda, reg) in cuotas
+                         .Where(c => c.Reg is not null)
+                         .Select(c => (c.Tienda, Reg: c.Reg!.Value))
+                         .Distinct())
+            {
+                await using var cmd = new SqlCommand(recalcularSql, conn, tx);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@Tienda", tienda);
+                cmd.Parameters.AddWithValue("@Reg", reg);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return eliminadas;
         }
         catch
         {

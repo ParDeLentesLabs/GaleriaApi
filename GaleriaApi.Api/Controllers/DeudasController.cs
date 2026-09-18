@@ -10,9 +10,11 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/deudas")]
 [Authorize(Policy = "AccessToken")]
-// Generacion de deudas: alquiler, varias y energia. Los arbitrios tienen su propio
-// controlador (ArbitriosController), que guarda el historico de cada generacion.
-[Modulo(25, 26, 27, 28)]
+// Generacion de deudas de alquiler (modulo 25) y varias (26). Energia y arbitrios tienen su
+// propio controlador. Antes la clase aceptaba cualquiera de los modulos 25-28, asi que un rol
+// con solo Energia o Arbitrios podia generar alquiler y deudas varias por la API: cada accion
+// pide ahora el modulo de su pantalla (el del metodo reemplaza al de la clase).
+[Modulo(25)]
 public sealed class DeudasController : ControllerBase
 {
     private readonly IDeudaService _deudaService;
@@ -53,10 +55,104 @@ public sealed class DeudasController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Cuotas de alquiler ya generadas del contrato, con lo cobrado de cada una. FoxPro las
+    /// cargaba en la grilla al elegir el contrato; la web solo avisaba al guardar que se omitían.
+    /// </summary>
+    [HttpGet("alquiler/cuotas")]
+    public async Task<ActionResult> ListarCuotasAlquiler(
+        [FromQuery] string tienda,
+        [FromQuery] int reg,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            return Ok(await _deudaService.ListarCuotasAlquilerAsync(usuarioId, empresaId, tienda, reg, cancellationToken));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Corrige importe, moneda o vencimiento de cuotas pendientes (cambio de renta, importe mal
+    /// digitado). En FoxPro se reabría el contrato y se volvía a grabar el cronograma.
+    /// </summary>
+    [HttpPut("alquiler/cuotas")]
+    public async Task<ActionResult> ModificarCuotasAlquiler(
+        [FromBody] ModificarCuotasAlquilerDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (dto is null || dto.Cuotas.Count == 0)
+            return BadRequest(new { message = "No hay cuotas que cambiar." });
+
+        try
+        {
+            var modificadas = await _deudaService.ModificarCuotasAlquilerAsync(usuarioId, empresaId, dto, cancellationToken);
+            return Ok(new { modificadas, message = $"Se corrigieron {modificadas} cuota(s)." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Borra cuotas pendientes (baja anticipada, mes de gracia). Las que tienen cobros o
+    /// descuento no se tocan: primero se anula el cobro o se quita el descuento.
+    /// </summary>
+    [HttpDelete("alquiler/cuotas")]
+    public async Task<ActionResult> EliminarCuotasAlquiler(
+        [FromBody] EliminarCuotasAlquilerDto dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (dto is null || dto.Ids.Count == 0)
+            return BadRequest(new { message = "Elija al menos una cuota para eliminar." });
+
+        try
+        {
+            var eliminadas = await _deudaService.EliminarCuotasAlquilerAsync(usuarioId, empresaId, dto.Ids, cancellationToken);
+            return Ok(new { eliminadas, message = $"Se eliminaron {eliminadas} cuota(s)." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    [Modulo(26)]
     [HttpPost("varias")]
     public async Task<ActionResult> GenerarVarias([FromBody] GenerarDeudasVariasDto dto, CancellationToken cancellationToken)
     {
-        if (!TryGetContext(out _, out var empresaId, out var error))
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
             return error;
 
         if (dto is null)
@@ -64,8 +160,72 @@ public sealed class DeudasController : ControllerBase
 
         try
         {
-            var count = await _deudaService.GenerarDeudasVariasAsync(empresaId, dto, cancellationToken);
-            return Ok(new { insertadas = count, message = $"Se generaron {count} deuda(s) varias correctamente." });
+            var r = await _deudaService.GenerarDeudasVariasAsync(usuarioId, empresaId, dto, cancellationToken);
+            var message = r.Insertadas > 0
+                ? $"Se generaron {r.Insertadas} deuda(s)."
+                : "No se generó ninguna deuda.";
+            if (r.Omitidas > 0)
+                message += $" Se omitieron {r.Omitidas} porque ya tenían ese cargo en el mes.";
+            return Ok(new { insertadas = r.Insertadas, omitidas = r.Omitidas, detalle = r.Detalle, message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Otra persona generando el mismo concepto y mes (candado).
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>Conceptos de cobro y si se generan aquí (los que tienen pantalla propia, no).</summary>
+    [Modulo(26)]
+    [HttpGet("varias/conceptos")]
+    public async Task<ActionResult> ConceptosVarias(CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            return Ok(await _deudaService.ListarConceptosDeudasVariasAsync(usuarioId, empresaId, cancellationToken));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Tiendas del rango que recibirían el cargo. FoxPro mostraba esta lista (BROWSE) antes de
+    /// grabar; la web generaba al primer clic.
+    /// </summary>
+    [Modulo(26)]
+    [HttpGet("varias/tiendas")]
+    public async Task<ActionResult> TiendasVarias(
+        [FromQuery] string cconcepto,
+        [FromQuery] string tiendaDe,
+        [FromQuery] string tiendaA,
+        [FromQuery] int mes,
+        [FromQuery] int anno,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            return Ok(await _deudaService.VistaPreviaDeudasVariasAsync(
+                usuarioId, empresaId, cconcepto, tiendaDe, tiendaA, mes, anno, cancellationToken));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
         }
         catch (ArgumentException ex)
         {

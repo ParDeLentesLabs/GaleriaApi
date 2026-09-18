@@ -28,6 +28,32 @@ public sealed class ReportesController : ControllerBase
         return Ok(await _service.ObtenerMovimientoCajaAsync(empresaId, fechaDesde, fechaHasta, grupo, ct));
     }
 
+    /// <summary>
+    /// Caja completa (FoxPro «Movimiento de Caja»): ingresos y salidas por moneda, saldo
+    /// anterior y saldo corrido. Los dólares que el inquilino pagó en soles entran en soles.
+    /// </summary>
+    [HttpGet("caja")]
+    public async Task<ActionResult<CajaReporteDto>> Caja(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        [FromQuery] string? grupo,
+        [FromQuery] string? concepto,
+        [FromQuery] bool incluirAnulados = false,
+        [FromQuery] bool saldoAnteriorEnCero = false,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            return Ok(await _service.ObtenerCajaAsync(
+                empresaId, fechaDesde, fechaHasta, grupo, concepto, incluirAnulados, saldoAnteriorEnCero, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     /// <summary>Listado de recibos anulados.</summary>
     [HttpGet("recibos-anulados")]
     public async Task<ActionResult<IReadOnlyList<ReciboAnuladoDto>>> RecibosAnulados(
@@ -65,10 +91,11 @@ public sealed class ReportesController : ControllerBase
     [HttpGet("deudas-mantenimiento")]
     public async Task<ActionResult<IReadOnlyList<DeudaMantenimientoDto>>> DeudasMantenimiento(
         [FromQuery] string? piso,
+        [FromQuery] bool incluirPorVencer = false,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerDeudasMantenimientoAsync(empresaId, piso, ct));
+        return Ok(await _service.ObtenerDeudasMantenimientoAsync(empresaId, piso, incluirPorVencer, ct));
     }
 
     /// <summary>Reporte de egresos de caja (Op=EC).</summary>

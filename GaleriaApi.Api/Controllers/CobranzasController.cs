@@ -33,10 +33,16 @@ public sealed class CobranzasController : ControllerBase
                     ?? User.FindFirst("username")?.Value
                     ?? "sistema";
 
+        // Como el nivel 1 de FoxPro: el administrador puede registrar un cobro de otro día;
+        // el cajero cobra siempre con la fecha de hoy.
+        var puedeElegirFecha = User.HasClaim("is_superadmin", "true")
+                            || User.IsInRole("SuperAdmin")
+                            || User.IsInRole("AdminGaleria");
+
         try
         {
             var result = await _cobranzaService.RegistrarPagoAsync(
-                usuarioId, empresaId, dto, username, cancellationToken);
+                usuarioId, empresaId, dto, username, puedeElegirFecha, cancellationToken);
             return Ok(result);
         }
         catch (UnauthorizedAccessException)
@@ -360,6 +366,7 @@ public sealed class CobranzasController : ControllerBase
     [HttpGet("deudores")]
     public async Task<ActionResult<IReadOnlyList<DeudorDto>>> ObtenerDeudores(
         [FromQuery] string? grupo,
+        [FromQuery] bool incluirPorVencer = false,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -370,6 +377,7 @@ public sealed class CobranzasController : ControllerBase
             var items = await _cobranzaService.ObtenerDeudoresAsync(
                 usuarioId, empresaId,
                 string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim(),
+                incluirPorVencer,
                 cancellationToken);
             return Ok(items);
         }

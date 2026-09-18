@@ -18,6 +18,10 @@ public sealed class HistorialCobranzaItemDto
     public int?    Reg         { get; init; }
     public DateTime? FechaCon  { get; init; }
     public string? HoraCon     { get; init; }
+    public decimal? TipoCambio { get; init; }
+    /// <summary>Soles entregados por un recibo en dólares (FoxPro: soles dolarizados).</summary>
+    public decimal Soles       { get; init; }
+    public string? Neg         { get; init; }
 }
 
 public sealed class MarcarControlCobranzaDto

@@ -214,6 +214,11 @@ public sealed class PadronController : ControllerBase
         {
             return Forbid();
         }
+        catch (ArgumentException ex)
+        {
+            // Contrato dado de baja: no se le generan cuotas.
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     [HttpPost("{padronId:int}/renovar")]

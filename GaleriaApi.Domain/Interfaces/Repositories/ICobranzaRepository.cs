@@ -25,6 +25,8 @@ public interface ICobranzaRepository
         DateTime? fFinal,
         DateTime? fechaMod,
         string usuario,
+        DateTime fecha,
+        bool aceptarSinSaldo,
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default);
@@ -167,6 +169,7 @@ public interface ICobranzaRepository
     Task<IReadOnlyList<DeudorItem>> ObtenerDeudoresAsync(
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default);
 
     /// <summary>

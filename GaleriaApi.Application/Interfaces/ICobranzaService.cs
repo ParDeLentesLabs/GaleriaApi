@@ -4,11 +4,14 @@ namespace GaleriaApi.Application.Interfaces;
 
 public interface ICobranzaService
 {
+    /// <param name="puedeElegirFecha">SuperAdmin o administrador de galería: puede registrar
+    /// el cobro con otra fecha que hoy.</param>
     Task<CobranzaResultDto> RegistrarPagoAsync(
         int usuarioId,
         int empresaId,
         RegistrarCobranzaDto dto,
         string usuario,
+        bool puedeElegirFecha,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<MovimientoDto>> ListarMovimientosAsync(
@@ -90,6 +93,7 @@ public interface ICobranzaService
         int usuarioId,
         int empresaId,
         string grupo,
+        bool incluirPorVencer,
         CancellationToken cancellationToken = default);
 
     /// <summary>
