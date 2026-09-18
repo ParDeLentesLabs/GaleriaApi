@@ -7,6 +7,11 @@ public interface IReportesRepository
     Task<IReadOnlyList<MovimientoCajaDto>> ObtenerMovimientoCajaAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, string? grupo, CancellationToken ct = default);
 
+    /// <summary>Caja completa: ingresos y salidas por moneda con saldo anterior.</summary>
+    Task<CajaReporteDto> ObtenerCajaAsync(
+        int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, string? grupo, string? concepto,
+        bool incluirAnulados, bool saldoAnteriorEnCero, CancellationToken ct = default);
+
     Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, CancellationToken ct = default);
 

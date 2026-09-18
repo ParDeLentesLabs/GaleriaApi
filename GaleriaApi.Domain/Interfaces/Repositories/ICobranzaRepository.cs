@@ -25,6 +25,8 @@ public interface ICobranzaRepository
         DateTime? fFinal,
         DateTime? fechaMod,
         string usuario,
+        DateTime fecha,
+        bool aceptarSinSaldo,
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default);

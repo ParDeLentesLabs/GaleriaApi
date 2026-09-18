@@ -7,6 +7,10 @@ public interface IReportesService
     Task<IReadOnlyList<MovimientoCajaDto>> ObtenerMovimientoCajaAsync(
         int empresaId, string? fechaDesde, string? fechaHasta, string? grupo, CancellationToken ct = default);
 
+    Task<CajaReporteDto> ObtenerCajaAsync(
+        int empresaId, string? fechaDesde, string? fechaHasta, string? grupo, string? concepto,
+        bool incluirAnulados, bool saldoAnteriorEnCero, CancellationToken ct = default);
+
     Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, string? fechaDesde, string? fechaHasta, CancellationToken ct = default);
 

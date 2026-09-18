@@ -101,5 +101,6 @@ public sealed class EgresoCajaService : IEgresoCajaService
         Obs          = item.Obs,
         Serie        = item.Serie,
         Estado       = item.Estado,
+        FechaAnu     = item.FechaAnu,
     };
 }

@@ -31,6 +31,18 @@ public sealed class RegistrarCobranzaDto
     public DateTime? FechaMod { get; init; }
 
     /// <summary>
+    /// Fecha del recibo. Vacía = hoy en Lima. Otro día solo lo registran el SuperAdmin y el
+    /// administrador de galería, y nunca uno futuro.
+    /// </summary>
+    public DateTime? Fecha { get; init; }
+
+    /// <summary>
+    /// Casilla «Aceptar pago sin saldo» (FoxPro Check6): permite cobrar cuando la tienda no
+    /// debe nada, como adelanto. Con saldo pendiente nunca se cobra más que el saldo.
+    /// </summary>
+    public bool AceptarSinSaldo { get; init; }
+
+    /// <summary>
     /// IDs de Movimiento (deudas pendientes) a los que se aplica este pago.
     /// El importe se reparte de la cuota más antigua a la más nueva; si no alcanza para
     /// todas, la última queda parcialmente pagada con su saldo pendiente.

@@ -55,6 +55,11 @@ public sealed class EgresoCajaController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
+        catch (InvalidOperationException ex)
+        {
+            // Número tomado por otro cajero o egreso anulado.
+            return Conflict(new { message = ex.Message });
+        }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
@@ -71,7 +76,12 @@ public sealed class EgresoCajaController : ControllerBase
         {
             var anulado = await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, cancellationToken);
             if (!anulado)
-                return NotFound(new { message = $"No se encontro el egreso con recibo '{recibo}'." });
+            {
+                var existente = await _service.ObtenerPorReciboAsync(usuarioId, empresaId, recibo, cancellationToken);
+                return existente is { Estado: false }
+                    ? Conflict(new { message = $"El egreso {recibo} ya estaba anulado." })
+                    : NotFound(new { message = $"No se encontro el egreso con recibo '{recibo}'." });
+            }
 
             return NoContent();
         }

@@ -23,9 +23,14 @@ public sealed class CobranzaService : ICobranzaService
         int empresaId,
         RegistrarCobranzaDto dto,
         string usuario,
+        bool puedeElegirFecha,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        // El servidor está en UTC: sin esto un cobro de las 19:00 de Lima en adelante
+        // quedaba con la fecha de mañana.
+        var fecha = ReglasCobro.ResolverFecha(dto.Fecha, HoraPeru.Hoy(), puedeElegirFecha);
 
         if (string.IsNullOrWhiteSpace(dto.Tienda))
             throw new ArgumentException("La tienda es obligatoria.");
@@ -79,6 +84,8 @@ public sealed class CobranzaService : ICobranzaService
             fFinal: dto.FFinal,
             fechaMod: dto.FechaMod,
             usuario: usuario,
+            fecha: fecha,
+            aceptarSinSaldo: dto.AceptarSinSaldo,
             deudaIds: dto.DeudaIds,
             asignaciones: asignaciones,
             cancellationToken: cancellationToken);
@@ -93,7 +100,7 @@ public sealed class CobranzaService : ICobranzaService
             // Moneda y nombre definitivos (los impone el repositorio desde el contrato)
             Moneda       = monedaFinal,
             Afiliado     = afiliadoFinal,
-            Fecha        = DateTime.Today,
+            Fecha        = fecha,
         };
     }
 
@@ -294,6 +301,9 @@ public sealed class CobranzaService : ICobranzaService
             Reg          = i.Reg,
             FechaCon     = i.FechaCon,
             HoraCon      = i.HoraCon,
+            TipoCambio   = i.TipoCambio,
+            Soles        = i.Soles,
+            Neg          = i.Neg,
         }).ToList();
     }
 

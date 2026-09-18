@@ -33,10 +33,16 @@ public sealed class CobranzasController : ControllerBase
                     ?? User.FindFirst("username")?.Value
                     ?? "sistema";
 
+        // Como el nivel 1 de FoxPro: el administrador puede registrar un cobro de otro día;
+        // el cajero cobra siempre con la fecha de hoy.
+        var puedeElegirFecha = User.HasClaim("is_superadmin", "true")
+                            || User.IsInRole("SuperAdmin")
+                            || User.IsInRole("AdminGaleria");
+
         try
         {
             var result = await _cobranzaService.RegistrarPagoAsync(
-                usuarioId, empresaId, dto, username, cancellationToken);
+                usuarioId, empresaId, dto, username, puedeElegirFecha, cancellationToken);
             return Ok(result);
         }
         catch (UnauthorizedAccessException)

@@ -1,5 +1,6 @@
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Services;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
@@ -220,9 +221,14 @@ public sealed class GastosRepository : BaseRepository, IGastosRepository
         cmd.Parameters.AddWithValue("@Concepto", (object?)dto.Concepto ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@CCodigo",  (object?)dto.CCodigo  ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Grupo",    (object?)dto.Grupo    ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@MontoS",   dto.MontoS);
-        cmd.Parameters.AddWithValue("@MontoD",   dto.MontoD);
-        cmd.Parameters.AddWithValue("@Moneda",   dto.Moneda);
+        // La pantalla grababa «Dólares» con tilde y el importe siempre en MontoS: el detalle
+        // de gastos lo sumaba como soles y las consultas que buscan 'DOLARES' no lo veían.
+        var moneda = Monedas.Normalizar(dto.Moneda);
+        var monto  = dto.MontoS != 0 ? dto.MontoS : dto.MontoD;
+        var enDolares = moneda == Monedas.Dolares;
+        cmd.Parameters.AddWithValue("@MontoS",   enDolares ? 0m : monto);
+        cmd.Parameters.AddWithValue("@MontoD",   enDolares ? monto : 0m);
+        cmd.Parameters.AddWithValue("@Moneda",   moneda);
         cmd.Parameters.AddWithValue("@Mes",      (object?)dto.Mes      ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Anno",     (object?)dto.Anno     ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Obs",      (object?)dto.Obs      ?? DBNull.Value);
