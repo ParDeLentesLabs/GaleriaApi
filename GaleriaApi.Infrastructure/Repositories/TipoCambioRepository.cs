@@ -88,6 +88,46 @@ public sealed class TipoCambioRepository : BaseRepository, ITipoCambioRepository
         }
     }
 
+    /// <summary>
+    /// Alta o corrección a mano, como el «Tipo de Cambio» de FoxPro: si la fecha ya tiene un
+    /// tipo de cambio se reemplaza (por ejemplo cuando SUNAT publica tarde o se cargó mal).
+    /// </summary>
+    public async Task<int> GuardarAsync(TipoCambioSunat entity, CancellationToken ct = default)
+    {
+        const string sql = """
+            MERGE dbo.TipoCambioSunat WITH (HOLDLOCK) AS t
+            USING (SELECT @Fecha AS Fecha) AS s ON t.Fecha = s.Fecha
+            WHEN MATCHED THEN UPDATE SET Compra = @Compra, Venta = @Venta, Moneda = @Moneda,
+                                         Fuente = @Fuente, FechaRegistro = @FechaRegistro
+            WHEN NOT MATCHED THEN
+                INSERT (Fecha, Compra, Venta, Moneda, Fuente, FechaRegistro)
+                VALUES (@Fecha, @Compra, @Venta, @Moneda, @Fuente, @FechaRegistro);
+
+            SELECT TipoCambioId FROM dbo.TipoCambioSunat WHERE Fecha = @Fecha;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@Fecha", entity.Fecha.ToDateTime(TimeOnly.MinValue));
+        cmd.Parameters.AddWithValue("@Compra", entity.Compra);
+        cmd.Parameters.AddWithValue("@Venta", entity.Venta);
+        cmd.Parameters.AddWithValue("@Moneda", entity.Moneda);
+        cmd.Parameters.AddWithValue("@Fuente", entity.Fuente);
+        cmd.Parameters.AddWithValue("@FechaRegistro", entity.FechaRegistro);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+    }
+
+    public async Task<bool> EliminarAsync(DateOnly fecha, CancellationToken ct = default)
+    {
+        const string sql = "DELETE FROM dbo.TipoCambioSunat WHERE Fecha = @Fecha;";
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@Fecha", fecha.ToDateTime(TimeOnly.MinValue));
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
     public async Task<(IReadOnlyList<TipoCambioSunat> Items, int Total)> ListarPagedAsync(
         int pagina, int porPagina,
         int? anio, int? mes,

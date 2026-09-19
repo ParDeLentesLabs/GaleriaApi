@@ -129,4 +129,11 @@ public interface ICobranzaService
         string recibo,
         string usuario,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Recibos para reimprimir por número (con o sin serie).</summary>
+    Task<IReadOnlyList<ReciboImpresionDto>> BuscarReciboImpresionAsync(
+        int usuarioId,
+        int empresaId,
+        string numero,
+        CancellationToken cancellationToken = default);
 }

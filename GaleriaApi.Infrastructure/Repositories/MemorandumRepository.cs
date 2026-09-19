@@ -6,6 +6,11 @@ using Microsoft.Extensions.Configuration;
 
 namespace GaleriaApi.Infrastructure.Repositories;
 
+/// <summary>
+/// Numeración y registro de los memorándums. El número ya no se consume al abrir la pantalla (se
+/// gastaban números en cada vistazo): se reserva al emitir, junto con el registro de lo que se
+/// imprimió, para poder reimprimirlo igual y saber a quién se le escribió.
+/// </summary>
 public sealed class MemorandumRepository : BaseRepository, IMemorandumRepository
 {
     public MemorandumRepository(IConfiguration configuration) : base(configuration)
@@ -15,198 +20,203 @@ public sealed class MemorandumRepository : BaseRepository, IMemorandumRepository
     public async Task<int> ObtenerSiguienteNumeroAsync(int empresaId, int anio, CancellationToken cancellationToken = default)
     {
         const string sql = """
-            SET XACT_ABORT ON;
-            BEGIN TRAN;
-
-            DECLARE @NextNumber int;
-
-            UPDATE dbo.MemorandumCorrelativo WITH (UPDLOCK, HOLDLOCK)
-            SET UltimoNumero = UltimoNumero + 1,
-                UpdatedAt = SYSUTCDATETIME()
-            OUTPUT INSERTED.UltimoNumero
-            WHERE EmpresaId = @EmpresaId
-              AND Anio = @Anio;
-
-            IF @@ROWCOUNT = 0
-            BEGIN
-                INSERT INTO dbo.MemorandumCorrelativo (EmpresaId, Anio, UltimoNumero, UpdatedAt)
-                VALUES (@EmpresaId, @Anio, 1, SYSUTCDATETIME());
-                SET @NextNumber = 1;
-            END
-            ELSE
-            BEGIN
-                SELECT @NextNumber = UltimoNumero
-                FROM dbo.MemorandumCorrelativo
-                WHERE EmpresaId = @EmpresaId
-                  AND Anio = @Anio;
-            END
-
-            COMMIT TRAN;
-            SELECT @NextNumber AS Numero;
+            SELECT ISNULL((SELECT TOP 1 UltimoNumero
+                           FROM dbo.MemorandumCorrelativo
+                           WHERE EmpresaId = @EmpresaId AND Anio = @Anio), 0) + 1;
             """;
 
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
         command.Parameters.AddWithValue("@Anio", anio);
-
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is int value ? value : Convert.ToInt32(result);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
-    public async Task<IReadOnlyList<MemorandumPreviewItem>> ListarPreviewAsync(
-        int empresaId,
-        decimal r3Desde,
-        decimal r3Hasta,
-        bool soloEstadoSaldo,
-        bool agruparSaldosVencidos,
-        CancellationToken cancellationToken = default)
+    public async Task<int> EmitirAsync(MemorandumEmision emision, int? numeroCorrelativo, CancellationToken cancellationToken = default)
     {
-        var sql = agruparSaldosVencidos ? BuildGroupedSql(soloEstadoSaldo) : BuildBaseSql(soloEstadoSaldo);
-
-        var items = new List<MemorandumPreviewItem>();
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
 
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@R3Desde", r3Desde);
-        command.Parameters.AddWithValue("@R3Hasta", r3Hasta);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        try
         {
-            items.Add(Map(reader));
-        }
+            // El mismo número dos veces en el año confunde al inquilino y a la oficina.
+            await using (var cmd = new SqlCommand("""
+                SELECT TOP 1 Fecha
+                FROM dbo.MemorandumEmision WITH (UPDLOCK, HOLDLOCK)
+                WHERE EmpresaId = @EmpresaId AND Anio = @Anio
+                  AND UPPER(LTRIM(RTRIM(Numero))) = UPPER(LTRIM(RTRIM(@Numero)));
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", emision.EmpresaId);
+                cmd.Parameters.AddWithValue("@Anio", emision.Anio);
+                cmd.Parameters.AddWithValue("@Numero", emision.Numero);
+                var usado = await cmd.ExecuteScalarAsync(cancellationToken);
+                if (usado is DateTime fecha)
+                {
+                    throw new InvalidOperationException(
+                        $"El memorándum N° {emision.Numero} ya se emitió el {fecha:dd/MM/yyyy}. "
+                        + "Reimprímalo desde «Emitidos» o use otro número.");
+                }
+            }
 
+            if (numeroCorrelativo is > 0)
+            {
+                await using var cmd = new SqlCommand("""
+                    UPDATE dbo.MemorandumCorrelativo WITH (UPDLOCK, HOLDLOCK)
+                    SET UltimoNumero = CASE WHEN UltimoNumero < @Numero THEN @Numero ELSE UltimoNumero END,
+                        UpdatedAt = SYSUTCDATETIME()
+                    WHERE EmpresaId = @EmpresaId AND Anio = @Anio;
+
+                    IF @@ROWCOUNT = 0
+                        INSERT INTO dbo.MemorandumCorrelativo (EmpresaId, Anio, UltimoNumero, UpdatedAt)
+                        VALUES (@EmpresaId, @Anio, @Numero, SYSUTCDATETIME());
+                    """, connection, tx);
+                cmd.Parameters.AddWithValue("@EmpresaId", emision.EmpresaId);
+                cmd.Parameters.AddWithValue("@Anio", emision.Anio);
+                cmd.Parameters.AddWithValue("@Numero", numeroCorrelativo.Value);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            int id;
+            await using (var cmd = new SqlCommand("""
+                INSERT INTO dbo.MemorandumEmision
+                    (EmpresaId, Tipo, Anio, Numero, Fecha, Periodo, Criterio, Nota, Cartas,
+                     TotalSoles, TotalDolares, Contenido, Usuario)
+                OUTPUT INSERTED.MemorandumEmisionId
+                VALUES
+                    (@EmpresaId, @Tipo, @Anio, @Numero, @Fecha, @Periodo, @Criterio, @Nota, @Cartas,
+                     @TotalSoles, @TotalDolares, @Contenido, @Usuario);
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", emision.EmpresaId);
+                cmd.Parameters.AddWithValue("@Tipo", emision.Tipo);
+                cmd.Parameters.AddWithValue("@Anio", emision.Anio);
+                cmd.Parameters.AddWithValue("@Numero", emision.Numero);
+                cmd.Parameters.Add("@Fecha", System.Data.SqlDbType.Date).Value = emision.Fecha.Date;
+                cmd.Parameters.AddWithValue("@Periodo", (object?)emision.Periodo ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Criterio", (object?)Recortar(emision.Criterio, 400) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Nota", (object?)Recortar(emision.Nota, 1000) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Cartas", emision.Cartas);
+                cmd.Parameters.AddWithValue("@TotalSoles", emision.TotalSoles);
+                cmd.Parameters.AddWithValue("@TotalDolares", emision.TotalDolares);
+                cmd.Parameters.Add("@Contenido", System.Data.SqlDbType.NVarChar, -1).Value = emision.Contenido;
+                cmd.Parameters.AddWithValue("@Usuario", (object?)Recortar(emision.Usuario, 100) ?? DBNull.Value);
+                id = Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
+            }
+
+            foreach (var carta in emision.Destinatarios)
+            {
+                await using var cmd = new SqlCommand("""
+                    INSERT INTO dbo.MemorandumCarta
+                        (MemorandumEmisionId, EmpresaId, Clave, Nombre, Tiendas, Regs, TotalSoles, TotalDolares)
+                    VALUES
+                        (@Id, @EmpresaId, @Clave, @Nombre, @Tiendas, @Regs, @TotalSoles, @TotalDolares);
+                    """, connection, tx);
+                cmd.Parameters.AddWithValue("@Id", id);
+                cmd.Parameters.AddWithValue("@EmpresaId", emision.EmpresaId);
+                cmd.Parameters.AddWithValue("@Clave", Recortar(carta.Clave, 120) ?? string.Empty);
+                cmd.Parameters.AddWithValue("@Nombre", (object?)Recortar(carta.Nombre, 200) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Tiendas", (object?)Recortar(carta.Tiendas, 400) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Regs", (object?)Recortar(carta.Regs, 400) ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@TotalSoles", carta.TotalSoles);
+                cmd.Parameters.AddWithValue("@TotalDolares", carta.TotalDolares);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return id;
+        }
+        catch
+        {
+            await tx.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<MemorandumEmision>> ListarEmisionesAsync(
+        int empresaId, int? anio, string? tipo, CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+
+        await using var cmd = new SqlCommand("""
+            SELECT MemorandumEmisionId, Tipo, Anio, Numero, Fecha, Periodo, Criterio, Nota, Cartas,
+                   TotalSoles, TotalDolares, Usuario, FechaRegistro
+            FROM dbo.MemorandumEmision
+            WHERE EmpresaId = @EmpresaId
+              AND (@Anio IS NULL OR Anio = @Anio)
+              AND (@Tipo IS NULL OR Tipo = @Tipo)
+            ORDER BY FechaRegistro DESC, MemorandumEmisionId DESC;
+            """, connection);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Anio", (object?)anio ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Tipo", string.IsNullOrWhiteSpace(tipo) ? DBNull.Value : tipo.Trim().ToUpperInvariant());
+
+        var items = new List<MemorandumEmision>();
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            items.Add(LeerCabecera(r, empresaId));
+        }
         return items;
     }
 
-    private static string BuildBaseSql(bool soloEstadoSaldo)
+    public async Task<MemorandumEmision?> ObtenerEmisionAsync(int empresaId, int memorandumEmisionId, CancellationToken cancellationToken = default)
     {
-        var filtroEstado = soloEstadoSaldo ? "\n  AND Estado = 'SALDO'" : string.Empty;
-        return """
-        SELECT
-            Tienda,
-            Reg,
-            Nombre,
-            Mensual,
-            FechaInicio,
-            FechaFin,
-            Meses,
-            TotalSoles,
-            TotalDolares,
-            ACuenta,
-            SaldoSoles,
-            SaldoDolares,
-            Estado,
-            R1,
-            R2,
-            R3,
-            Periodo,
-            R3Soles,
-            R3Dolares,
-            CAST(CASE WHEN SaldoSoles > 0 THEN SaldoSoles ELSE SaldoDolares END AS decimal(18,2)) AS Deuda,
-            CAST(NULL AS decimal(18,2)) AS Xxffinal
-        FROM dbo.SituacionActual
-        WHERE EmpresaId = @EmpresaId
-        """ + filtroEstado + """
-          AND Periodo > 0
-          AND R3 >= @R3Desde
-          AND R3 <= @R3Hasta
-        ORDER BY Nombre, R3;
-        """;
-    }
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
 
-    private static string BuildGroupedSql(bool soloEstadoSaldo)
-    {
-        var filtroEstado = soloEstadoSaldo ? "\n      AND Estado = 'SALDO'" : string.Empty;
-        return """
-        WITH base AS (
-            SELECT
-                Tienda,
-                Reg,
-                Nombre,
-                Mensual,
-                FechaInicio,
-                FechaFin,
-                Meses,
-                TotalSoles,
-                TotalDolares,
-                ACuenta,
-                SaldoSoles,
-                SaldoDolares,
-                Estado,
-                R1,
-                R2,
-                R3,
-                Periodo,
-                R3Soles,
-                R3Dolares,
-                CAST(CASE WHEN SaldoSoles > 0 THEN SaldoSoles ELSE SaldoDolares END AS decimal(18,2)) AS Deuda,
-                ROW_NUMBER() OVER (PARTITION BY Nombre ORDER BY R3 DESC, Reg DESC) AS rn
-            FROM dbo.SituacionActual
-            WHERE EmpresaId = @EmpresaId
-        """ + filtroEstado + """
-              AND Periodo > 0
-              AND R3 >= @R3Desde
-              AND R3 <= @R3Hasta
-        )
-        SELECT
-            Tienda,
-            Reg,
-            Nombre,
-            Mensual,
-            FechaInicio,
-            FechaFin,
-            Meses,
-            TotalSoles,
-            TotalDolares,
-            ACuenta,
-            SaldoSoles,
-            SaldoDolares,
-            Estado,
-            R1,
-            R2,
-            R3,
-            Periodo,
-            R3Soles,
-            R3Dolares,
-            Deuda,
-            CAST(R3 * Mensual AS decimal(18,2)) AS Xxffinal
-        FROM base
-        WHERE rn = 1
-        ORDER BY Nombre;
-        """;
-    }
+        await using var cmd = new SqlCommand("""
+            SELECT MemorandumEmisionId, Tipo, Anio, Numero, Fecha, Periodo, Criterio, Nota, Cartas,
+                   TotalSoles, TotalDolares, Usuario, FechaRegistro, Contenido
+            FROM dbo.MemorandumEmision
+            WHERE EmpresaId = @EmpresaId AND MemorandumEmisionId = @Id;
+            """, connection);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Id", memorandumEmisionId);
 
-    private static MemorandumPreviewItem Map(SqlDataReader reader)
-    {
-        return new MemorandumPreviewItem
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await r.ReadAsync(cancellationToken))
         {
-            Tienda = reader.GetString(reader.GetOrdinal("Tienda")),
-            Reg = reader.GetInt32(reader.GetOrdinal("Reg")),
-            Nombre = reader.GetString(reader.GetOrdinal("Nombre")),
-            Mensual = reader.GetDecimal(reader.GetOrdinal("Mensual")),
-            FechaInicio = reader.IsDBNull(reader.GetOrdinal("FechaInicio")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaInicio")),
-            FechaFin = reader.IsDBNull(reader.GetOrdinal("FechaFin")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaFin")),
-            Meses = reader.GetInt32(reader.GetOrdinal("Meses")),
-            TotalSoles = reader.GetDecimal(reader.GetOrdinal("TotalSoles")),
-            TotalDolares = reader.GetDecimal(reader.GetOrdinal("TotalDolares")),
-            ACuenta = reader.GetDecimal(reader.GetOrdinal("ACuenta")),
-            SaldoSoles = reader.GetDecimal(reader.GetOrdinal("SaldoSoles")),
-            SaldoDolares = reader.GetDecimal(reader.GetOrdinal("SaldoDolares")),
-            Estado = reader.GetString(reader.GetOrdinal("Estado")),
-            R1 = reader.GetDecimal(reader.GetOrdinal("R1")),
-            R2 = reader.GetDecimal(reader.GetOrdinal("R2")),
-            R3 = reader.GetDecimal(reader.GetOrdinal("R3")),
-            Periodo = reader.GetInt32(reader.GetOrdinal("Periodo")),
-            R3Soles = reader.GetDecimal(reader.GetOrdinal("R3Soles")),
-            R3Dolares = reader.GetDecimal(reader.GetOrdinal("R3Dolares")),
-            Deuda = reader.GetDecimal(reader.GetOrdinal("Deuda")),
-            Xxffinal = reader.IsDBNull(reader.GetOrdinal("Xxffinal")) ? null : reader.GetDecimal(reader.GetOrdinal("Xxffinal"))
-        };
+            return null;
+        }
+
+        var emision = LeerCabecera(r, empresaId);
+        emision.Contenido = r.GetString(13);
+        return emision;
+    }
+
+    private static MemorandumEmision LeerCabecera(SqlDataReader r, int empresaId) => new()
+    {
+        MemorandumEmisionId = r.GetInt32(0),
+        EmpresaId = empresaId,
+        Tipo = r.GetString(1),
+        Anio = r.GetInt32(2),
+        Numero = r.GetString(3),
+        Fecha = r.GetDateTime(4),
+        Periodo = r.IsDBNull(5) ? null : r.GetString(5),
+        Criterio = r.IsDBNull(6) ? null : r.GetString(6),
+        Nota = r.IsDBNull(7) ? null : r.GetString(7),
+        Cartas = r.GetInt32(8),
+        TotalSoles = r.GetDecimal(9),
+        TotalDolares = r.GetDecimal(10),
+        Usuario = r.IsDBNull(11) ? null : r.GetString(11),
+        FechaRegistro = r.GetDateTime(12),
+    };
+
+    private static string? Recortar(string? valor, int largo)
+    {
+        if (string.IsNullOrWhiteSpace(valor))
+        {
+            return null;
+        }
+
+        var v = valor.Trim();
+        return v.Length <= largo ? v : v[..largo];
     }
 }

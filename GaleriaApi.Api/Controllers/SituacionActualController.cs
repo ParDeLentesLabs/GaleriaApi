@@ -10,7 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/situacion-actual")]
 [Authorize(Policy = "AccessToken")]
-// Saldos de la tienda, base de la pantalla de cobranza.
+// Saldos de cada contrato, calculados al consultarlos: base de la Situación Actual, de Cobranzas
+// y del memorándum.
 [LecturaLibre]
 [Modulo(13)]
 public sealed class SituacionActualController : ControllerBase
@@ -101,6 +102,32 @@ public sealed class SituacionActualController : ControllerBase
         {
             var items = await _situacionService.ListarPorRegAsync(usuarioId, empresaId, reg, cancellationToken);
             return Ok(items);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Historial del cliente: todos sus contratos (por DNI, RUC o ficha de inquilino) y los de su
+    /// tienda, cada uno con su situación, de qué contrato viene y en cuál se renovó, más los
+    /// memorándums que se le enviaron.
+    /// </summary>
+    [HttpGet("historial/{padronId:int}")]
+    public async Task<ActionResult<HistorialContratosDto>> GetHistorial(int padronId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            var historial = await _situacionService.ObtenerHistorialAsync(usuarioId, empresaId, padronId, cancellationToken);
+            return historial is null
+                ? NotFound(new { message = "No se encontró el contrato." })
+                : Ok(historial);
         }
         catch (UnauthorizedAccessException)
         {

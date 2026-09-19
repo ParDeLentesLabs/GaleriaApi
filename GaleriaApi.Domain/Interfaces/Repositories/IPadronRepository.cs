@@ -21,7 +21,8 @@ public interface IPadronRepository
     Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
-    Task<RenovacionContrato?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
+    /// <summary>Renueva el contrato: el nuevo queda ACTUAL y el anterior VENCIDO. Null si el contrato no existe.</summary>
+    Task<RenovacionRealizada?> RenovarAsync(int empresaId, int padronId, RenovacionSolicitud solicitud, CancellationToken cancellationToken = default);
 
     /// <summary>Los datos del contrato que hacen falta para armar sus cuotas.</summary>
     Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);

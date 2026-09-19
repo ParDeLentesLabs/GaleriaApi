@@ -8,6 +8,11 @@ public sealed class RenovacionResultadoDto
 {
     public int PadronId { get; init; }
     public int? Reg { get; init; }
+    public string Tienda { get; init; } = string.Empty;
+
+    /// <summary>El contrato que se renovó: queda VENCIDO, pero activo para cobrarle lo que deba.</summary>
+    public int PadronAnteriorId { get; init; }
+    public int? RegAnterior { get; init; }
     public DateTime FechaInicio { get; init; }
     public DateTime FechaFin { get; init; }
     public int NumeroMeses { get; init; }

@@ -87,6 +87,29 @@ public sealed class FechaVencimientoDto
     public string Estado { get; init; } = string.Empty;
     public string? DNI { get; init; }
     public string? Telefono { get; init; }
+    /// <summary>Nº de registro del contrato, como el «fecha_ven_c» de FoxPro.</summary>
+    public int? Reg { get; init; }
+    public DateTime? FechaInicio { get; init; }
+    public int? Meses { get; init; }
+    public decimal PagoMensual { get; init; }
+    public string Moneda { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// Vencimiento mensual de alquiler («ALQUILERES» de FoxPro fecha_ven): cada cuota o cargo cuyo
+/// período vence dentro del horizonte elegido, con su importe por moneda.
+/// </summary>
+public sealed class VencimientoAlquilerDto
+{
+    public string Tienda { get; init; } = string.Empty;
+    public string Nombre { get; init; } = string.Empty;
+    public int? Reg { get; init; }
+    public string Periodo { get; init; } = string.Empty;
+    public DateTime? FechaVencimiento { get; init; }
+    public int DiasRestantes { get; init; }
+    public decimal Soles { get; init; }
+    public decimal Dolares { get; init; }
+    public bool Pagado { get; init; }
 }
 
 public sealed class DetalleGastoDto
@@ -121,6 +144,16 @@ public sealed class AcumuladoMesDto
 {
     public int Anio { get; init; }
     public int Mes { get; init; }
+    public string Grupo { get; init; } = string.Empty;
+    public decimal TotalSoles { get; init; }
+    public decimal TotalDolares { get; init; }
+    public int Cantidad { get; init; }
+}
+
+/// <summary>Egresos acumulados de un concepto (el agrupado por CONCEPTO de FoxPro «acumulado»).</summary>
+public sealed class AcumuladoConceptoDto
+{
+    public string Concepto { get; init; } = string.Empty;
     public string Grupo { get; init; } = string.Empty;
     public decimal TotalSoles { get; init; }
     public decimal TotalDolares { get; init; }

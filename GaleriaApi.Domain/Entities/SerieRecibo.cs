@@ -10,4 +10,7 @@ public sealed class SerieRecibo
     public int NumeroActual { get; set; }
     public bool Activa { get; set; } = true;
     public DateTime FechaCreacion { get; set; }
+
+    /// <summary>Número que le toca al próximo recibo, calculado de los ya emitidos.</summary>
+    public int ProximoNumero { get; set; }
 }
