@@ -34,3 +34,16 @@ public sealed class MemorandumCartaEmitida
     public decimal TotalSoles { get; set; }
     public decimal TotalDolares { get; set; }
 }
+
+/// <summary>
+/// El último memorándum que recibió un inquilino, para no repetirle el mismo reclamo: si desde
+/// entonces no cambió lo vencido, lo que corresponde es reimprimir aquél, no emitir otro.
+/// </summary>
+public sealed class MemorandumPrevio
+{
+    public int MemorandumEmisionId { get; init; }
+    public string Numero { get; init; } = string.Empty;
+    public DateTime Fecha { get; init; }
+    public decimal TotalSoles { get; init; }
+    public decimal TotalDolares { get; init; }
+}

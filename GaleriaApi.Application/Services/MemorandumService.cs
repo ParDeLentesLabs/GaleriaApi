@@ -301,6 +301,17 @@ public sealed class MemorandumService : IMemorandumService
                 + (tienda is null ? string.Empty : $" · tienda {tienda}");
         }
 
+        // Qué memorándum recibió ya cada inquilino: si lo vencido no cambió desde entonces, lo
+        // que corresponde es reimprimir aquella carta y no gastar un número nuevo.
+        var previos = await _memorandumRepository.ObtenerUltimosPorClaveAsync(
+            empresaId, tipo, cartas.Select(c => c.Clave).ToList(), cancellationToken);
+        if (previos.Count > 0)
+        {
+            cartas = cartas.Select(c => previos.TryGetValue(c.Clave, out var previo)
+                ? ConUltimoMemo(c, previo)
+                : c).ToList();
+        }
+
         if (request.IncluirEstadoCuenta)
         {
             var conEstados = new List<MemorandumCartaDto>(cartas.Count);
@@ -381,6 +392,30 @@ public sealed class MemorandumService : IMemorandumService
         };
     }
 
+    /// <summary>Copia la carta añadiéndole el memorándum anterior del inquilino.</summary>
+    private static MemorandumCartaDto ConUltimoMemo(MemorandumCartaDto c, MemorandumPrevio previo) => new()
+    {
+        CartaId = c.CartaId,
+        Clave = c.Clave,
+        Nombre = c.Nombre,
+        Tiendas = c.Tiendas,
+        Piso = c.Piso,
+        Dni = c.Dni,
+        Ruc = c.Ruc,
+        RepresentanteLegal = c.RepresentanteLegal,
+        Lineas = c.Lineas,
+        TotalSoles = c.TotalSoles,
+        TotalDolares = c.TotalDolares,
+        EstadosCuenta = c.EstadosCuenta,
+        UltimoMemoId = previo.MemorandumEmisionId,
+        UltimoMemoNumero = previo.Numero,
+        UltimoMemoFecha = previo.Fecha,
+        UltimoMemoSoles = previo.TotalSoles,
+        UltimoMemoDolares = previo.TotalDolares,
+        SinCambios = Math.Abs(previo.TotalSoles - c.TotalSoles) < 0.005m
+                     && Math.Abs(previo.TotalDolares - c.TotalDolares) < 0.005m,
+    };
+
     private static MemorandumCartaDto ConEstadosCuenta(MemorandumCartaDto c, IReadOnlyList<EstadoCuentaMemoDto> estados) => new()
     {
         CartaId = c.CartaId,
@@ -395,6 +430,12 @@ public sealed class MemorandumService : IMemorandumService
         TotalSoles = c.TotalSoles,
         TotalDolares = c.TotalDolares,
         EstadosCuenta = estados,
+        UltimoMemoId = c.UltimoMemoId,
+        UltimoMemoNumero = c.UltimoMemoNumero,
+        UltimoMemoFecha = c.UltimoMemoFecha,
+        UltimoMemoSoles = c.UltimoMemoSoles,
+        UltimoMemoDolares = c.UltimoMemoDolares,
+        SinCambios = c.SinCambios,
     };
 
     private static MemorandumDocumentoDto ConRegistro(MemorandumDocumentoDto d, int id, DateTime fechaEmision, string? usuario) => new()

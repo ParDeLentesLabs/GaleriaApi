@@ -145,6 +145,10 @@ public sealed class SituacionActualService : ISituacionActualService
             TotalMantenimiento = item.TotalMantenimiento,
             ACuentaMantenimiento = item.ACuentaMantenimiento,
             SaldoMantenimiento = item.SaldoMantenimiento,
+            MemoNumero = item.MemoNumero,
+            MemoFecha = item.MemoFecha,
+            MemoSoles = item.MemoSoles,
+            MemoDolares = item.MemoDolares,
         };
     }
 }

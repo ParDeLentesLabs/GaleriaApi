@@ -17,4 +17,8 @@ public interface IMemorandumRepository
     Task<IReadOnlyList<MemorandumEmision>> ListarEmisionesAsync(int empresaId, int? anio, string? tipo, CancellationToken cancellationToken = default);
 
     Task<MemorandumEmision?> ObtenerEmisionAsync(int empresaId, int memorandumEmisionId, CancellationToken cancellationToken = default);
+
+    /// <summary>El último memorándum de ese tipo que recibió cada inquilino (clave → memorándum).</summary>
+    Task<IReadOnlyDictionary<string, MemorandumPrevio>> ObtenerUltimosPorClaveAsync(
+        int empresaId, string tipo, IReadOnlyCollection<string> claves, CancellationToken cancellationToken = default);
 }
