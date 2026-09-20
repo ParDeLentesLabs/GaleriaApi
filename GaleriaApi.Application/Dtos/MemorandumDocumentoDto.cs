@@ -44,6 +44,18 @@ public sealed class MemorandumCartaDto
     public decimal TotalSoles { get; init; }
     public decimal TotalDolares { get; init; }
     public IReadOnlyList<EstadoCuentaMemoDto> EstadosCuenta { get; init; } = [];
+
+    /// <summary>
+    /// Último memorándum del mismo tipo que recibió este inquilino. Si <see cref="SinCambios"/>
+    /// es true, lo vencido es exactamente lo de esa carta: conviene reimprimirla en vez de
+    /// emitir otra con un número nuevo.
+    /// </summary>
+    public string? UltimoMemoNumero { get; init; }
+    public DateTime? UltimoMemoFecha { get; init; }
+    public decimal UltimoMemoSoles { get; init; }
+    public decimal UltimoMemoDolares { get; init; }
+    public int? UltimoMemoId { get; init; }
+    public bool SinCambios { get; init; }
 }
 
 /// <summary>Un contrato dentro de la carta.</summary>

@@ -53,6 +53,16 @@ public sealed class SituacionActual
     public string? CancelaAlquiler { get; set; }
     public string? CancelaMantenimiento { get; set; }
 
+    /// <summary>
+    /// Último memorándum de alquiler que recibió este contrato: número, fecha y lo que se le
+    /// reclamó entonces. Sirve para no repetir el reclamo y para saber si algo cambió desde
+    /// esa carta (una renovación, meses nuevos o un pago).
+    /// </summary>
+    public string? MemoNumero { get; set; }
+    public DateTime? MemoFecha { get; set; }
+    public decimal MemoSoles { get; set; }
+    public decimal MemoDolares { get; set; }
+
     /// <summary>Mantenimiento del contrato (siempre en soles): cuotas y cargos heredados de CtaCte.</summary>
     public decimal TotalMantenimiento { get; set; }
     public decimal ACuentaMantenimiento { get; set; }

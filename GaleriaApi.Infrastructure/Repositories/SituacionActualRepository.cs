@@ -368,6 +368,20 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
               AND UPPER(LTRIM(RTRIM(ISNULL(r.Grupo, '')))) = 'MANTENIMIENTO'
             GROUP BY c.PadronId;
 
+            -- 7. Último memorándum de alquiler que recibió cada contrato
+            SELECT c.PadronId, x.Numero, x.Fecha, x.TotalSoles, x.TotalDolares
+            FROM #c c
+            CROSS APPLY (
+                SELECT TOP 1 e.Numero, e.Fecha, ca.TotalSoles, ca.TotalDolares
+                FROM dbo.MemorandumCarta ca
+                JOIN dbo.MemorandumEmision e ON e.MemorandumEmisionId = ca.MemorandumEmisionId
+                WHERE ca.EmpresaId = @EmpresaId
+                  AND UPPER(LTRIM(RTRIM(e.Tipo))) = 'ALQUILER'
+                  AND c.Reg IS NOT NULL
+                  AND ',' + REPLACE(ISNULL(ca.Regs, ''), ' ', '') + ',' LIKE '%,' + CAST(c.Reg AS varchar(20)) + ',%'
+                ORDER BY e.Fecha DESC, e.MemorandumEmisionId DESC
+            ) x;
+
             DROP TABLE #c;
             """;
 
@@ -377,6 +391,7 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
         var mantCuotas = new Dictionary<int, (decimal Importe, decimal Pagado)>();
         var mantHeredado = new Dictionary<int, decimal>();
         var mantLibres = new Dictionary<int, decimal>();
+        var memos = new Dictionary<int, (string Numero, DateTime Fecha, decimal Soles, decimal Dolares)>();
 
         await using (var conn = CreateConnection())
         {
@@ -434,6 +449,12 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
             {
                 mantLibres[r.GetInt32(0)] = r.GetDecimal(1);
             }
+
+            await r.NextResultAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                memos[r.GetInt32(0)] = (r.GetString(1), r.GetDateTime(2), r.GetDecimal(3), r.GetDecimal(4));
+            }
         }
 
         var hoy = HoraPeru.Hoy();
@@ -481,6 +502,14 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
             s.TotalMantenimiento = importeMant + heredado;
             s.SaldoMantenimiento = saldoMant;
             s.ACuentaMantenimiento = s.TotalMantenimiento - saldoMant;
+
+            if (memos.TryGetValue(s.PadronId, out var memo))
+            {
+                s.MemoNumero = memo.Numero;
+                s.MemoFecha = memo.Fecha;
+                s.MemoSoles = memo.Soles;
+                s.MemoDolares = memo.Dolares;
+            }
         }
 
         return contratos

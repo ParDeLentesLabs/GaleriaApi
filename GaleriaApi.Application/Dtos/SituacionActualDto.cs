@@ -56,6 +56,12 @@ public sealed class SituacionActualDto
     public decimal TotalMantenimiento { get; init; }
     public decimal ACuentaMantenimiento { get; init; }
     public decimal SaldoMantenimiento { get; init; }
+
+    /// <summary>Último memorándum de alquiler que recibió el contrato y lo que se le reclamó.</summary>
+    public string? MemoNumero { get; init; }
+    public DateTime? MemoFecha { get; init; }
+    public decimal MemoSoles { get; init; }
+    public decimal MemoDolares { get; init; }
 }
 
 /// <summary>Contratos del cliente y de su tienda.</summary>

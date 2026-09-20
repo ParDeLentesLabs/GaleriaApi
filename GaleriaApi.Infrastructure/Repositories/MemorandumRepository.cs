@@ -136,6 +136,57 @@ public sealed class MemorandumRepository : BaseRepository, IMemorandumRepository
         }
     }
 
+
+    public async Task<IReadOnlyDictionary<string, MemorandumPrevio>> ObtenerUltimosPorClaveAsync(
+        int empresaId, string tipo, IReadOnlyCollection<string> claves, CancellationToken cancellationToken = default)
+    {
+        var resultado = new Dictionary<string, MemorandumPrevio>(StringComparer.OrdinalIgnoreCase);
+        if (claves.Count == 0) return resultado;
+
+        // Una sola consulta con todas las claves: la carta más reciente de cada inquilino.
+        var parametros = claves.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var listaSql = string.Join(", ", parametros.Select((_, i) => $"@c{i}"));
+
+        var sql = $"""
+            SELECT x.Clave, x.MemorandumEmisionId, x.Numero, x.Fecha, x.TotalSoles, x.TotalDolares
+            FROM (
+                SELECT ca.Clave, e.MemorandumEmisionId, e.Numero, e.Fecha, ca.TotalSoles, ca.TotalDolares,
+                       ROW_NUMBER() OVER (PARTITION BY ca.Clave ORDER BY e.Fecha DESC, e.MemorandumEmisionId DESC) AS n
+                FROM dbo.MemorandumCarta ca
+                JOIN dbo.MemorandumEmision e ON e.MemorandumEmisionId = ca.MemorandumEmisionId
+                WHERE ca.EmpresaId = @EmpresaId
+                  AND UPPER(LTRIM(RTRIM(e.Tipo))) = UPPER(@Tipo)
+                  AND ca.Clave IN ({listaSql})
+            ) x
+            WHERE x.n = 1;
+            """;
+
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+        await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        command.Parameters.AddWithValue("@Tipo", tipo);
+        for (var i = 0; i < parametros.Count; i++)
+        {
+            command.Parameters.AddWithValue($"@c{i}", parametros[i]);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            resultado[reader.GetString(0)] = new MemorandumPrevio
+            {
+                MemorandumEmisionId = reader.GetInt32(1),
+                Numero = reader.GetString(2),
+                Fecha = reader.GetDateTime(3),
+                TotalSoles = reader.GetDecimal(4),
+                TotalDolares = reader.GetDecimal(5),
+            };
+        }
+        return resultado;
+    }
+
     public async Task<IReadOnlyList<MemorandumEmision>> ListarEmisionesAsync(
         int empresaId, int? anio, string? tipo, CancellationToken cancellationToken = default)
     {
