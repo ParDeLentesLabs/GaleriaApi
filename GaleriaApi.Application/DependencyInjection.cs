@@ -20,6 +20,7 @@ public static class DependencyInjection
         services.AddScoped<ICobranzaService, CobranzaService>();
         services.AddScoped<IPadronService, PadronService>();
         services.AddScoped<IMemorandumService, MemorandumService>();
+        services.AddScoped<IRecibosMantenimientoService, RecibosMantenimientoService>();
         services.AddScoped<IInquilinoService, InquilinoService>();
         services.AddScoped<IGastoMantenimientoService, GastoMantenimientoService>();
         services.AddScoped<IArbitrioService, ArbitrioService>();

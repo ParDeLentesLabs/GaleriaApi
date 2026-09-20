@@ -369,6 +369,53 @@ public sealed class CobranzaService : ICobranzaService
         };
     }
 
+    public async Task<IReadOnlyList<ReciboImpresionDto>> BuscarReciboImpresionAsync(
+        int usuarioId,
+        int empresaId,
+        string numero,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(numero))
+            throw new ArgumentException("Escriba el número de recibo.");
+
+        var recibos = await _cobranzaRepository.BuscarReciboImpresionAsync(empresaId, numero.Trim(), cancellationToken);
+        return recibos.Select(r => new ReciboImpresionDto
+        {
+            MovimientoId   = r.MovimientoId,
+            Numero         = r.Recibo,
+            // La fecha del recibo con la hora en que se grabó: el recibo impreso muestra las dos.
+            Fecha          = r.Fecha is null
+                ? r.FechaHora
+                : r.Fecha.Value.Date + (r.FechaHora?.TimeOfDay ?? TimeSpan.Zero),
+            Hora           = r.FechaHora?.ToString("HH:mm:ss"),
+            Tienda         = r.Tienda,
+            Piso           = r.Piso,
+            Inquilino      = r.Inquilino,
+            Dni            = r.Dni,
+            Ruc            = r.Ruc,
+            RepLegal       = r.RepLegal,
+            Grupo          = r.Grupo,
+            Monto          = r.Monto,
+            Moneda         = r.Moneda,
+            TipoCambio     = r.TipoCambio,
+            Soles          = r.Soles,
+            Obs            = r.Obs,
+            Reg            = r.Reg,
+            FInicio        = r.FInicio,
+            FFinal         = r.FFinal,
+            NMeses         = r.NMeses,
+            PagoMensual    = r.PagoMensual,
+            Usuario        = r.Usuario,
+            Anulado        = r.Anulado,
+            FechaAnulacion = r.FechaAnulacion,
+            Periodo        = r.Periodo,
+            LecturaHasta   = r.LecturaHasta,
+            FechaPago      = r.FechaPago,
+        }).ToList();
+    }
+
     // ── Private ───────────────────────────────────────────────────────────────
 
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)

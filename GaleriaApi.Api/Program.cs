@@ -26,6 +26,7 @@ builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 // Snapshot diario del tamaño de la base para el panel Estado del Sistema
 builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
+builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.EsquemaSeeder>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 
@@ -178,6 +179,10 @@ using (var scope = app.Services.CreateScope())
 {
     var sembrador = scope.ServiceProvider.GetRequiredService<GaleriaApi.Infrastructure.Repositories.Auth.RolesSeeder>();
     await sembrador.SembrarAsync();
+
+    // Y el esquema de las migraciones que se aplican solas (027 tablas, 028 columnas).
+    var esquema = scope.ServiceProvider.GetRequiredService<GaleriaApi.Infrastructure.Repositories.EsquemaSeeder>();
+    await esquema.AsegurarAsync();
 }
 
 app.Run();

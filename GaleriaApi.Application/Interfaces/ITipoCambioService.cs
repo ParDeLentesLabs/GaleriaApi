@@ -11,6 +11,12 @@ public interface ITipoCambioService
     /// <summary>Consulta peruapi.com para la fecha indicada y guarda si no existe. Útil para backfill.</summary>
     Task<ApiResponse<TipoCambioDto>> SincronizarFechaAsync(DateOnly fecha, CancellationToken ct = default);
 
+    /// <summary>Graba o corrige a mano el tipo de cambio de una fecha.</summary>
+    Task<ApiResponse<TipoCambioDto>> GuardarManualAsync(TipoCambioManualDto dto, string usuario, CancellationToken ct = default);
+
+    /// <summary>Borra el tipo de cambio de una fecha.</summary>
+    Task<ApiResponse<bool>> EliminarAsync(DateOnly fecha, CancellationToken ct = default);
+
     /// <summary>Lista paginada con filtros opcionales.</summary>
     Task<ApiResponse<TipoCambioPagedDto>> ListarAsync(
         int pagina, int porPagina,

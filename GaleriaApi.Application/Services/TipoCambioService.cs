@@ -39,6 +39,49 @@ public sealed class TipoCambioService : ITipoCambioService
             $"Tipo de cambio del {ultimo.Fecha:dd/MM/yyyy} (ultimo publicado por SUNAT)");
     }
 
+    /// <summary>
+    /// Alta o corrección a mano. Hace falta cuando SUNAT no publicó todavía (feriados, caída de
+    /// la API) o cuando el valor cargado está mal: en FoxPro el tipo de cambio se escribía así.
+    /// </summary>
+    public async Task<ApiResponse<TipoCambioDto>> GuardarManualAsync(
+        TipoCambioManualDto dto, string usuario, CancellationToken ct = default)
+    {
+        if (!DateOnly.TryParse(dto.Fecha, out var fecha))
+            return ApiResponse<TipoCambioDto>.ErrorResponse("Formato de fecha inválido. Use yyyy-MM-dd");
+        if (fecha.Year < 2000 || fecha > DateOnly.FromDateTime(DateTime.Today).AddDays(31))
+            return ApiResponse<TipoCambioDto>.ErrorResponse("La fecha no es válida.");
+        if (dto.Compra <= 0 || dto.Venta <= 0)
+            return ApiResponse<TipoCambioDto>.ErrorResponse("La compra y la venta deben ser mayores que cero.");
+        if (dto.Compra > 100 || dto.Venta > 100)
+            return ApiResponse<TipoCambioDto>.ErrorResponse("La compra y la venta no pueden pasar de 100.");
+        if (dto.Venta < dto.Compra)
+            return ApiResponse<TipoCambioDto>.ErrorResponse("La venta no puede ser menor que la compra.");
+
+        var entidad = new TipoCambioSunat
+        {
+            Fecha = fecha,
+            Compra = decimal.Round(dto.Compra, 4),
+            Venta = decimal.Round(dto.Venta, 4),
+            Moneda = "USD",
+            Fuente = string.IsNullOrWhiteSpace(usuario) ? "MANUAL" : $"MANUAL:{usuario}",
+            FechaRegistro = DateTime.UtcNow,
+        };
+
+        var id = await _repo.GuardarAsync(entidad, ct);
+        _logger.LogInformation("Tipo de cambio {Fecha} grabado a mano por {Usuario}", fecha, usuario);
+        var guardado = await _repo.ObtenerPorFechaAsync(fecha, ct) ?? entidad;
+        return ApiResponse<TipoCambioDto>.SuccessResponse(
+            MapToDto(guardado), id > 0 ? "Tipo de cambio guardado" : "Tipo de cambio guardado");
+    }
+
+    public async Task<ApiResponse<bool>> EliminarAsync(DateOnly fecha, CancellationToken ct = default)
+    {
+        var borrado = await _repo.EliminarAsync(fecha, ct);
+        return borrado
+            ? ApiResponse<bool>.SuccessResponse(true, "Tipo de cambio eliminado")
+            : ApiResponse<bool>.ErrorResponse("No hay tipo de cambio registrado para esa fecha.");
+    }
+
     public async Task<ApiResponse<TipoCambioDto>> SincronizarFechaAsync(DateOnly fecha, CancellationToken ct = default)
     {
         // Si ya existe en BD lo devolvemos directo

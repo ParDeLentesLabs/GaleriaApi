@@ -13,10 +13,16 @@ public sealed class SerieReciboRepository : BaseRepository, ISerieReciboReposito
     public async Task<IReadOnlyList<SerieRecibo>> ListarPorEmpresaAsync(int empresaId, CancellationToken ct = default)
     {
         const string sql = """
-            SELECT SerieId, EmpresaId, Codigo, Descripcion, Prefijo, NumeroActual, Activa, FechaCreacion
-            FROM dbo.SeriesRecibo
-            WHERE EmpresaId = @EmpresaId
-            ORDER BY Codigo;
+            SELECT s.SerieId, s.EmpresaId, s.Codigo, s.Descripcion, s.Prefijo, s.NumeroActual,
+                   s.Activa, s.FechaCreacion,
+                   -- El correlativo real: el mismo MAX + 1 que aplica la cobranza al grabar.
+                   ISNULL((SELECT MAX(TRY_CAST(SUBSTRING(m.Recibo, CHARINDEX('-', m.Recibo) + 1, 10) AS int))
+                           FROM dbo.Movimiento m
+                           WHERE m.EmpresaId = s.EmpresaId
+                             AND m.Recibo LIKE LTRIM(RTRIM(s.Prefijo)) + '-%'), 0) + 1 AS ProximoNumero
+            FROM dbo.SeriesRecibo s
+            WHERE s.EmpresaId = @EmpresaId
+            ORDER BY s.Codigo;
             """;
 
         await using var conn = CreateConnection();
@@ -115,5 +121,14 @@ public sealed class SerieReciboRepository : BaseRepository, ISerieReciboReposito
         NumeroActual  = r.GetInt32(r.GetOrdinal("NumeroActual")),
         Activa        = r.GetBoolean(r.GetOrdinal("Activa")),
         FechaCreacion = r.GetDateTime(r.GetOrdinal("FechaCreacion")),
+        ProximoNumero = TieneColumna(r, "ProximoNumero") ? r.GetInt32(r.GetOrdinal("ProximoNumero")) : 0,
     };
+
+    /// <summary>Solo el listado trae el correlativo real; las demás consultas no.</summary>
+    private static bool TieneColumna(SqlDataReader r, string nombre)
+    {
+        for (var i = 0; i < r.FieldCount; i++)
+            if (string.Equals(r.GetName(i), nombre, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 }

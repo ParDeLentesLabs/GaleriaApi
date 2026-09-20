@@ -15,6 +15,14 @@ public interface IReportesRepository
     Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, CancellationToken ct = default);
 
+    /// <summary>Egresos del año agrupados por concepto.</summary>
+    Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
+        int empresaId, int anio, string? grupo, CancellationToken ct = default);
+
+    /// <summary>Vencimientos mensuales de alquiler dentro del horizonte de días elegido.</summary>
+    Task<IReadOnlyList<VencimientoAlquilerDto>> ObtenerVencimientosAlquilerAsync(
+        int empresaId, int dias, bool incluirPagados, CancellationToken ct = default);
+
     Task<IReadOnlyList<FechaVencimientoDto>> ObtenerFechasVencimientoAsync(
         int empresaId, int? diasAnticipacion, bool soloProximos, CancellationToken ct = default);
 

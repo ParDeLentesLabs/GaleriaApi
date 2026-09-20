@@ -109,6 +109,39 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Recibos para reimprimir con todo lo que imprime el recibo original. Acepta el número
+    /// completo (CO-00014) o solo el número (14); con solo el número puede devolver uno por serie.
+    /// Lo usan Cobranzas, Consulta de Cobranzas y Anulación de Recibos.
+    /// </summary>
+    [Modulo(30, 34, 36)]
+    [HttpGet("recibos/impresion")]
+    public async Task<ActionResult<IReadOnlyList<ReciboImpresionDto>>> BuscarReciboImpresion(
+        [FromQuery] string? numero,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var recibos = await _cobranzaService.BuscarReciboImpresionAsync(
+                usuarioId, empresaId, numero ?? string.Empty, cancellationToken);
+
+            return recibos.Count == 0
+                ? NotFound(new { message = $"No se encontró el recibo {numero}." })
+                : Ok(recibos);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     /// <summary>Deudas mensuales pendientes de cobro para la tienda (Movimiento sin recibo).</summary>
     [HttpGet("deudas-pendientes")]
     public async Task<ActionResult<IReadOnlyList<DeudaPendienteDto>>> ObtenerDeudasPendientes(

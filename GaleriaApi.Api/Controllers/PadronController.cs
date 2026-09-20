@@ -221,31 +221,47 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Renueva el contrato (FoxPro RENOVAR): contrato nuevo con su Reg, que empieza donde termina el
+    /// anterior, con el plazo y el pago que se envíen (por defecto los mismos), y sus cuotas. El nuevo
+    /// queda ACTUAL y el anterior VENCIDO. Se puede renovar desde Ver Padrón y desde Contratos.
+    /// </summary>
+    [Modulo(13, 5014)]
     [HttpPost("{padronId:int}/renovar")]
-    public async Task<ActionResult> Renovar(int padronId, CancellationToken cancellationToken)
+    public async Task<ActionResult> Renovar(int padronId, [FromBody] RenovarContratoDto? dto, CancellationToken cancellationToken)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
         {
             return error;
         }
 
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value;
+
         try
         {
-            var renovacion = await _padronService.RenovarAsync(usuarioId, empresaId, padronId, cancellationToken);
+            var renovacion = await _padronService.RenovarAsync(usuarioId, empresaId, padronId, dto, usuario, cancellationToken);
             if (renovacion is null)
             {
                 return NotFound(new { message = "Registro no encontrado." });
             }
 
             var mensaje = renovacion.Aviso ?? (renovacion.CuotasGeneradas > 0
-                ? $"Contrato renovado por {renovacion.NumeroMeses} mes(es). Se generaron {renovacion.CuotasGeneradas} cuota(s) por cobrar."
-                : "Contrato renovado. No se generaron cuotas: revise el plazo y el pago mensual del contrato.");
+                ? $"Contrato renovado: el registro generado es {renovacion.Reg}, por {renovacion.NumeroMeses} mes(es). Se generaron {renovacion.CuotasGeneradas} cuota(s) por cobrar."
+                : $"Contrato renovado: el registro generado es {renovacion.Reg}. No se generaron cuotas: revise el plazo y el pago mensual del contrato.");
 
             return Ok(new { id = renovacion.PadronId, renovacion, message = mensaje });
         }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
         }
     }
 

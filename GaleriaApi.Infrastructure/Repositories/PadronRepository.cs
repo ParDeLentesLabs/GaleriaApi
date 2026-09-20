@@ -108,8 +108,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
         // Full WHERE — adds situacion filter for data/count queries
         var where = new StringBuilder(whereBase.ToString());
+        // «SIN» son las fichas sin situación: las hay en los datos de FoxPro y antes no se
+        // podían listar porque un filtro vacío se ignoraba.
         var normalizedSituacion = situacion?.Trim().ToUpperInvariant();
-        if (!string.IsNullOrEmpty(normalizedSituacion))
+        var filtrarSituacion = !string.IsNullOrEmpty(normalizedSituacion);
+        if (normalizedSituacion == "SIN") normalizedSituacion = "";
+        if (filtrarSituacion)
         {
             where.Append(" AND UPPER(ISNULL(p.Situacion, '')) = @Situacion");
         }
@@ -117,7 +121,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         var orderBy = normalizedOrderMode switch
         {
             "INQUILINO" => "ORDER BY ISNULL(i.Nombre, ISNULL(p.Nombre, '')), ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)",
-            "PISO_TIENDA" => "ORDER BY ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, ''), ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)",
+            // Por piso: primero el orden físico del edificio (sótanos, luego 1, 2, 3…).
+            "PISO_TIENDA" => "ORDER BY CASE WHEN p.PisoId IS NULL THEN 1 ELSE 0 END, piso.Numero, ISNULL(CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END, ''), ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)",
             _ => "ORDER BY ISNULL(p.Puesto, ''), ISNULL(p.Reg, 0)"
         };
 
@@ -212,12 +217,21 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             ORDER BY RowNum;
             """;
 
+        // Los pisos salen en orden físico (sótanos primero y luego 1, 2, 3…), no alfabético:
+        // alfabéticamente «Piso 10» caía antes que «Piso 2» y el sótano al final.
         var pisosSql = """
-            SELECT DISTINCT CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre
-            FROM dbo.PadronActivo p WITH (NOLOCK)
-            LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
-            WHERE p.EmpresaId = @EmpresaId
-            ORDER BY CASE WHEN p.PisoId IS NOT NULL THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50))) ELSE NULLIF(p.PisoTexto, '') END;
+            SELECT PisoNombre
+            FROM (
+                SELECT DISTINCT
+                       CASE WHEN p.PisoId IS NOT NULL
+                            THEN COALESCE(NULLIF(piso.Nombre, ''), CAST(piso.Numero AS NVARCHAR(50)))
+                            ELSE NULLIF(p.PisoTexto, '') END AS PisoNombre,
+                       CASE WHEN p.PisoId IS NOT NULL THEN piso.Numero END AS Numero
+                FROM dbo.PadronActivo p WITH (NOLOCK)
+                LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
+                WHERE p.EmpresaId = @EmpresaId
+            ) q
+            ORDER BY CASE WHEN q.Numero IS NULL THEN 1 ELSE 0 END, q.Numero, q.PisoNombre;
             """;
 
         var conteosSql = $"""
@@ -245,7 +259,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
             if (!string.IsNullOrWhiteSpace(piso))
                 command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
-            if (!string.IsNullOrEmpty(normalizedSituacion))
+            if (filtrarSituacion)
                 command.Parameters.AddWithValue("@Situacion", normalizedSituacion);
 
             var countResult = await command.ExecuteScalarAsync(cancellationToken);
@@ -262,7 +276,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 command.Parameters.AddWithValue("@Busqueda", $"%{busqueda.Trim().ToUpperInvariant()}%");
             if (!string.IsNullOrWhiteSpace(piso))
                 command.Parameters.AddWithValue("@Piso", piso.Trim().ToUpperInvariant());
-            if (!string.IsNullOrEmpty(normalizedSituacion))
+            if (filtrarSituacion)
                 command.Parameters.AddWithValue("@Situacion", normalizedSituacion);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -685,170 +699,225 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return rows > 0;
     }
 
-    public async Task<RenovacionContrato?> RenovarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Renueva un contrato (FoxPro padron_x, RENOVAR): crea el contrato nuevo con su propio Reg,
+    /// empezando donde termina el anterior, con el plazo y el pago acordados (por defecto los del
+    /// anterior). El nuevo queda ACTUAL y el anterior VENCIDO: las generaciones del mes
+    /// (mantenimiento, energía, deudas varias) cobran al contrato vigente, y antes le seguían
+    /// cobrando al anterior porque el nuevo nacía sin situación. El anterior sigue activo para poder
+    /// cobrarle lo que deba. Todo o nada, junto con el registro de la renovación.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">El contrato ya se renovó, está de baja o no es el último de la tienda.</exception>
+    /// <exception cref="ArgumentException">Plazo o pago inválidos.</exception>
+    public async Task<RenovacionRealizada?> RenovarAsync(
+        int empresaId, int padronId, RenovacionSolicitud solicitud, CancellationToken cancellationToken = default)
     {
-        const string sql = """
-            -- NEXT VALUE FOR no se puede usar dentro de una subconsulta (restriccion de
-            -- SQL Server): con el SELECT envolvente la renovacion fallaba con error 500.
-            DECLARE @NewReg int = NEXT VALUE FOR dbo.PadronRegSeq;
-
-            INSERT INTO dbo.Padron (
-                Puesto,
-                PisoId,
-                Nombre,
-                DNI,
-                RUC,
-                Direccion,
-                Telefono,
-                Celular,
-                Email,
-                Observaciones,
-                MontoAlquiler,
-                Metraje,
-                FechaInicio,
-                FechaFin,
-                NumeroCarnet,
-                Situacion,
-                Estado,
-                EmpresaId,
-                FechaCreacion,
-                FechaModificacion,
-                Reg,
-                NumeroPartida,
-                RepresentanteLegal,
-                Fax,
-                Orden,
-                OrdenPuesto,
-                MontoTotal,
-                MontoBase,
-                MontoArbitrios,
-                PagoMensual,
-                Arbitrio,
-                Varios,
-                Diferencia,
-                NumeroMeses,
-                FechaInicioMes,
-                Mes,
-                Anno,
-                Luz,
-                LecturaAnterior,
-                LecturaActual,
-                Consumo,
-                MarcaLuz,
-                ReciboLuz,
-                LecturaAnterior1,
-                LecturaActual1,
-                ConsumoAgua,
-                CargoFijo,
-                Redondeo,
-                TotalFactura,
-                CancelaAlquiler,
-                CancelaMantenimiento,
-                Marca,
-                Activo,
-                Moneda,
-                Libre,
-                Upe,
-                Observaciones1,
-                PisoTexto,
-                TiendaId,
-                EstadoContrato
-            )
-            SELECT
-                p.Puesto,
-                p.PisoId,
-                p.Nombre,
-                p.DNI,
-                p.RUC,
-                p.Direccion,
-                p.Telefono,
-                p.Celular,
-                p.Email,
-                '' AS Observaciones,
-                0 AS MontoAlquiler,
-                p.Metraje,
-                p.FechaFin AS FechaInicio,
-                DATEADD(month, CAST(COALESCE(p.NumeroMeses, 0) AS int), p.FechaFin) AS FechaFin,
-                p.NumeroCarnet,
-                '' AS Situacion,
-                p.Estado,
-                p.EmpresaId,
-                SYSDATETIME() AS FechaCreacion,
-                NULL AS FechaModificacion,
-                @NewReg AS Reg,
-                p.NumeroPartida,
-                p.RepresentanteLegal,
-                p.Fax,
-                p.Orden,
-                p.OrdenPuesto,
-                p.MontoTotal,
-                p.MontoBase,
-                p.MontoArbitrios,
-                p.PagoMensual,
-                0 AS Arbitrio,
-                0 AS Varios,
-                0 AS Diferencia,
-                p.NumeroMeses,
-                p.FechaInicioMes,
-                '' AS Mes,
-                0 AS Anno,
-                0 AS Luz,
-                0 AS LecturaAnterior,
-                0 AS LecturaActual,
-                0 AS Consumo,
-                '' AS MarcaLuz,
-                '' AS ReciboLuz,
-                0 AS LecturaAnterior1,
-                0 AS LecturaActual1,
-                0 AS ConsumoAgua,
-                0 AS CargoFijo,
-                p.Redondeo,
-                p.TotalFactura,
-                'PENDIENTE' AS CancelaAlquiler,
-                'PENDIENTE' AS CancelaMantenimiento,
-                '' AS Marca,
-                '' AS Activo,
-                p.Moneda,
-                '' AS Libre,
-                p.Upe,
-                '' AS Observaciones1,
-                p.PisoTexto,
-                p.TiendaId,
-                'ACTIVO' AS EstadoContrato
-            FROM dbo.PadronActivo p
-            WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
-
-            DECLARE @NewId int = CAST(SCOPE_IDENTITY() AS int);
-
-            SELECT PadronId, Puesto, Reg, PisoTexto, PagoMensual, Moneda,
-                   FechaInicio, FechaFin, NumeroMeses
-            FROM dbo.Padron
-            WHERE PadronId = @NewId;
-            """;
-
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
 
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@PadronId", padronId);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        try
         {
-            return null;
-        }
+            // 1. El contrato a renovar, bloqueado para que dos renovaciones a la vez no lo dupliquen.
+            string puesto, nombre;
+            int? regAnterior;
+            string? activo, monedaAnterior;
+            DateTime? inicioAnterior, finAnterior;
+            int mesesAnterior;
+            decimal pagoAnterior;
+            await using (var cmd = new SqlCommand("""
+                SELECT LTRIM(RTRIM(Puesto)), Reg, NULLIF(LTRIM(RTRIM(Activo)), ''), LTRIM(RTRIM(ISNULL(Nombre, ''))),
+                       FechaInicio, FechaFin, CAST(ISNULL(NumeroMeses, 0) AS int),
+                       CAST(ISNULL(PagoMensual, 0) AS decimal(18,2)), NULLIF(LTRIM(RTRIM(Moneda)), '')
+                FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
+                WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId AND BorradoLogico = 0;
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken))
+                {
+                    return null;
+                }
 
-        return new RenovacionContrato(
-            PadronId:     reader.GetInt32(0),
-            Puesto:       reader.IsDBNull(1) ? string.Empty : reader.GetString(1).Trim(),
-            Reg:          reader.IsDBNull(2) ? null : reader.GetInt32(2),
-            Piso:         reader.IsDBNull(3) ? null : reader.GetString(3).Trim(),
-            PagoMensual:  reader.IsDBNull(4) ? 0m : reader.GetDecimal(4),
-            Moneda:       reader.IsDBNull(5) ? "SOLES" : reader.GetString(5).Trim(),
-            FechaInicio:  reader.IsDBNull(6) ? DateTime.Today : reader.GetDateTime(6),
-            FechaFin:     reader.IsDBNull(7) ? DateTime.Today : reader.GetDateTime(7),
-            NumeroMeses:  reader.IsDBNull(8) ? 0 : (int)reader.GetDecimal(8));
+                puesto = r.GetString(0);
+                regAnterior = r.IsDBNull(1) ? null : r.GetInt32(1);
+                activo = r.IsDBNull(2) ? null : r.GetString(2);
+                nombre = r.GetString(3);
+                inicioAnterior = r.IsDBNull(4) ? null : r.GetDateTime(4);
+                finAnterior = r.IsDBNull(5) ? null : r.GetDateTime(5);
+                mesesAnterior = r.GetInt32(6);
+                pagoAnterior = r.GetDecimal(7);
+                monedaAnterior = r.IsDBNull(8) ? null : r.GetString(8);
+            }
+
+            if (string.Equals(activo, "N", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("El contrato está dado de baja: no se puede renovar.");
+            }
+
+            if (string.Equals(nombre, "LIBRE", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("La tienda está libre: registre un contrato nuevo en lugar de renovar.");
+            }
+
+            var inicio = (solicitud.FechaInicio ?? finAnterior ?? Domain.Services.HoraPeru.Hoy()).Date;
+            var meses = solicitud.NumeroMeses ?? mesesAnterior;
+            var pago = solicitud.PagoMensual ?? pagoAnterior;
+            var moneda = string.IsNullOrWhiteSpace(solicitud.Moneda) ? monedaAnterior : solicitud.Moneda.Trim();
+            if (meses is < 1 or > 120)
+            {
+                throw new ArgumentException("Indique el plazo de la renovación: entre 1 y 120 meses.");
+            }
+
+            if (pago <= 0m || pago > 999_999.99m)
+            {
+                throw new ArgumentException("Indique el pago mensual de la renovación.");
+            }
+
+            var fin = inicio.AddMonths(meses);
+
+            // 2. Una renovación por contrato: renovarlo otra vez dejaría dos contratos para el mismo período.
+            await using (var cmd = new SqlCommand("""
+                SELECT TOP 1 cr.RegNuevo
+                FROM dbo.ContratoRenovacion cr
+                JOIN dbo.Padron p ON p.PadronId = cr.PadronNuevoId AND p.BorradoLogico = 0
+                WHERE cr.EmpresaId = @EmpresaId AND cr.PadronAnteriorId = @PadronId
+                ORDER BY cr.ContratoRenovacionId DESC;
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                var regNuevo = await cmd.ExecuteScalarAsync(cancellationToken);
+                if (regNuevo is not null && regNuevo is not DBNull)
+                {
+                    throw new InvalidOperationException($"Este contrato ya se renovó: el contrato nuevo es el Reg {regNuevo}.");
+                }
+            }
+
+            // 3. Solo se renueva el último contrato de la tienda.
+            await using (var cmd = new SqlCommand("""
+                SELECT TOP 1 Reg, FechaInicio
+                FROM dbo.Padron
+                WHERE EmpresaId = @EmpresaId
+                  AND BorradoLogico = 0
+                  AND ISNULL(Activo, '') <> 'N'
+                  AND LTRIM(RTRIM(Puesto)) = @Puesto
+                  AND PadronId <> @PadronId
+                  AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
+                  AND FechaInicio > @InicioAnterior
+                ORDER BY FechaInicio DESC;
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@Puesto", puesto);
+                cmd.Parameters.AddWithValue("@InicioAnterior", (object?)inicioAnterior ?? DateTime.MinValue.AddYears(1800));
+                await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (await r.ReadAsync(cancellationToken))
+                {
+                    var reg = r.IsDBNull(0) ? "sin Reg" : r.GetInt32(0).ToString();
+                    var desde = r.IsDBNull(1) ? string.Empty : $" que empieza el {r.GetDateTime(1):dd/MM/yyyy}";
+                    throw new InvalidOperationException(
+                        $"La tienda {puesto} ya tiene un contrato más reciente{desde} (Reg {reg}): renueve ese contrato.");
+                }
+            }
+
+            // 4. El contrato nuevo: copia del anterior con su propio Reg, ACTUAL y con el plazo acordado.
+            const string insertSql = """
+                -- NEXT VALUE FOR no se puede usar dentro de una subconsulta (restriccion de
+                -- SQL Server): con el SELECT envolvente la renovacion fallaba con error 500.
+                DECLARE @NewReg int = NEXT VALUE FOR dbo.PadronRegSeq;
+
+                INSERT INTO dbo.Padron (
+                    Puesto, PisoId, Nombre, DNI, RUC, Direccion, Telefono, Celular, Email, Observaciones,
+                    MontoAlquiler, Metraje, FechaInicio, FechaFin, NumeroCarnet, Situacion, Estado, EmpresaId,
+                    FechaCreacion, FechaModificacion, Reg, NumeroPartida, RepresentanteLegal, Fax, Orden,
+                    OrdenPuesto, MontoTotal, MontoBase, MontoArbitrios, PagoMensual, Arbitrio, Varios,
+                    Diferencia, NumeroMeses, FechaInicioMes, Mes, Anno, Luz, LecturaAnterior, LecturaActual,
+                    Consumo, MarcaLuz, ReciboLuz, LecturaAnterior1, LecturaActual1, ConsumoAgua, CargoFijo,
+                    Redondeo, TotalFactura, CancelaAlquiler, CancelaMantenimiento, Marca, Activo, Moneda,
+                    Libre, Upe, Observaciones1, PisoTexto, TiendaId, InquilinoId, EstadoContrato
+                )
+                SELECT
+                    p.Puesto, p.PisoId, p.Nombre, p.DNI, p.RUC, p.Direccion, p.Telefono, p.Celular, p.Email, '',
+                    0, p.Metraje, @Inicio, @Fin, p.NumeroCarnet, 'ACTUAL', p.Estado, p.EmpresaId,
+                    SYSDATETIME(), NULL, @NewReg, p.NumeroPartida, p.RepresentanteLegal, p.Fax, p.Orden,
+                    p.OrdenPuesto, p.MontoTotal, p.MontoBase, p.MontoArbitrios, @Pago, 0, 0,
+                    0, @Meses, p.FechaInicioMes, '', 0, 0, 0, 0,
+                    0, '', '', 0, 0, 0, 0,
+                    p.Redondeo, p.TotalFactura, 'PENDIENTE', 'PENDIENTE', '', 'S', @Moneda,
+                    '', p.Upe, '', p.PisoTexto, p.TiendaId, p.InquilinoId, 'ACTIVO'
+                FROM dbo.Padron p
+                WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
+
+                DECLARE @NewId int = CAST(SCOPE_IDENTITY() AS int);
+
+                -- El anterior termina: queda VENCIDO pero activo, para cobrarle lo que deba.
+                UPDATE dbo.Padron
+                SET Situacion = 'VENCIDO',
+                    EstadoContrato = 'VENCIDO',
+                    FechaModificacion = SYSDATETIME()
+                WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+
+                INSERT INTO dbo.ContratoRenovacion
+                    (EmpresaId, PadronAnteriorId, RegAnterior, PadronNuevoId, RegNuevo, Tienda,
+                     FechaInicio, FechaFin, NumeroMeses, PagoMensual, Moneda, Usuario)
+                VALUES
+                    (@EmpresaId, @PadronId, @RegAnterior, @NewId, @NewReg, @Puesto,
+                     @Inicio, @Fin, @Meses, @Pago, @Moneda, @Usuario);
+
+                SELECT PadronId, Puesto, Reg, PisoTexto, PagoMensual, Moneda,
+                       FechaInicio, FechaFin, NumeroMeses
+                FROM dbo.Padron
+                WHERE PadronId = @NewId;
+                """;
+
+            RenovacionContrato nuevo;
+            await using (var cmd = new SqlCommand(insertSql, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@Puesto", puesto);
+                cmd.Parameters.AddWithValue("@RegAnterior", (object?)regAnterior ?? DBNull.Value);
+                cmd.Parameters.Add("@Inicio", System.Data.SqlDbType.DateTime2).Value = inicio;
+                cmd.Parameters.Add("@Fin", System.Data.SqlDbType.DateTime2).Value = fin;
+                cmd.Parameters.AddWithValue("@Meses", meses);
+                cmd.Parameters.AddWithValue("@Pago", pago);
+                cmd.Parameters.AddWithValue("@Moneda", (object?)moneda ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Usuario", (object?)solicitud.Usuario ?? DBNull.Value);
+
+                await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException("No se pudo crear el contrato renovado.");
+                }
+
+                nuevo = new RenovacionContrato(
+                    PadronId:     r.GetInt32(0),
+                    Puesto:       r.IsDBNull(1) ? string.Empty : r.GetString(1).Trim(),
+                    Reg:          r.IsDBNull(2) ? null : r.GetInt32(2),
+                    Piso:         r.IsDBNull(3) ? null : r.GetString(3).Trim(),
+                    PagoMensual:  r.IsDBNull(4) ? 0m : r.GetDecimal(4),
+                    Moneda:       r.IsDBNull(5) ? "SOLES" : r.GetString(5).Trim(),
+                    FechaInicio:  r.IsDBNull(6) ? inicio : r.GetDateTime(6),
+                    FechaFin:     r.IsDBNull(7) ? fin : r.GetDateTime(7),
+                    NumeroMeses:  r.IsDBNull(8) ? meses : (int)r.GetDecimal(8));
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return new RenovacionRealizada(nuevo, padronId, regAnterior);
+        }
+        catch
+        {
+            if (tx.Connection is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+            }
+            throw;
+        }
     }
 
     public async Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)

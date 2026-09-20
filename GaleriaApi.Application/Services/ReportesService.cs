@@ -42,6 +42,14 @@ public sealed class ReportesService : IReportesService
         return await _repo.ObtenerRecibosAnuladosAsync(empresaId, desde, hasta, ct);
     }
 
+    public async Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
+        int empresaId, int anio, string? grupo, CancellationToken ct = default)
+        => await _repo.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct);
+
+    public async Task<IReadOnlyList<VencimientoAlquilerDto>> ObtenerVencimientosAlquilerAsync(
+        int empresaId, int dias, bool incluirPagados, CancellationToken ct = default)
+        => await _repo.ObtenerVencimientosAlquilerAsync(empresaId, Math.Clamp(dias, 1, 365), incluirPagados, ct);
+
     public async Task<IReadOnlyList<FechaVencimientoDto>> ObtenerFechasVencimientoAsync(
         int empresaId, int? diasAnticipacion, bool soloProximos, CancellationToken ct = default)
         => await _repo.ObtenerFechasVencimientoAsync(empresaId, diasAnticipacion, soloProximos, ct);

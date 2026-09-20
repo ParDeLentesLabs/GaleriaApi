@@ -1,0 +1,157 @@
+using Microsoft.Data.SqlClient;
+
+namespace GaleriaApi.Infrastructure.Repositories;
+
+/// <summary>
+/// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos)
+/// y aplica el ensanche de columnas de la 028. Las usan Renovar, el historial del cliente y el
+/// memorándum, así que cualquiera de ellos deja el esquema listo aunque las migraciones todavía
+/// no se hayan corrido.
+/// </summary>
+internal static class EsquemaFase2
+{
+    private static volatile bool _listo;
+    private static readonly SemaphoreSlim Candado = new(1, 1);
+
+    private const string SqlContratoRenovacion = """
+        CREATE TABLE dbo.ContratoRenovacion (
+            ContratoRenovacionId int IDENTITY(1,1) NOT NULL CONSTRAINT PK_ContratoRenovacion PRIMARY KEY,
+            EmpresaId        int            NOT NULL,
+            PadronAnteriorId int            NOT NULL,
+            RegAnterior      int            NULL,
+            PadronNuevoId    int            NOT NULL,
+            RegNuevo         int            NULL,
+            Tienda           nvarchar(40)   NOT NULL,
+            FechaInicio      date           NULL,
+            FechaFin         date           NULL,
+            NumeroMeses      int            NOT NULL,
+            PagoMensual      decimal(18,2)  NOT NULL,
+            Moneda           nvarchar(20)   NULL,
+            Usuario          nvarchar(100)  NULL,
+            FechaRegistro    datetime2(0)   NOT NULL CONSTRAINT DF_ContratoRenovacion_Fecha DEFAULT SYSUTCDATETIME()
+        );
+        """;
+
+    private const string SqlMemorandumEmision = """
+        CREATE TABLE dbo.MemorandumEmision (
+            MemorandumEmisionId int IDENTITY(1,1) NOT NULL CONSTRAINT PK_MemorandumEmision PRIMARY KEY,
+            EmpresaId        int            NOT NULL,
+            Tipo             nvarchar(20)   NOT NULL,
+            Anio             int            NOT NULL,
+            Numero           nvarchar(30)   NOT NULL,
+            Fecha            date           NOT NULL,
+            Periodo          nvarchar(40)   NULL,
+            Criterio         nvarchar(400)  NULL,
+            Nota             nvarchar(1000) NULL,
+            Cartas           int            NOT NULL,
+            TotalSoles       decimal(18,2)  NOT NULL,
+            TotalDolares     decimal(18,2)  NOT NULL,
+            Contenido        nvarchar(max)  NOT NULL,
+            Usuario          nvarchar(100)  NULL,
+            FechaRegistro    datetime2(0)   NOT NULL CONSTRAINT DF_MemorandumEmision_Fecha DEFAULT SYSUTCDATETIME()
+        );
+        """;
+
+    private const string SqlMemorandumCarta = """
+        CREATE TABLE dbo.MemorandumCarta (
+            MemorandumCartaId   int IDENTITY(1,1) NOT NULL CONSTRAINT PK_MemorandumCarta PRIMARY KEY,
+            MemorandumEmisionId int            NOT NULL
+                CONSTRAINT FK_MemorandumCarta_Emision REFERENCES dbo.MemorandumEmision (MemorandumEmisionId),
+            EmpresaId           int            NOT NULL,
+            Clave               nvarchar(120)  NOT NULL,
+            Nombre              nvarchar(200)  NULL,
+            Tiendas             nvarchar(400)  NULL,
+            Regs                nvarchar(400)  NULL,
+            TotalSoles          decimal(18,2)  NOT NULL,
+            TotalDolares        decimal(18,2)  NOT NULL
+        );
+        """;
+
+    private static readonly string[] SqlAjustes =
+    [
+        """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ContratoRenovacion_Anterior'
+                                                   AND object_id = OBJECT_ID('dbo.ContratoRenovacion'))
+            CREATE INDEX IX_ContratoRenovacion_Anterior ON dbo.ContratoRenovacion (EmpresaId, PadronAnteriorId);
+        """,
+        """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ContratoRenovacion_Nuevo'
+                                                   AND object_id = OBJECT_ID('dbo.ContratoRenovacion'))
+            CREATE INDEX IX_ContratoRenovacion_Nuevo ON dbo.ContratoRenovacion (EmpresaId, PadronNuevoId);
+        """,
+        """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemorandumEmision_Numero'
+                                                   AND object_id = OBJECT_ID('dbo.MemorandumEmision'))
+            CREATE INDEX IX_MemorandumEmision_Numero ON dbo.MemorandumEmision (EmpresaId, Tipo, Anio, Numero);
+        """,
+        """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemorandumCarta_Clave'
+                                                   AND object_id = OBJECT_ID('dbo.MemorandumCarta'))
+            CREATE INDEX IX_MemorandumCarta_Clave ON dbo.MemorandumCarta (EmpresaId, Clave);
+        """,
+        // Migración 028: el documento del inquilino puede ser un carné de extranjería o uno de
+        // los documentos cortos de FoxPro; estas dos columnas se quedaron cortas y truncaban.
+        """
+        IF EXISTS (SELECT 1 FROM sys.columns
+                   WHERE object_id = OBJECT_ID('dbo.CtaCte') AND name = 'DNI' AND max_length < 30)
+            ALTER TABLE dbo.CtaCte ALTER COLUMN DNI nvarchar(15) NULL;
+        """,
+        """
+        IF EXISTS (SELECT 1 FROM sys.columns
+                   WHERE object_id = OBJECT_ID('dbo.Movimiento') AND name = 'DNI' AND max_length < 30)
+            ALTER TABLE dbo.Movimiento ALTER COLUMN DNI nvarchar(15) NULL;
+        """,
+    ];
+
+    /// <summary>Deja el esquema listo. Va fuera de cualquier transacción.</summary>
+    public static async Task AsegurarAsync(SqlConnection conn, CancellationToken ct)
+    {
+        if (_listo) return;
+
+        await Candado.WaitAsync(ct);
+        try
+        {
+            if (_listo) return;
+
+            // Cada tabla en su propio lote: SQL Server compila el lote entero y la hija fallaría
+            // al ver una referencia a la tabla madre que todavía no existe.
+            if (!await ExisteTablaAsync(conn, "dbo.ContratoRenovacion", ct))
+                await EjecutarAsync(conn, SqlContratoRenovacion, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.MemorandumEmision", ct))
+                await EjecutarAsync(conn, SqlMemorandumEmision, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.MemorandumCarta", ct))
+                await EjecutarAsync(conn, SqlMemorandumCarta, ct);
+
+            foreach (var sql in SqlAjustes)
+                await EjecutarAsync(conn, sql, ct);
+
+            _listo = true;
+        }
+        finally
+        {
+            Candado.Release();
+        }
+    }
+
+    private static async Task<bool> ExisteTablaAsync(SqlConnection conn, string tabla, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(
+            "SELECT CASE WHEN OBJECT_ID(@Tabla, 'U') IS NULL THEN 0 ELSE 1 END;", conn);
+        cmd.Parameters.AddWithValue("@Tabla", tabla);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
+    }
+
+    private static async Task EjecutarAsync(SqlConnection conn, string sql, CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 60 };
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        // 2714: el objeto ya existe; 1913: el índice ya existe. Pasa si dos instancias de la API
+        // crean el esquema a la vez, y no es un error.
+        catch (SqlException ex) when (ex.Number is 2714 or 1913)
+        {
+        }
+    }
+}

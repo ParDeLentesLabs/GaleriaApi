@@ -109,15 +109,23 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.EliminarAsync(empresaId, padronId, cancellationToken);
     }
 
-    public async Task<RenovacionResultadoDto?> RenovarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
+    public async Task<RenovacionResultadoDto?> RenovarAsync(
+        int usuarioId, int empresaId, int padronId, RenovarContratoDto? dto, string? usuario,
+        CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
-        var contrato = await _padronRepository.RenovarAsync(empresaId, padronId, cancellationToken);
-        if (contrato is null)
+        var renovacion = await _padronRepository.RenovarAsync(
+            empresaId,
+            padronId,
+            new RenovacionSolicitud(dto?.NumeroMeses, dto?.PagoMensual, dto?.Moneda, dto?.FechaInicio, usuario),
+            cancellationToken);
+        if (renovacion is null)
         {
             return null;
         }
+
+        var contrato = renovacion.Nuevo;
 
         // Renovar solo creaba el contrato: el inquilino quedaba con el plazo ampliado pero
         // sin deuda, asi que en Cobranzas no habia nada que cobrarle. Se generan las cuotas
@@ -145,6 +153,9 @@ public sealed class PadronService : IPadronService
         {
             PadronId        = contrato.PadronId,
             Reg             = contrato.Reg,
+            Tienda          = contrato.Puesto,
+            PadronAnteriorId = renovacion.PadronAnteriorId,
+            RegAnterior     = renovacion.RegAnterior,
             FechaInicio     = contrato.FechaInicio,
             FechaFin        = contrato.FechaFin,
             NumeroMeses     = contrato.NumeroMeses,

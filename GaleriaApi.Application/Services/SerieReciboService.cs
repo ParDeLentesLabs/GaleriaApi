@@ -62,5 +62,6 @@ public sealed class SerieReciboService : ISerieReciboService
         NumeroActual  = e.NumeroActual,
         Activa        = e.Activa,
         FechaCreacion = e.FechaCreacion,
+        ProximoNumero = e.ProximoNumero,
     };
 }
