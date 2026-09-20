@@ -76,6 +76,28 @@ public sealed class ReportesController : ControllerBase
         return Ok(await _service.ObtenerFechasVencimientoAsync(empresaId, diasAnticipacion, soloProximos, ct));
     }
 
+    /// <summary>Egresos del año agrupados por concepto (como el acumulado de FoxPro).</summary>
+    [HttpGet("acumulado-egresos/conceptos")]
+    public async Task<ActionResult<IReadOnlyList<AcumuladoConceptoDto>>> AcumuladoEgresosConceptos(
+        [FromQuery] int anio,
+        [FromQuery] string? grupo = null,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct));
+    }
+
+    /// <summary>Vencimientos mensuales de alquiler («ALQUILERES» de FoxPro).</summary>
+    [HttpGet("vencimientos-alquiler")]
+    public async Task<ActionResult<IReadOnlyList<VencimientoAlquilerDto>>> VencimientosAlquiler(
+        [FromQuery] int dias = 30,
+        [FromQuery] bool incluirPagados = false,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerVencimientosAlquilerAsync(empresaId, dias, incluirPagados, ct));
+    }
+
     /// <summary>Detallado de gastos (egresos).</summary>
     [HttpGet("detalle-gastos")]
     public async Task<ActionResult<IReadOnlyList<DetalleGastoDto>>> DetalleGastos(

@@ -14,3 +14,20 @@ public sealed record RenovacionContrato(
     DateTime FechaInicio,
     DateTime FechaFin,
     int NumeroMeses);
+
+/// <summary>
+/// Lo que se acuerda al renovar. Lo que no se indique se toma del contrato anterior, como FoxPro:
+/// mismo plazo y mismo pago, empezando el día en que termina el anterior.
+/// </summary>
+public sealed record RenovacionSolicitud(
+    int? NumeroMeses,
+    decimal? PagoMensual,
+    string? Moneda,
+    DateTime? FechaInicio,
+    string? Usuario);
+
+/// <summary>El contrato nuevo y el que se renovó.</summary>
+public sealed record RenovacionRealizada(
+    RenovacionContrato Nuevo,
+    int PadronAnteriorId,
+    int? RegAnterior);

@@ -23,4 +23,14 @@ public static class ConceptosEquivalentes
         var grupo = Grupos.FirstOrDefault(g => g.Contains(cod));
         return grupo is null ? [cod] : [cod, .. grupo.Where(c => c != cod)];
     }
+
+    /// <summary>
+    /// El código con el que se agrupan los equivalentes: E006 para VA002 y E004 para LUZ. Así el
+    /// cuadro del mes suma en una sola columna el mantenimiento generado con uno u otro código.
+    /// </summary>
+    public static string Canonico(string? codigo)
+    {
+        var cod = (codigo ?? string.Empty).Trim().ToUpperInvariant();
+        return Grupos.FirstOrDefault(g => g.Contains(cod))?[0] ?? cod;
+    }
 }

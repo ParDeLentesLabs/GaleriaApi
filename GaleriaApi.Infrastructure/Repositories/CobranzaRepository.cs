@@ -327,8 +327,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
     /// <para>· Cuotas web pendientes, menos lo ya pagado a cuenta de cada una.</para>
     /// <para>· Cargos heredados de CtaCte sin cuota espejo, menos lo cobrado que no quedó
     /// aplicado a ninguna cuota (eso es lo que los amortiza).</para>
-    /// <para>· En contratos viejos sin cuotas manda, si es mayor, el saldo de
-    /// dbo.SituacionActual: es lo único que la pantalla de cobro conoce de ellos.</para>
+    /// <para>· En contratos de alquiler antiguos, sin cuotas, manda si es mayor el saldo de la
+    /// Situación Actual de FoxPro: meses × mensual del padrón menos los recibos de alquiler del
+    /// contrato. Antes se tomaba dbo.SituacionActual, que casi nunca se actualizaba y mezclaba el
+    /// alquiler con el mantenimiento.</para>
     /// </summary>
     private static async Task<decimal> ObtenerDeudaContratoAsync(
         SqlConnection connection,
@@ -396,16 +398,22 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                           AND UPPER(LTRIM(RTRIM(ISNULL(r.Grupo,'')))) = @Grupo
                           AND r.Op = 'I' AND r.Serie IS NOT NULL AND ISNULL(r.Estado, 0) = 1
                           AND {string.Format(esDolaresCtaCte, "r", "SOLES")} = @EsDolares), 0) AS PagosLibres,
-                ISNULL((SELECT TOP 1
-                               CASE WHEN @EsAlquiler = 1
-                                    THEN CASE WHEN ISNULL(TotalDolares, 0) > 0
-                                              THEN ISNULL(SaldoDolares, 0)
-                                              ELSE ISNULL(SaldoSoles, 0) END
-                                    ELSE ISNULL(SaldoSoles, 0) END
-                        FROM dbo.SituacionActual
-                        WHERE EmpresaId = @EmpresaId AND Tienda = @Tienda
-                          AND (@Reg IS NULL OR Reg = @Reg OR Reg IS NULL)
-                        ORDER BY CASE WHEN Reg = @Reg THEN 0 ELSE 1 END), 0) AS SaldoLegado;
+                ISNULL((SELECT TOP 1 CAST(ISNULL(p.NumeroMeses, 0) * ISNULL(p.PagoMensual, 0) AS decimal(18,2))
+                        FROM dbo.Padron p
+                        WHERE p.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(p.Puesto)) = @Tienda
+                          AND (@Reg IS NULL OR p.Reg = @Reg)
+                          AND p.BorradoLogico = 0
+                        ORDER BY CASE WHEN p.Reg = @Reg THEN 0 ELSE 1 END, p.Reg DESC), 0) AS TotalContrato,
+                ISNULL((SELECT SUM(CASE WHEN @EsDolares = 1 THEN COALESCE(NULLIF(r.MontoD, 0), r.MontoS, 0)
+                                        ELSE COALESCE(NULLIF(r.MontoS, 0), r.MontoD, 0) END)
+                        FROM dbo.Movimiento r
+                        WHERE r.EmpresaId = @EmpresaId
+                          AND LTRIM(RTRIM(r.Codigo)) = @Tienda
+                          AND (@Reg IS NULL OR r.Reg = @Reg)
+                          AND UPPER(LTRIM(RTRIM(ISNULL(r.Grupo,'')))) = @Grupo
+                          AND r.Op = 'I' AND r.Serie IS NOT NULL AND ISNULL(r.Estado, 0) = 1
+                          AND {string.Format(esDolaresCtaCte, "r", "SOLES")} = @EsDolares), 0) AS PagosContrato;
             """;
 
         await using var cmd = new SqlCommand(sql, connection, transaction);
@@ -422,10 +430,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         var tieneCuotas = r.GetInt32(0) == 1;
         var saldoCuotas = Math.Max(0m, r.GetDecimal(1));
         var heredado    = Math.Max(0m, r.GetDecimal(2) - r.GetDecimal(3));
-        var saldoLegado = r.GetDecimal(4);
+        // Solo el alquiler tiene un total pactado; el mantenimiento heredado son sus cargos de CtaCte.
+        var saldoContrato = esAlquiler ? Math.Max(0m, r.GetDecimal(4) - r.GetDecimal(5)) : 0m;
 
         var deuda = saldoCuotas + heredado;
-        return tieneCuotas ? deuda : Math.Max(deuda, saldoLegado);
+        return tieneCuotas ? deuda : Math.Max(deuda, saldoContrato);
     }
 
     /// <summary>
@@ -533,12 +542,21 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string recibo,
         CancellationToken cancellationToken = default)
     {
+        // Igual que la reimpresión: vale «CO-00068» o solo «68», que es como lo dicta el
+        // inquilino por teléfono y como se escribía en FoxPro.
+        var texto = recibo.Trim();
+        int? soloNumero = texto.Length > 0 && texto.All(char.IsDigit) && int.TryParse(texto, out var n) ? n : null;
+
         const string sql = """
             SELECT TOP 1 MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
                    Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                    FInicio, FFinal, Usuario, Estado, FechaCreacion
             FROM dbo.Movimiento
-            WHERE EmpresaId = @EmpresaId AND Recibo = @Recibo
+            WHERE EmpresaId = @EmpresaId
+              AND (LTRIM(RTRIM(ISNULL(Recibo, ''))) = @Recibo
+                   OR (@Numero IS NOT NULL AND Serie IS NOT NULL
+                       AND TRY_CAST(SUBSTRING(LTRIM(RTRIM(Recibo)),
+                                              CHARINDEX('-', LTRIM(RTRIM(Recibo))) + 1, 20) AS int) = @Numero))
             -- Las cuotas canceladas llevan el numero del recibo que las pago: el recibo real
             -- es el que tiene Serie, y es el que debe devolverse (y anularse).
             ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
@@ -548,7 +566,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         await connection.OpenAsync(cancellationToken);
         await using var command = new SqlCommand(sql, connection);
         command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@Recibo", recibo);
+        command.Parameters.AddWithValue("@Recibo", texto);
+        command.Parameters.AddWithValue("@Numero", (object?)soloNumero ?? DBNull.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? MapMovimiento(reader) : null;
@@ -2315,4 +2334,187 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             throw;
         }
     }
+
+    // ── Reimpresión de recibos ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Recibos de cobranza para reimprimir. Primero el número exacto; si no hay y se escribió solo
+    /// el número (14), los recibos de cualquier serie con ese número (CO-00014, CM-00014).
+    /// </summary>
+    public async Task<IReadOnlyList<ReciboImpresion>> BuscarReciboImpresionAsync(
+        int empresaId,
+        string numero,
+        CancellationToken cancellationToken = default)
+    {
+        var texto = numero.Trim();
+        int? soloNumero = texto.All(char.IsDigit) && int.TryParse(texto, out var n) ? n : null;
+
+        const string sql = """
+            SELECT TOP 20
+                   r.MovimientoId,
+                   LTRIM(RTRIM(r.Recibo)),
+                   r.Fecha,
+                   r.FechaCreacion,
+                   LTRIM(RTRIM(r.Codigo)),
+                   NULLIF(LTRIM(RTRIM(r.Piso)), ''),
+                   NULLIF(LTRIM(RTRIM(r.Afiliado)), ''),
+                   COALESCE(NULLIF(LTRIM(RTRIM(r.DNI)), ''), NULLIF(LTRIM(RTRIM(p.DNI)), '')),
+                   COALESCE(NULLIF(LTRIM(RTRIM(r.RUC)), ''), NULLIF(LTRIM(RTRIM(p.RUC)), '')),
+                   COALESCE(NULLIF(LTRIM(RTRIM(r.RL)), ''), NULLIF(LTRIM(RTRIM(p.RepresentanteLegal)), '')),
+                   UPPER(LTRIM(RTRIM(ISNULL(r.Grupo, '')))),
+                   r.MontoS,
+                   r.MontoD,
+                   r.Moneda,
+                   COALESCE(r.TC, r.T_C),
+                   r.Soles,
+                   NULLIF(LTRIM(RTRIM(r.Obs)), ''),
+                   r.Reg,
+                   COALESCE(r.FInicio, p.FechaInicio),
+                   COALESCE(r.FFinal, p.FechaFin),
+                   CAST(p.NumeroMeses AS int),
+                   p.PagoMensual,
+                   NULLIF(LTRIM(RTRIM(r.Usuario)), ''),
+                   CAST(ISNULL(r.Estado, 0) AS bit),
+                   r.FechaAnu,
+                   (SELECT MAX(pc.Fecha) FROM dbo.PagoCuota pc
+                    WHERE pc.EmpresaId = r.EmpresaId AND pc.ReciboId = r.MovimientoId)
+            FROM dbo.Movimiento r
+            OUTER APPLY (
+                SELECT TOP 1 x.DNI, x.RUC, x.RepresentanteLegal, x.FechaInicio, x.FechaFin, x.NumeroMeses, x.PagoMensual
+                FROM dbo.Padron x
+                WHERE x.EmpresaId = r.EmpresaId
+                  AND x.Reg = r.Reg
+                  AND LTRIM(RTRIM(x.Puesto)) = LTRIM(RTRIM(r.Codigo))
+                ORDER BY x.BorradoLogico, x.PadronId DESC
+            ) p
+            WHERE r.EmpresaId = @EmpresaId
+              AND r.Op = 'I'
+              AND r.Serie IS NOT NULL
+              AND (LTRIM(RTRIM(r.Recibo)) = @Recibo
+                   OR (@Numero IS NOT NULL
+                       AND TRY_CAST(SUBSTRING(LTRIM(RTRIM(r.Recibo)), CHARINDEX('-', LTRIM(RTRIM(r.Recibo))) + 1, 20) AS int) = @Numero))
+            ORDER BY CASE WHEN LTRIM(RTRIM(r.Recibo)) = @Recibo THEN 0 ELSE 1 END, r.Fecha DESC, r.MovimientoId DESC;
+            """;
+
+        var recibos = new List<ReciboImpresion>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(cancellationToken);
+        await AsegurarPagoCuotaAsync(conn, null, cancellationToken);
+
+        await using (var cmd = new SqlCommand(sql, conn))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Recibo", texto);
+            cmd.Parameters.AddWithValue("@Numero", (object?)soloNumero ?? DBNull.Value);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                var moneda = Monedas.Normalizar(r.IsDBNull(13) ? null : r.GetString(13));
+                decimal? montoS = r.IsDBNull(11) ? null : r.GetDecimal(11);
+                decimal? montoD = r.IsDBNull(12) ? null : r.GetDecimal(12);
+                recibos.Add(new ReciboImpresion
+                {
+                    MovimientoId   = r.GetInt32(0),
+                    Recibo         = r.IsDBNull(1) ? string.Empty : r.GetString(1),
+                    Fecha          = r.IsDBNull(2) ? null : r.GetDateTime(2),
+                    // FechaCreacion la puso GETDATE() del servidor, que corre en UTC.
+                    FechaHora      = r.IsDBNull(3) ? null : r.GetDateTime(3) + HoraPeru.Desfase,
+                    Tienda         = r.IsDBNull(4) ? null : r.GetString(4),
+                    Piso           = r.IsDBNull(5) ? null : r.GetString(5),
+                    Inquilino      = r.IsDBNull(6) ? null : r.GetString(6),
+                    Dni            = r.IsDBNull(7) ? null : r.GetString(7),
+                    Ruc            = r.IsDBNull(8) ? null : r.GetString(8),
+                    RepLegal       = r.IsDBNull(9) ? null : r.GetString(9),
+                    Grupo          = r.IsDBNull(10) ? null : r.GetString(10),
+                    Moneda         = moneda,
+                    Monto          = moneda == Monedas.Dolares
+                        ? (montoD is > 0 ? montoD.Value : montoS ?? 0m)
+                        : montoS ?? montoD ?? 0m,
+                    TipoCambio     = r.IsDBNull(14) ? null : r.GetDecimal(14),
+                    Soles          = r.IsDBNull(15) ? null : r.GetDecimal(15),
+                    Obs            = r.IsDBNull(16) ? null : r.GetString(16),
+                    Reg            = r.IsDBNull(17) ? null : r.GetInt32(17),
+                    FInicio        = r.IsDBNull(18) ? null : r.GetDateTime(18),
+                    FFinal         = r.IsDBNull(19) ? null : r.GetDateTime(19),
+                    NMeses         = r.IsDBNull(20) ? null : r.GetInt32(20),
+                    PagoMensual    = r.IsDBNull(21) ? null : r.GetDecimal(21),
+                    Usuario        = r.IsDBNull(22) ? null : r.GetString(22),
+                    Anulado        = !r.GetBoolean(23),
+                    FechaAnulacion = r.IsDBNull(24) ? null : r.GetDateTime(24),
+                    FechaPago      = r.IsDBNull(25) ? null : r.GetDateTime(25),
+                });
+            }
+        }
+
+        // Con el número exacto no se muestran los de otras series.
+        if (recibos.Any(x => string.Equals(x.Recibo, texto, StringComparison.OrdinalIgnoreCase)))
+        {
+            recibos = recibos.Where(x => string.Equals(x.Recibo, texto, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        if (recibos.Count == 0)
+        {
+            return recibos;
+        }
+
+        // Meses que pagó cada recibo (sus cuotas) y la lectura del último: van en el recibo de
+        // mantenimiento («Periodo» y «Lectura Hasta»). Se incluyen los pagos anulados para que un
+        // recibo anulado se reimprima como fue.
+        var ids = string.Join(",", recibos.Select(x => x.MovimientoId));
+        var meses = new Dictionary<int, List<(int Mes, int Anno, DateTime? Hasta)>>();
+        await using (var cmd = new SqlCommand($"""
+            SELECT pc.ReciboId,
+                   TRY_CAST(m.Mes AS int),
+                   m.Anno,
+                   (SELECT MAX(cc.Hasta) FROM dbo.CtaCte cc
+                    WHERE cc.EmpresaId = m.EmpresaId
+                      AND cc.Reg = m.Reg
+                      AND LTRIM(RTRIM(cc.Puesto)) = LTRIM(RTRIM(m.Codigo))
+                      AND cc.Anno = m.Anno
+                      AND TRY_CAST(cc.Mes AS int) = TRY_CAST(m.Mes AS int))
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId
+              AND pc.ReciboId IN ({ids})
+              AND TRY_CAST(m.Mes AS int) IS NOT NULL
+              AND m.Anno IS NOT NULL;
+            """, conn))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                var id = r.GetInt32(0);
+                if (!meses.TryGetValue(id, out var lista))
+                {
+                    meses[id] = lista = [];
+                }
+                lista.Add((r.GetInt32(1), r.GetInt32(2), r.IsDBNull(3) ? null : r.GetDateTime(3)));
+            }
+        }
+
+        foreach (var recibo in recibos)
+        {
+            if (!meses.TryGetValue(recibo.MovimientoId, out var lista) || lista.Count == 0)
+            {
+                continue;
+            }
+
+            var ordenados = lista
+                .GroupBy(x => (x.Anno, x.Mes))
+                .Select(g => (g.Key.Anno, g.Key.Mes, Hasta: g.Max(x => x.Hasta)))
+                .OrderBy(x => x.Anno).ThenBy(x => x.Mes)
+                .ToList();
+            recibo.Periodo = string.Join(", ", ordenados.Select(x => $"{NombresMes[x.Mes - 1]} {x.Anno}"));
+            recibo.LecturaHasta = ordenados.Last().Hasta;
+        }
+
+        return recibos;
+    }
+
+    private static readonly string[] NombresMes =
+    [
+        "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
+        "JULIO", "AGOSTO", "SETIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
+    ];
 }

@@ -181,4 +181,13 @@ public interface ICobranzaRepository
         string recibo,
         string usuario,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Recibos para reimprimir: el número exacto o, si solo se escribió el número, los de
+    /// cualquier serie con ese número. Incluye los anulados (se reimprimen marcados).
+    /// </summary>
+    Task<IReadOnlyList<ReciboImpresion>> BuscarReciboImpresionAsync(
+        int empresaId,
+        string numero,
+        CancellationToken cancellationToken = default);
 }

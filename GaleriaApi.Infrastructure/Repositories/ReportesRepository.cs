@@ -292,7 +292,12 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                    FechaFin                         AS FechaVen,
                    ISNULL(DNI,'')                   AS DNI,
                    ISNULL(Telefono,'')              AS Telefono,
-                   ISNULL(Activo,'S')               AS Activo
+                   ISNULL(Activo,'S')               AS Activo,
+                   Reg                              AS Reg,
+                   FechaInicio                      AS FechaInicio,
+                   NumeroMeses                      AS Meses,
+                   ISNULL(PagoMensual, 0)           AS PagoMensual,
+                   ISNULL(Moneda,'')                AS Moneda
             FROM dbo.PadronActivo
             WHERE EmpresaId = @EmpresaId
               AND FechaFin IS NOT NULL{filtroFecha}
@@ -326,9 +331,109 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                 Estado          = estado,
                 DNI             = r.IsDBNull(r.GetOrdinal("DNI")) ? null : r.GetString(r.GetOrdinal("DNI")),
                 Telefono        = r.IsDBNull(r.GetOrdinal("Telefono")) ? null : r.GetString(r.GetOrdinal("Telefono")),
+                Reg             = r.IsDBNull(r.GetOrdinal("Reg")) ? null : r.GetInt32(r.GetOrdinal("Reg")),
+                FechaInicio     = r.IsDBNull(r.GetOrdinal("FechaInicio")) ? null : r.GetDateTime(r.GetOrdinal("FechaInicio")),
+                Meses           = r.IsDBNull(r.GetOrdinal("Meses")) ? null : Convert.ToInt32(r.GetValue(r.GetOrdinal("Meses"))),
+                PagoMensual     = r.IsDBNull(r.GetOrdinal("PagoMensual")) ? 0 : r.GetDecimal(r.GetOrdinal("PagoMensual")),
+                Moneda          = r.GetString(r.GetOrdinal("Moneda")),
             });
         }
         return list;
+    }
+
+    /// <summary>
+    /// «ALQUILERES» de FoxPro (fecha_ven): las cuotas de alquiler cuyo período vence dentro del
+    /// horizonte elegido, con su importe por moneda. Toma las cuotas de la web (Movimiento) y los
+    /// cargos heredados de CtaCte que todavía no tienen cuota.
+    /// </summary>
+    public async Task<IReadOnlyList<VencimientoAlquilerDto>> ObtenerVencimientosAlquilerAsync(
+        int empresaId, int dias, bool incluirPagados, CancellationToken ct = default)
+    {
+        var hoy = HoraPeru.Hoy();
+        var filtroPagados = incluirPagados ? "" : "\n              AND ISNULL(m.Estado, 0) = 0";
+        var filtroPagadosCc = incluirPagados ? "" : "\n              AND cc.FechaCan IS NULL";
+
+        var sql = $"""
+            SELECT LTRIM(RTRIM(ISNULL(m.Codigo,'')))   AS Tienda,
+                   LTRIM(RTRIM(ISNULL(m.Afiliado,''))) AS Nombre,
+                   m.Reg                               AS Reg,
+                   ISNULL(m.Mes,'')                    AS Mes,
+                   m.Anno                              AS Anno,
+                   ISNULL(m.FFinal, ISNULL(m.FechaVen1, m.Fecha)) AS FechaVen,
+                   CASE WHEN {SqlMontos.EsDolares("m.Moneda")} = 0 THEN {SqlMontos.Cuota("m")} ELSE 0 END AS Soles,
+                   CASE WHEN {SqlMontos.EsDolares("m.Moneda")} = 1 THEN {SqlMontos.Cuota("m")} ELSE 0 END AS Dolares,
+                   CAST(ISNULL(m.Estado, 0) AS int)    AS Pagado
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Op = 'I' AND m.Serie IS NULL AND m.Mes IS NOT NULL
+              AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = 'ALQUILER'
+              AND ISNULL(m.FFinal, ISNULL(m.FechaVen1, m.Fecha)) BETWEEN @Hoy AND @Limite{filtroPagados}
+
+            UNION ALL
+
+            SELECT LTRIM(RTRIM(ISNULL(cc.Puesto,'')))  AS Tienda,
+                   LTRIM(RTRIM(ISNULL(cc.Nombre,'')))  AS Nombre,
+                   cc.Reg                              AS Reg,
+                   ISNULL(cc.Mes,'')                   AS Mes,
+                   cc.Anno                             AS Anno,
+                   ISNULL(cc.FFinal, cc.FechaVen)      AS FechaVen,
+                   CASE WHEN {SqlMontos.EsDolares("cc.Moneda")} = 0 THEN ISNULL(cc.MontoD, 0) ELSE 0 END AS Soles,
+                   CASE WHEN {SqlMontos.EsDolares("cc.Moneda")} = 1 THEN ISNULL(cc.MontoD, 0) ELSE 0 END AS Dolares,
+                   CASE WHEN cc.FechaCan IS NULL THEN 0 ELSE 1 END AS Pagado
+            FROM dbo.CtaCte cc
+            WHERE cc.EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(ISNULL(cc.Grupo,'')))) = 'ALQUILER'
+              AND ISNULL(cc.FFinal, cc.FechaVen) BETWEEN @Hoy AND @Limite{filtroPagadosCc}
+              AND NOT EXISTS (SELECT 1 FROM dbo.Movimiento m2
+                              WHERE m2.EmpresaId = cc.EmpresaId AND m2.Op = 'I' AND m2.Serie IS NULL
+                                AND m2.Codigo = cc.Puesto AND ISNULL(m2.Reg, -1) = ISNULL(cc.Reg, -1)
+                                AND m2.Mes = cc.Mes AND m2.Anno = cc.Anno
+                                AND UPPER(LTRIM(RTRIM(ISNULL(m2.Grupo,'')))) = 'ALQUILER')
+
+            ORDER BY FechaVen, Tienda;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 60 };
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.Add("@Hoy", System.Data.SqlDbType.Date).Value = hoy;
+        cmd.Parameters.Add("@Limite", System.Data.SqlDbType.Date).Value = hoy.AddDays(dias);
+
+        var list = new List<VencimientoAlquilerDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            DateTime? fv = r.IsDBNull(r.GetOrdinal("FechaVen")) ? null : r.GetDateTime(r.GetOrdinal("FechaVen"));
+            var mes = r.GetString(r.GetOrdinal("Mes")).Trim();
+            var anno = r.IsDBNull(r.GetOrdinal("Anno")) ? (int?)null : r.GetInt32(r.GetOrdinal("Anno"));
+            list.Add(new VencimientoAlquilerDto
+            {
+                Tienda = r.GetString(r.GetOrdinal("Tienda")),
+                Nombre = r.GetString(r.GetOrdinal("Nombre")),
+                Reg = r.IsDBNull(r.GetOrdinal("Reg")) ? null : r.GetInt32(r.GetOrdinal("Reg")),
+                Periodo = NombrePeriodo(mes, anno),
+                FechaVencimiento = fv,
+                DiasRestantes = fv.HasValue ? (int)(fv.Value - hoy).TotalDays : 0,
+                Soles = r.GetDecimal(r.GetOrdinal("Soles")),
+                Dolares = r.GetDecimal(r.GetOrdinal("Dolares")),
+                Pagado = r.GetInt32(r.GetOrdinal("Pagado")) == 1,
+            });
+        }
+        return list;
+    }
+
+    private static readonly string[] MesesNombre =
+    [
+        "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
+        "JULIO", "AGOSTO", "SETIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
+    ];
+
+    /// <summary>«09» + 2026 → «SETIEMBRE 2026»; si el mes ya viene con nombre se respeta.</summary>
+    private static string NombrePeriodo(string mes, int? anno)
+    {
+        var texto = int.TryParse(mes, out var n) && n is >= 1 and <= 12 ? MesesNombre[n - 1] : mes;
+        return anno.HasValue ? $"{texto} {anno}".Trim() : texto;
     }
 
     public async Task<IReadOnlyList<DetalleGastoDto>> ObtenerDetalleGastosAsync(
@@ -625,6 +730,53 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
             {
                 Anio         = r.GetInt32(r.GetOrdinal("Anio")),
                 Mes          = r.GetInt32(r.GetOrdinal("Mes")),
+                Grupo        = r.GetString(r.GetOrdinal("Grupo")),
+                TotalSoles   = r.GetDecimal(r.GetOrdinal("TotalSoles")),
+                TotalDolares = r.GetDecimal(r.GetOrdinal("TotalDolares")),
+                Cantidad     = r.GetInt32(r.GetOrdinal("Cantidad")),
+            });
+        return list;
+    }
+
+
+    /// <summary>
+    /// Egresos del año agrupados por concepto, como el «Acumulado de Egresos» de FoxPro, que
+    /// subtotaliza por CONCEPTO: sirve para rendir cuentas de los retiros y de cada gasto fijo.
+    /// </summary>
+    public async Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
+        int empresaId, int anio, string? grupo, CancellationToken ct = default)
+    {
+        var esDol = string.Format(SqlEsDolares, "m");
+        var filtroGrupo = grupo is null ? "" : "\n              AND UPPER(LTRIM(RTRIM(ISNULL(Grupo,'')))) = @Grupo";
+        var sql = $"""
+            SELECT LTRIM(RTRIM(ISNULL(Concepto,'(sin concepto)')))  AS Concepto,
+                   UPPER(LTRIM(RTRIM(ISNULL(Grupo,''))))            AS Grupo,
+                   SUM({string.Format(SqlEgresoSoles, "m", esDol)})   AS TotalSoles,
+                   SUM({string.Format(SqlEgresoDolares, "m", esDol)}) AS TotalDolares,
+                   COUNT(*)                                          AS Cantidad
+            FROM dbo.Movimiento m
+            WHERE EmpresaId = @EmpresaId
+              AND Op IN ('EC','E')
+              AND ISNULL(Estado, 1) <> 0
+              AND FechaAnu IS NULL
+              AND YEAR(Fecha) = @Anio{filtroGrupo}
+            GROUP BY LTRIM(RTRIM(ISNULL(Concepto,'(sin concepto)'))), UPPER(LTRIM(RTRIM(ISNULL(Grupo,''))))
+            ORDER BY SUM({string.Format(SqlEgresoSoles, "m", esDol)}) DESC, Concepto;
+            """;
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Anio", anio);
+        if (grupo is not null) cmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
+
+        var list = new List<AcumuladoConceptoDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            list.Add(new AcumuladoConceptoDto
+            {
+                Concepto     = r.GetString(r.GetOrdinal("Concepto")),
                 Grupo        = r.GetString(r.GetOrdinal("Grupo")),
                 TotalSoles   = r.GetDecimal(r.GetOrdinal("TotalSoles")),
                 TotalDolares = r.GetDecimal(r.GetOrdinal("TotalDolares")),
