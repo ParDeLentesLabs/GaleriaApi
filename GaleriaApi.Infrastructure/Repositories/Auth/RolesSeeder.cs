@@ -22,20 +22,31 @@ public sealed class RolesSeeder : BaseRepository
         _logger = logger;
     }
 
-    /// <summary>Configuracion del sistema: solo el SuperAdmin la ve.</summary>
+    /// <summary>
+    /// Configuracion del sistema: solo el SuperAdmin la ve. La Eliminacion de Recibos
+    /// Generados (17) no es configuracion: en FoxPro la usaba el nivel 1 para corregir lo
+    /// generado por error, asi que la tiene AdminGaleria.
+    /// </summary>
     private static readonly int[] ModulosDeSistema =
-        [15, 11, 12, 16, 21, 14, 17, 45, 46, 47, 4018];
+        [15, 11, 12, 16, 21, 14, 45, 46, 47, 4018];
 
-    /// <summary>Cobros, padron de tiendas y los reportes de caja.</summary>
+    /// <summary>
+    /// El operador, como el nivel 2 de FoxPro (menu444.mpr): padron, lectura manual de luz,
+    /// cobros, egreso de caja, gastos, cta. cte., recibos de mantenimiento, detalle de
+    /// ingresos y fechas de vencimiento. No anula recibos (en FoxPro solo el nivel 1).
+    /// </summary>
     private static readonly int[] ModulosCobranzas =
-        [5, 13, 24, 30, 36, 33, 34, 35, 38, 3013, 4026, 4013, 4017];
+        [5, 13, 18, 24, 30, 31, 32, 33, 35, 38, 3013, 4017];
 
-    /// <summary>Impuestos, gastos y todos los reportes.</summary>
+    /// <summary>
+    /// Impuestos, gastos y todos los reportes. El menu se arma desde las raices: Tipo de
+    /// Cambio (19) necesita su padre Mantenimiento (5) para aparecer.
+    /// </summary>
     private static readonly int[] ModulosContabilidad =
     [
         42, 4020, 4022, 4023, 4021, 4019,
         24, 32, 31, 29,
-        19,
+        5, 19,
         38, 4013, 4017, 39, 41, 3013, 4015, 4014, 40, 4016, 4026, 4027, 4024, 4025,
     ];
 
@@ -72,7 +83,7 @@ public sealed class RolesSeeder : BaseRepository
             foreach (var (nombre, descripcion) in new[]
             {
                 ("AdminGaleria",  "Toda la operacion de sus galerias, sin configuracion del sistema."),
-                ("Cobranzas",     "Cobros, padron de tiendas y reportes de caja."),
+                ("Cobranzas",     "Operador, como el nivel 2 de FoxPro: cobros, egresos y gastos de caja, padron, cta. cte. y lecturas de luz. No anula recibos."),
                 ("Contabilidad",  "Impuestos, gastos y reportes."),
                 ("Lector",        "Consulta y exportacion. No edita ni agrega."),
             })
