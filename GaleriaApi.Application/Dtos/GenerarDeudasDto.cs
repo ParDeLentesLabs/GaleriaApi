@@ -23,7 +23,11 @@ public sealed class DeudaLineaDto
     public DateTime Hasta { get; init; }
 
     [Required]
-    [Range(0.01, double.MaxValue, ErrorMessage = "El importe debe ser mayor a cero.")]
+    // En decimal: double.MaxValue no cabe en un decimal. Límites en cultura invariante para que
+    // «0.01» se lea igual en un servidor con coma decimal.
+    [Range(typeof(decimal), "0.01", "79228162514264337593543950335",
+        ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true,
+        ErrorMessage = "El importe debe ser mayor a cero.")]
     public decimal Importe { get; init; }
 
     [Required]
@@ -54,7 +58,11 @@ public sealed class GenerarDeudasVariasDto
     [Required] [MaxLength(20)]  public string TiendaA         { get; init; } = string.Empty;
     [Required] [Range(1, 12)]   public int    Mes              { get; init; }
     [Required] [Range(2000,2100)] public int  Anno             { get; init; }
-    [Required] [Range(0.01, double.MaxValue)] public decimal Monto { get; init; }
+    [Required]
+    [Range(typeof(decimal), "0.01", "79228162514264337593543950335",
+        ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true,
+        ErrorMessage = "El monto debe ser mayor a cero.")]
+    public decimal Monto { get; init; }
     [Required] [MaxLength(20)]  public string Moneda           { get; init; } = "SOLES";
     [Required]                  public DateTime FechaEmision   { get; init; }
     [Required]                  public DateTime FechaVencimiento { get; init; }
