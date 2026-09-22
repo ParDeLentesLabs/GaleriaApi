@@ -22,4 +22,7 @@ public interface ILocalComercialService
     Task<TiendaDocumentoDto> SubirDocumentoAsync(int usuarioId, int empresaId, int tiendaId, Stream contenido, string nombreOriginal, string contentType, long tamanioBytes, string tipo, CancellationToken ct = default);
     Task<(TiendaDocumentoDto doc, Stream stream)?> ObtenerArchivoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default);
     Task<bool> EliminarDocumentoAsync(int usuarioId, int empresaId, int tiendaId, int docId, CancellationToken ct = default);
+
+    // Validaciones
+    Task<LocalComercialDto?> VerificarCodigoAsync(int usuarioId, int empresaId, string codigo, int? excluirId, CancellationToken ct = default);
 }

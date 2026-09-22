@@ -57,6 +57,29 @@ public sealed class LocalesComercialesController : ControllerBase
         }
     }
 
+    [HttpGet("verificar-codigo")]
+    public async Task<ActionResult<LocalComercialDto?>> VerificarCodigo(
+        [FromQuery] string? codigo,
+        [FromQuery] int? excluirId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(codigo))
+            return Ok(null);
+
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var conflict = await _service.VerificarCodigoAsync(usuarioId, empresaId, codigo, excluirId, cancellationToken);
+            return Ok(conflict);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpGet("{id:int}")]
     public async Task<ActionResult<LocalComercialDto>> GetById(int id, CancellationToken cancellationToken)
     {

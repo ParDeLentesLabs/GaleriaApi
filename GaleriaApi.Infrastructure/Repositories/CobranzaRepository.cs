@@ -1145,7 +1145,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     SELECT TOP 1
                         @EmpresaId,
                         LTRIM(RTRIM(Puesto)),
-                        Reg,
+                        ISNULL(Reg, 0),
                         Nombre,
                         FechaInicio,
                         FechaFin,
