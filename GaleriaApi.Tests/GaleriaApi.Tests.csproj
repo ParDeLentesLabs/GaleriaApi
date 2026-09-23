@@ -24,6 +24,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="Datos\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\GaleriaApi.Api\GaleriaApi.Api.csproj" />
     <ProjectReference Include="..\GaleriaApi.Application\GaleriaApi.Application.csproj" />
     <ProjectReference Include="..\GaleriaApi.Domain\GaleriaApi.Domain.csproj" />

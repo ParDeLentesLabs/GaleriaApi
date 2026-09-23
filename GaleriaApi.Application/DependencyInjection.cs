@@ -28,10 +28,12 @@ public static class DependencyInjection
         services.AddScoped<IGastosService, GastosService>();
         services.AddScoped<IEgresoCajaService, EgresoCajaService>();
         services.AddScoped<ITipoCambioService, TipoCambioService>();
+        services.AddScoped<ITipoCambioDiaService, TipoCambioDiaService>();
         services.AddScoped<IConstanteService, ConstanteService>();
         services.AddScoped<ISerieReciboService, SerieReciboService>();
         services.AddScoped<IReportesService, ReportesService>();
         services.AddScoped<IImpuestosService, ImpuestosService>();
+        services.AddScoped<IInicioService, InicioService>();
         services.AddScoped<IConceptoEgresoService, ConceptoEgresoService>();
         services.AddScoped<IDescuentoService, DescuentoService>();
         services.AddScoped<IConfiguracionGaleriaService, ConfiguracionGaleriaService>();

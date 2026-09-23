@@ -40,11 +40,13 @@ public static class DependencyInjection
         services.AddScoped<IEnergiaRepository, EnergiaRepository>();
         services.AddScoped<IGastosRepository, GastosRepository>();
         services.AddScoped<ITipoCambioRepository, TipoCambioRepository>();
+        services.AddScoped<ITipoCambioDiaRepository, TipoCambioDiaRepository>();
         services.AddScoped<IExternalTipoCambioClient, PeruApiTipoCambioClient>();
         services.AddScoped<IConstanteRepository, ConstanteRepository>();
         services.AddScoped<ISerieReciboRepository, SerieReciboRepository>();
         services.AddScoped<IReportesRepository, ReportesRepository>();
         services.AddScoped<IImpuestosRepository, ImpuestosRepository>();
+        services.AddScoped<IInicioRepository, InicioRepository>();
         services.AddScoped<IConceptoEgresoRepository, ConceptoEgresoRepository>();
         services.AddScoped<IDescuentoRepository, DescuentoRepository>();
         services.AddScoped<ITiendaDocumentoRepository, TiendaDocumentoRepository>();

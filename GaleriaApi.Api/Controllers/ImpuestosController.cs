@@ -41,70 +41,74 @@ public sealed class ImpuestosController : ControllerBase
     }
 
     [HttpPost("periodos")]
-    public async Task<ActionResult<PeriodoImpuestoDto>> CrearPeriodo(
-        [FromBody] CrearPeriodoDto dto, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
+    public Task<ActionResult> CrearPeriodo([FromBody] CrearPeriodoDto dto, CancellationToken ct) =>
+        Ejecutar(async empresaId =>
         {
             var result = await _service.CrearPeriodoAsync(empresaId, dto, ct);
             return CreatedAtAction(nameof(ListarPeriodos), new { }, result);
-        }
-        catch (ArgumentException ex)    { return BadRequest(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
-    }
+        });
+
+    /// <summary>Vencimiento y tipo de cambio del período.</summary>
+    [HttpPut("periodos/{periodoId:int}")]
+    public Task<ActionResult> ActualizarPeriodo(int periodoId, [FromBody] ActualizarPeriodoDto dto, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.ActualizarPeriodoAsync(periodoId, empresaId, dto, ct)));
+
+    /// <summary>Borra un período creado por error (solo si no tiene filas).</summary>
+    [HttpDelete("periodos/{periodoId:int}")]
+    public Task<ActionResult> EliminarPeriodo(int periodoId, CancellationToken ct) =>
+        Ejecutar(async empresaId =>
+        {
+            await _service.EliminarPeriodoAsync(periodoId, empresaId, ct);
+            return NoContent();
+        });
 
     [HttpPost("periodos/{periodoId:int}/cerrar")]
-    public async Task<ActionResult<PeriodoImpuestoDto>> CerrarPeriodo(int periodoId, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
-        {
-            return Ok(await _service.CerrarPeriodoAsync(periodoId, empresaId, ct));
-        }
-        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
-    }
+    public Task<ActionResult> CerrarPeriodo(int periodoId, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.CerrarPeriodoAsync(periodoId, empresaId, ct)));
 
     [HttpPost("periodos/{periodoId:int}/reabrir")]
-    public async Task<ActionResult<PeriodoImpuestoDto>> ReabrirPeriodo(int periodoId, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
-        {
-            return Ok(await _service.ReabrirPeriodoAsync(periodoId, empresaId, ct));
-        }
-        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
-    }
+    public Task<ActionResult> ReabrirPeriodo(int periodoId, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.ReabrirPeriodoAsync(periodoId, empresaId, ct)));
 
-    [HttpPost("periodos/cargar-historicos")]
-    public async Task<ActionResult<CargarHistoricosResultadoDto>> CargarHistoricos(CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        var result = await _service.CargarHistoricosAsync(empresaId, ct);
-        return Ok(result);
-    }
+    // ── Generar impuesto (arren.scx) ──────────────────────────────────────
+    /// <summary>Contratos vigentes con el impuesto calculado con el TC indicado (sin grabar).</summary>
+    [HttpGet("periodos/{periodoId:int}/propuesta")]
+    public Task<ActionResult> Propuesta(int periodoId, [FromQuery] decimal? tipoCambio, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.ObtenerPropuestaAsync(periodoId, empresaId, tipoCambio, ct)));
 
-    // ── Arrendamiento ─────────────────────────────────────────────────────
-    [HttpPost("periodos/{periodoId:int}/generar")]
-    public async Task<ActionResult<ResumenImpuestoPeriodoDto>> GenerarArrendamiento(int periodoId, CancellationToken ct)
-    {
-        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        try
-        {
-            return Ok(await _service.GenerarArrendamientoAsync(periodoId, empresaId, ct));
-        }
-        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
-    }
+    /// <summary>Graba los contratos marcados como la declaración del período.</summary>
+    [HttpPost("periodos/{periodoId:int}/grabar")]
+    public Task<ActionResult> Grabar(int periodoId, [FromBody] GrabarImpuestoDto dto, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.GrabarAsync(periodoId, empresaId, dto, ct)));
 
     [HttpGet("periodos/{periodoId:int}/resumen")]
-    public async Task<ActionResult<ResumenImpuestoPeriodoDto>> ObtenerResumen(int periodoId, CancellationToken ct)
+    public Task<ActionResult> ObtenerResumen(int periodoId, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.ObtenerResumenPeriodoAsync(periodoId, empresaId, ct)));
+
+    // ── Datos de SUNAT (cuadro2.scx) ──────────────────────────────────────
+    [HttpPut("periodos/{periodoId:int}/sunat")]
+    public Task<ActionResult> GuardarSunat(int periodoId, [FromBody] GuardarSunatDto dto, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.GuardarSunatAsync(periodoId, empresaId, dto, ct)));
+
+    [HttpDelete("periodos/{periodoId:int}/filas/{arrendamientoId:int}")]
+    public Task<ActionResult> EliminarFila(int periodoId, int arrendamientoId, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.EliminarFilaAsync(periodoId, arrendamientoId, empresaId, ct)));
+
+    // ── Reporte anual (rimpuesto.FRX) ─────────────────────────────────────
+    [HttpGet("reporte-anual")]
+    public Task<ActionResult> ReporteAnual([FromQuery] int anio, CancellationToken ct) =>
+        Ejecutar(async empresaId => Ok(await _service.ReporteAnualAsync(empresaId, anio, ct)));
+
+    private async Task<ActionResult> Ejecutar(Func<int, Task<ActionResult>> accion)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
         try
         {
-            return Ok(await _service.ObtenerResumenPeriodoAsync(periodoId, empresaId, ct));
+            return await accion(empresaId);
         }
-        catch (InvalidOperationException ex) { return NotFound(new { message = ex.Message }); }
+        catch (ArgumentException ex)          { return BadRequest(new { message = ex.Message }); }
+        catch (KeyNotFoundException ex)       { return NotFound(new { message = ex.Message }); }
+        catch (InvalidOperationException ex)  { return Conflict(new { message = ex.Message }); }
     }
 
     private bool TryGetEmpresaId(out int empresaId)

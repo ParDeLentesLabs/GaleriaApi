@@ -3,15 +3,29 @@ using Microsoft.Data.SqlClient;
 namespace GaleriaApi.Infrastructure.Repositories;
 
 /// <summary>
-/// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos)
-/// y aplica el ensanche de columnas de la 028. Las usan Renovar, el historial del cliente y el
-/// memorándum, así que cualquiera de ellos deja el esquema listo aunque las migraciones todavía
-/// no se hayan corrido.
+/// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
+/// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
+/// la 031 y el tipo de cambio del día de la 032. Las usan Renovar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
+/// de ellos deja el esquema listo aunque las migraciones todavía no se hayan corrido.
 /// </summary>
 internal static class EsquemaFase2
 {
     private static volatile bool _listo;
     private static readonly SemaphoreSlim Candado = new(1, 1);
+
+    private const string SqlTipoCambioDia = """
+        CREATE TABLE dbo.TipoCambioDia (
+            TipoCambioDiaId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_TipoCambioDia PRIMARY KEY,
+            EmpresaId       int            NOT NULL,
+            Fecha           date           NOT NULL,
+            Valor           decimal(10,4)  NOT NULL CONSTRAINT CK_TipoCambioDia_Valor CHECK (Valor > 0),
+            Vigente         bit            NOT NULL CONSTRAINT DF_TipoCambioDia_Vigente DEFAULT (1),
+            Usuario         nvarchar(100)  NULL,
+            Observacion     nvarchar(200)  NULL,
+            FechaRegistro   datetime2(0)   NOT NULL CONSTRAINT DF_TipoCambioDia_Fecha DEFAULT (SYSDATETIME())
+        );
+        CREATE INDEX IX_TipoCambioDia_Empresa_Fecha ON dbo.TipoCambioDia (EmpresaId, Fecha, Vigente);
+        """;
 
     private const string SqlContratoRenovacion = """
         CREATE TABLE dbo.ContratoRenovacion (
@@ -101,7 +115,40 @@ internal static class EsquemaFase2
                    WHERE object_id = OBJECT_ID('dbo.Movimiento') AND name = 'DNI' AND max_length < 30)
             ALTER TABLE dbo.Movimiento ALTER COLUMN DNI nvarchar(15) NULL;
         """,
+        // Migración 031: el impuesto de arrendamiento como FoxPro. El período guarda su
+        // vencimiento, su tipo de cambio y la fecha de emisión (periodo.DBF, iconsta.tc,
+        // arren.fecha_emi); cada fila, el contrato declarado (moneda, monto, TC, %, RUC o DNI)
+        // y el pago a SUNAT (Nº de orden, fecha, interés e importe pagado de cuadro2.scx).
+        ColumnaNueva("PeriodosImpuesto", "FechaVencimiento", "date NULL"),
+        ColumnaNueva("PeriodosImpuesto", "TipoCambio", "decimal(10,3) NULL"),
+        ColumnaNueva("PeriodosImpuesto", "FechaEmision", "date NULL"),
+        ColumnaNueva("Arrendamiento", "Reg", "int NULL"),
+        ColumnaNueva("Arrendamiento", "Documento", "nvarchar(15) NOT NULL CONSTRAINT DF_Arrendamiento_Documento DEFAULT (N'')"),
+        ColumnaNueva("Arrendamiento", "Metraje", "decimal(10,2) NULL"),
+        ColumnaNueva("Arrendamiento", "Upe", "nvarchar(30) NOT NULL CONSTRAINT DF_Arrendamiento_Upe DEFAULT (N'')"),
+        ColumnaNueva("Arrendamiento", "Moneda", "nvarchar(10) NOT NULL CONSTRAINT DF_Arrendamiento_Moneda DEFAULT (N'SOLES')"),
+        ColumnaNueva("Arrendamiento", "Monto", "decimal(12,2) NOT NULL CONSTRAINT DF_Arrendamiento_Monto DEFAULT (0)"),
+        ColumnaNueva("Arrendamiento", "TipoCambio", "decimal(10,3) NOT NULL CONSTRAINT DF_Arrendamiento_TipoCambio DEFAULT (0)"),
+        ColumnaNueva("Arrendamiento", "Porcentaje", "decimal(5,2) NOT NULL CONSTRAINT DF_Arrendamiento_Porcentaje DEFAULT (0)"),
+        ColumnaNueva("Arrendamiento", "NumeroOrden", "nvarchar(15) NOT NULL CONSTRAINT DF_Arrendamiento_NumeroOrden DEFAULT (N'')"),
+        ColumnaNueva("Arrendamiento", "FechaPago", "date NULL"),
+        ColumnaNueva("Arrendamiento", "Interes", "decimal(12,2) NOT NULL CONSTRAINT DF_Arrendamiento_Interes DEFAULT (0)"),
+        ColumnaNueva("Arrendamiento", "ImportePagado", "decimal(12,2) NOT NULL CONSTRAINT DF_Arrendamiento_ImportePagado DEFAULT (0)"),
+        ColumnaNueva("Arrendamiento", "Orden", "int NULL"),
+        // Migración 032: el cobro en dólares se queda con el id del tipo de cambio del día que
+        // usó, para poder rehacer la conversión mucho después aunque ese valor se haya corregido.
+        ColumnaNueva("Movimiento", "TipoCambioDiaId", "int NULL"),
     ];
+
+    /// <summary>
+    /// Agrega una columna si la tabla existe y aún no la tiene. Va en su propio lote: SQL Server
+    /// compila el lote entero y fallaría si otra sentencia la usara en el mismo.
+    /// </summary>
+    private static string ColumnaNueva(string tabla, string columna, string definicion) =>
+        $"""
+        IF OBJECT_ID('dbo.{tabla}', 'U') IS NOT NULL AND COL_LENGTH('dbo.{tabla}', '{columna}') IS NULL
+            ALTER TABLE dbo.{tabla} ADD {columna} {definicion};
+        """;
 
     /// <summary>Deja el esquema listo. Va fuera de cualquier transacción.</summary>
     public static async Task AsegurarAsync(SqlConnection conn, CancellationToken ct)
@@ -121,6 +168,8 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlMemorandumEmision, ct);
             if (!await ExisteTablaAsync(conn, "dbo.MemorandumCarta", ct))
                 await EjecutarAsync(conn, SqlMemorandumCarta, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.TipoCambioDia", ct))
+                await EjecutarAsync(conn, SqlTipoCambioDia, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);
@@ -148,9 +197,9 @@ internal static class EsquemaFase2
             await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 60 };
             await cmd.ExecuteNonQueryAsync(ct);
         }
-        // 2714: el objeto ya existe; 1913: el índice ya existe. Pasa si dos instancias de la API
-        // crean el esquema a la vez, y no es un error.
-        catch (SqlException ex) when (ex.Number is 2714 or 1913)
+        // 2714: el objeto ya existe; 1913: el índice ya existe; 2705: la columna ya existe. Pasa si
+        // dos instancias de la API crean el esquema a la vez, y no es un error.
+        catch (SqlException ex) when (ex.Number is 2714 or 1913 or 2705)
         {
         }
     }

@@ -248,6 +248,21 @@ public sealed class LocalComercialService : ILocalComercialService
         return await _localRepository.EliminarPropietarioAsync(propietarioId, tiendaId, cancellationToken);
     }
 
+    public async Task<LocalComercialDto?> VerificarCodigoAsync(int usuarioId, int empresaId, string codigo, int? excluirId, CancellationToken ct = default)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        if (string.IsNullOrWhiteSpace(codigo)) return null;
+        var limpio = codigo.Trim();
+        // La misma regla que al grabar (CrearAsync / ActualizarAsync), para que el aviso del
+        // formulario nunca contradiga al guardado.
+        if (!await _localRepository.ExisteCodigoAsync(empresaId, limpio, excluirId, ct)) return null;
+        var local = await _localRepository.ObtenerPorCodigoAsync(empresaId, limpio, ct);
+        // Con códigos repetidos heredados, la búsqueda puede devolver la misma tienda que se edita.
+        return local is null || local.TiendaId == excluirId
+            ? new LocalComercialDto { EmpresaId = empresaId, Codigo = limpio }
+            : MapToDto(local);
+    }
+
     private async Task ValidarTiendaDeEmpresaAsync(int tiendaId, int empresaId, CancellationToken cancellationToken)
     {
         var local = await _localRepository.ObtenerPorIdAsync(tiendaId, cancellationToken);
