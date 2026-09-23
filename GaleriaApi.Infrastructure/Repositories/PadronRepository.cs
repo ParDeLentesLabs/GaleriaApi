@@ -839,17 +839,22 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                     Diferencia, NumeroMeses, FechaInicioMes, Mes, Anno, Luz, LecturaAnterior, LecturaActual,
                     Consumo, MarcaLuz, ReciboLuz, LecturaAnterior1, LecturaActual1, ConsumoAgua, CargoFijo,
                     Redondeo, TotalFactura, CancelaAlquiler, CancelaMantenimiento, Marca, Activo, Moneda,
-                    Libre, Upe, Observaciones1, PisoTexto, TiendaId, InquilinoId, EstadoContrato
+                    Libre, Upe, Observaciones1, PisoTexto, TiendaId, InquilinoId, EstadoContrato,
+                    LecturaManual
                 )
                 SELECT
                     p.Puesto, p.PisoId, p.Nombre, p.DNI, p.RUC, p.Direccion, p.Telefono, p.Celular, p.Email, '',
                     0, p.Metraje, @Inicio, @Fin, p.NumeroCarnet, 'ACTUAL', p.Estado, p.EmpresaId,
                     SYSDATETIME(), NULL, @NewReg, p.NumeroPartida, p.RepresentanteLegal, p.Fax, p.Orden,
                     p.OrdenPuesto, p.MontoTotal, p.MontoBase, p.MontoArbitrios, @Pago, 0, 0,
-                    0, @Meses, p.FechaInicioMes, '', 0, 0, 0, 0,
-                    0, '', '', 0, 0, 0, 0,
+                    -- El medidor sigue siendo el de la tienda: las lecturas de luz y agua pasan al
+                    -- contrato nuevo. Si se reiniciaban en cero, el mes siguiente se cobraba todo
+                    -- el consumo acumulado desde que se instaló el medidor.
+                    0, @Meses, p.FechaInicioMes, '', 0, 0, p.LecturaAnterior, p.LecturaActual,
+                    0, '', '', p.LecturaAnterior1, p.LecturaActual1, 0, 0,
                     p.Redondeo, p.TotalFactura, 'PENDIENTE', 'PENDIENTE', '', 'S', @Moneda,
-                    '', p.Upe, '', p.PisoTexto, p.TiendaId, p.InquilinoId, 'ACTIVO'
+                    '', p.Upe, '', p.PisoTexto, p.TiendaId, p.InquilinoId, 'ACTIVO',
+                    p.LecturaManual
                 FROM dbo.Padron p
                 WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
 

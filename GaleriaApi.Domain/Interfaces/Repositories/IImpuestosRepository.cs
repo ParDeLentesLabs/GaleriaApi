@@ -25,7 +25,13 @@ public interface IImpuestosRepository
 
     // Arrendamiento
     /// <summary>Contratos en situación ACTUAL, uno por tienda, en el orden físico de los pisos.</summary>
-    Task<IReadOnlyList<ContratoImpuesto>> ListarContratosVigentesAsync(int empresaId, CancellationToken ct = default);
+    /// <summary>
+    /// Los contratos que se declaran. Con <paramref name="desde"/> y <paramref name="hasta"/> manda
+    /// el que estuvo vigente en ese período (aunque hoy figure VENCIDO por una renovación); sin
+    /// fechas, el ACTUAL de cada tienda.
+    /// </summary>
+    Task<IReadOnlyList<ContratoImpuesto>> ListarContratosVigentesAsync(
+        int empresaId, DateTime? desde = null, DateTime? hasta = null, CancellationToken ct = default);
     Task<IReadOnlyList<Arrendamiento>> ListarArrendamientoAsync(int periodoId, int empresaId, CancellationToken ct = default);
 
     /// <summary>

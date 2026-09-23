@@ -11,11 +11,16 @@ public sealed class CobranzaService : ICobranzaService
 {
     private readonly ICobranzaRepository _cobranzaRepository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly ITipoCambioDiaRepository _tipoCambioDiaRepository;
 
-    public CobranzaService(ICobranzaRepository cobranzaRepository, IEmpresaRepository empresaRepository)
+    public CobranzaService(
+        ICobranzaRepository cobranzaRepository,
+        IEmpresaRepository empresaRepository,
+        ITipoCambioDiaRepository tipoCambioDiaRepository)
     {
         _cobranzaRepository = cobranzaRepository;
         _empresaRepository = empresaRepository;
+        _tipoCambioDiaRepository = tipoCambioDiaRepository;
     }
 
     public async Task<CobranzaResultDto> RegistrarPagoAsync(
@@ -42,13 +47,28 @@ public sealed class CobranzaService : ICobranzaService
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
             throw new ArgumentException("El grupo debe ser ALQUILER o MANTENIMIENTO.");
 
-        // Importes aplicados a cada cuota (pagos parciales). Se validan aqui para devolver
-        // un mensaje claro al usuario antes de tocar la base de datos.
-        // Un cobro en dolares sin tipo de cambio queda sin equivalente en soles: el
-        // recibo existe, pero Movimiento de Caja suma la columna de soles y ese cobro
-        // no aparece por ningun lado. El DTO lo daba por obligatorio y nadie lo exigia.
-        if (Monedas.EsDolares(dto.Moneda) && dto.TipoCambio <= 0)
-            throw new ArgumentException("Falta el tipo de cambio: un cobro en dolares necesita su equivalente en soles.");
+        // El tipo de cambio de un cobro en dolares NO lo decide la pantalla: manda el que la
+        // oficina cargo ese dia en Mantenimiento -> Tipo de Cambio. El recibo se queda con el id
+        // de ese valor, asi que la conversion se puede rehacer aunque despues lo corrijan.
+        decimal tipoCambio = 0m;
+        decimal montoSoles = 0m;
+        int? tipoCambioDiaId = null;
+
+        if (Monedas.EsDolares(dto.Moneda))
+        {
+            var delDia = await _tipoCambioDiaRepository.ObtenerVigenteAsync(empresaId, fecha, cancellationToken)
+                ?? throw new ArgumentException(
+                    $"Falta el tipo de cambio del {fecha:dd/MM/yyyy}: cargalo en Mantenimiento -> Tipo de Cambio antes de cobrar en dolares.");
+
+            tipoCambio      = delDia.Valor;
+            tipoCambioDiaId = delDia.TipoCambioDiaId;
+
+            // El equivalente en soles solo se guarda cuando el inquilino paga en soles una deuda
+            // en dolares (asi entra a la caja de soles, como en FoxPro).
+            montoSoles = dto.MontoSoles > 0
+                ? ReglasTipoCambioDia.Redondear2(dto.MontoSoles)
+                : 0m;
+        }
 
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;
         if (dto.PagosCuota is { Count: > 0 })
@@ -74,8 +94,9 @@ public sealed class CobranzaService : ICobranzaService
             grupo: grupoValido,
             monto: dto.Monto,
             moneda: dto.Moneda,
-            tipoCambio: dto.TipoCambio,
-            montoSoles: dto.MontoSoles,
+            tipoCambio: tipoCambio,
+            montoSoles: montoSoles,
+            tipoCambioDiaId: tipoCambioDiaId,
             obs: dto.Obs,
             dni: dto.Dni,
             afiliado: dto.Inquilino,
