@@ -17,6 +17,7 @@ public interface ICobranzaRepository
         string moneda,
         decimal tipoCambio,
         decimal montoSoles,
+        int? tipoCambioDiaId,
         string? obs,
         string? dni,
         string? afiliado,

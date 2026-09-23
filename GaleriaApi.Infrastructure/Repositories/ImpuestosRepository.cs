@@ -239,12 +239,17 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
     }
 
     // ── Arrendamiento ────────────────────────────────────────────────────
-    public async Task<IReadOnlyList<ContratoImpuesto>> ListarContratosVigentesAsync(int empresaId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ContratoImpuesto>> ListarContratosVigentesAsync(
+        int empresaId, DateTime? desde = null, DateTime? hasta = null, CancellationToken ct = default)
     {
-        // Como arren.scx (Form1.Init): el padrón con activo<>"N" y situación ACTUAL, en el orden
-        // de los pisos, con el RUC del inquilino o su DNI si no tiene. Una fila por tienda (el
-        // contrato más reciente) y sin las tiendas libres. El nombre y el documento salen de la
-        // ficha del inquilino, como en el Padrón y en Cobranza; si no la tiene, del contrato.
+        // Como arren.scx (Form1.Init): el padrón con activo<>"N", en el orden de los pisos, con el
+        // RUC del inquilino o su DNI si no tiene. Una fila por tienda y sin las tiendas libres. El
+        // nombre y el documento salen de la ficha del inquilino, como en el Padrón y en Cobranza;
+        // si no la tiene, del contrato.
+        // Con el período (desde/hasta) manda el contrato que estuvo vigente ESE mes, aunque hoy
+        // figure VENCIDO: si se renueva el 1 de diciembre, noviembre se sigue declarando con el
+        // alquiler de noviembre y no con el del contrato nuevo. Si la tienda no tuvo contrato en
+        // el mes, se usa el ACTUAL, que es lo que hacía FoxPro.
         const string sql = """
             ;WITH c AS (
                 SELECT p.Reg,
@@ -262,14 +267,21 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                        CASE WHEN p.PisoId IS NULL THEN 1 ELSE 0 END AS SinPiso,
                        piso.Numero AS PisoNumero,
                        ROW_NUMBER() OVER (PARTITION BY LTRIM(RTRIM(p.Puesto))
-                                          ORDER BY p.FechaInicio DESC, p.PadronId DESC) AS rn
+                                          ORDER BY CASE WHEN @Desde IS NOT NULL
+                                                          AND p.FechaInicio <= @Hasta
+                                                          AND (p.FechaFin IS NULL OR p.FechaFin >= @Desde)
+                                                        THEN 0 ELSE 1 END,
+                                                   p.FechaInicio DESC, p.PadronId DESC) AS rn
                 FROM dbo.Padron p
                 LEFT JOIN dbo.Piso piso ON piso.PisoId = p.PisoId
                 LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId AND i.EmpresaId = p.EmpresaId
                 WHERE p.EmpresaId = @EmpresaId
                   AND ISNULL(p.BorradoLogico, 0) = 0
                   AND ISNULL(p.Activo, 'S') <> 'N'
-                  AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+                  AND (UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+                       OR (@Desde IS NOT NULL
+                           AND p.FechaInicio <= @Hasta
+                           AND (p.FechaFin IS NULL OR p.FechaFin >= @Desde)))
                   AND LEN(LTRIM(RTRIM(ISNULL(p.Libre, '')))) = 0
                   AND LEN(LTRIM(RTRIM(ISNULL(p.Puesto, '')))) > 0
             )
@@ -282,6 +294,8 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         await using var conn = await AbrirAsync(ct);
         await using var cmd = new SqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.Add("@Desde", SqlDbType.Date).Value = (object?)desde?.Date ?? DBNull.Value;
+        cmd.Parameters.Add("@Hasta", SqlDbType.Date).Value = (object?)hasta?.Date ?? DBNull.Value;
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<ContratoImpuesto>();
         while (await r.ReadAsync(ct))

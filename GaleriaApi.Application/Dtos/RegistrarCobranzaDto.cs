@@ -14,10 +14,16 @@ public sealed class RegistrarCobranzaDto
     /// <summary>"DOLARES" | "SOLES"</summary>
     public string Moneda { get; init; } = "DOLARES";
 
-    /// <summary>Tipo de cambio usado (requerido si Moneda = DOLARES).</summary>
+    /// <summary>
+    /// Ya no se usa: el tipo de cambio de un cobro en dólares es el que la oficina cargó ese día
+    /// en Mantenimiento → Tipo de Cambio. Se mantiene para no romper a quien todavía lo mande.
+    /// </summary>
     public decimal TipoCambio { get; init; }
 
-    /// <summary>Equivalente en soles (Monto * TipoCambio cuando Moneda = DOLARES).</summary>
+    /// <summary>
+    /// Equivalente en soles cuando el inquilino paga en soles una deuda en dólares; así el cobro
+    /// entra a la caja de soles, como en FoxPro. Va en cero si paga en dólares.
+    /// </summary>
     public decimal MontoSoles { get; init; }
 
     public string? Obs { get; init; }

@@ -4,14 +4,28 @@ namespace GaleriaApi.Infrastructure.Repositories;
 
 /// <summary>
 /// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
-/// aplica el ensanche de columnas de la 028 y agrega las columnas del impuesto de arrendamiento de
-/// la 031. Las usan Renovar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
+/// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
+/// la 031 y el tipo de cambio del día de la 032. Las usan Renovar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
 /// de ellos deja el esquema listo aunque las migraciones todavía no se hayan corrido.
 /// </summary>
 internal static class EsquemaFase2
 {
     private static volatile bool _listo;
     private static readonly SemaphoreSlim Candado = new(1, 1);
+
+    private const string SqlTipoCambioDia = """
+        CREATE TABLE dbo.TipoCambioDia (
+            TipoCambioDiaId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_TipoCambioDia PRIMARY KEY,
+            EmpresaId       int            NOT NULL,
+            Fecha           date           NOT NULL,
+            Valor           decimal(10,4)  NOT NULL CONSTRAINT CK_TipoCambioDia_Valor CHECK (Valor > 0),
+            Vigente         bit            NOT NULL CONSTRAINT DF_TipoCambioDia_Vigente DEFAULT (1),
+            Usuario         nvarchar(100)  NULL,
+            Observacion     nvarchar(200)  NULL,
+            FechaRegistro   datetime2(0)   NOT NULL CONSTRAINT DF_TipoCambioDia_Fecha DEFAULT (SYSDATETIME())
+        );
+        CREATE INDEX IX_TipoCambioDia_Empresa_Fecha ON dbo.TipoCambioDia (EmpresaId, Fecha, Vigente);
+        """;
 
     private const string SqlContratoRenovacion = """
         CREATE TABLE dbo.ContratoRenovacion (
@@ -121,6 +135,9 @@ internal static class EsquemaFase2
         ColumnaNueva("Arrendamiento", "Interes", "decimal(12,2) NOT NULL CONSTRAINT DF_Arrendamiento_Interes DEFAULT (0)"),
         ColumnaNueva("Arrendamiento", "ImportePagado", "decimal(12,2) NOT NULL CONSTRAINT DF_Arrendamiento_ImportePagado DEFAULT (0)"),
         ColumnaNueva("Arrendamiento", "Orden", "int NULL"),
+        // Migración 032: el cobro en dólares se queda con el id del tipo de cambio del día que
+        // usó, para poder rehacer la conversión mucho después aunque ese valor se haya corregido.
+        ColumnaNueva("Movimiento", "TipoCambioDiaId", "int NULL"),
     ];
 
     /// <summary>
@@ -151,6 +168,8 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlMemorandumEmision, ct);
             if (!await ExisteTablaAsync(conn, "dbo.MemorandumCarta", ct))
                 await EjecutarAsync(conn, SqlMemorandumCarta, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.TipoCambioDia", ct))
+                await EjecutarAsync(conn, SqlTipoCambioDia, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);

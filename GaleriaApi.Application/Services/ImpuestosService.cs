@@ -1,4 +1,4 @@
-using GaleriaApi.Application.Dtos;
+﻿using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
@@ -131,7 +131,7 @@ public sealed class ImpuestosService : IImpuestosService
         var tcSunat = await _repo.ObtenerTipoCambioSunatAsync(FinDeMes(periodo), ct);
         var tc = tipoCambio ?? periodo.TipoCambio ?? tcSunat ?? 0m;
 
-        var contratos = await _repo.ListarContratosVigentesAsync(empresaId, ct);
+        var contratos = await _repo.ListarContratosVigentesAsync(empresaId, InicioDeMes(periodo), FinDeMes(periodo), ct);
         var grabadas = await _repo.ListarArrendamientoAsync(periodoId, empresaId, ct);
 
         var filas = contratos.Select(c =>
@@ -176,16 +176,16 @@ public sealed class ImpuestosService : IImpuestosService
         int periodoId, int empresaId, GrabarImpuestoDto dto, CancellationToken ct = default)
     {
         ValidarTipoCambio(dto.TipoCambio);
-        await PeriodoAsync(periodoId, empresaId, ct);
+        var periodo = await PeriodoAsync(periodoId, empresaId, ct);
         var constantes = await ConstantesAsync(empresaId, ct);
 
         var regs = dto.Regs.Where(r => r > 0).ToHashSet();
         if (regs.Count == 0)
             throw new ArgumentException("Marca al menos un contrato para grabar.");
 
-        // Se vuelve a calcular en el servidor con los contratos de ahora: lo que se graba no
+        // Se vuelve a calcular en el servidor con los contratos del período: lo que se graba no
         // depende de lo que la pantalla tenía en memoria.
-        var contratos = await _repo.ListarContratosVigentesAsync(empresaId, ct);
+        var contratos = await _repo.ListarContratosVigentesAsync(empresaId, InicioDeMes(periodo), FinDeMes(periodo), ct);
         var elegidos = contratos.Select((c, i) => (Contrato: c, Orden: i + 1))
                                 .Where(x => regs.Contains(x.Contrato.Reg))
                                 .ToList();
@@ -360,6 +360,9 @@ public sealed class ImpuestosService : IImpuestosService
 
     private async Task<ConstanteImpuesto> ConstantesAsync(int empresaId, CancellationToken ct) =>
         await _repo.ObtenerConstantesAsync(empresaId, ct) ?? new ConstanteImpuesto { EmpresaId = empresaId };
+
+    /// <summary>El primer día del mes declarado; con FinDeMes acota el período.</summary>
+    private static DateTime InicioDeMes(PeriodoImpuesto p) => new(p.Anio, p.Mes, 1);
 
     private static DateTime FinDeMes(PeriodoImpuesto p) =>
         new DateTime(p.Anio, p.Mes, 1).AddMonths(1).AddDays(-1);

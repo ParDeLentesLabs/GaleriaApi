@@ -98,6 +98,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string moneda,
         decimal tipoCambio,
         decimal montoSoles,
+        int? tipoCambioDiaId,
         string? obs,
         string? dni,
         string? afiliado,
@@ -209,13 +210,13 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     (EmpresaId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo, Obs,
                      MontoS, MontoD, TC, T_C, Soles, Moneda, Grupo, Reg, Piso,
                      FInicio, FFinal, FechaMod, Usuario,
-                     RUC, RL, CCodigo, Serie, Neg,
+                     RUC, RL, CCodigo, Serie, Neg, TipoCambioDiaId,
                      Estado, FechaCreacion)
                 VALUES
                     (@EmpresaId, @Recibo, @Fecha, 'I', @DNI, @Afiliado, @Concepto, @Codigo, @Obs,
                      @MontoS, @MontoD, @TC, @TC, @Soles, @Moneda, @Grupo, @Reg, @Piso,
                      @FInicio, @FFinal, @FechaMod, @Usuario,
-                     @RUC, @RL, @CCodigo, @Serie, @Neg,
+                     @RUC, @RL, @CCodigo, @Serie, @Neg, @TipoCambioDiaId,
                      1, GETDATE());
                 SELECT CAST(SCOPE_IDENTITY() AS int);
                 """;
@@ -233,6 +234,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             insertCmd.Parameters.AddWithValue("@MontoD", (object?)montoD ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@TC", (object?)tc ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("@Soles", (object?)soles ?? DBNull.Value);
+            insertCmd.Parameters.AddWithValue("@TipoCambioDiaId", (object?)tipoCambioDiaId ?? DBNull.Value);
             // Normalizar a mayúsculas: el frontend/reportes comparan contra 'SOLES'/'DOLARES'
             insertCmd.Parameters.AddWithValue("@Moneda", moneda.Trim().ToUpperInvariant());
             insertCmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
