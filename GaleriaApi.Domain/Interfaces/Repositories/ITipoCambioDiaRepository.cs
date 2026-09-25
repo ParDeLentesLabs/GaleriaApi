@@ -18,7 +18,10 @@ public interface ITipoCambioDiaRepository
     /// <summary>
     /// Guarda un valor para esa fecha. Si ya había uno, deja de ser el vigente y queda en el
     /// histórico; el nuevo pasa a ser el que usan los cobros de ese día.
+    /// Con <paramref name="soloSiNoHay"/> no corrige: si ese día ya tiene valor no guarda nada y
+    /// devuelve null (es la carga de quien cobra, que no puede corregir).
     /// </summary>
-    Task<TipoCambioDia> RegistrarAsync(
-        int empresaId, DateTime fecha, decimal valor, string? usuario, string? observacion, CancellationToken ct = default);
+    Task<TipoCambioDia?> RegistrarAsync(
+        int empresaId, DateTime fecha, decimal valor, string? usuario, string? observacion,
+        bool soloSiNoHay = false, CancellationToken ct = default);
 }

@@ -55,7 +55,22 @@ public sealed class PeruApiTipoCambioClient : IExternalTipoCambioClient
 
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogWarning("peruapi.com devolvió HTTP {Status} para {Fecha}", (int)response.StatusCode, fecha);
+            // El motivo viene en el cuerpo y es lo que hay que arreglar: «Token inválido o ausente»
+            // (falta la clave en el despliegue) no se resuelve igual que «IP … no autorizada para
+            // este token» (se autoriza la IP del servidor en la cuenta de peruapi.com).
+            string? motivo = null;
+            try
+            {
+                var cuerpo = await response.Content.ReadAsStringAsync(ct);
+                motivo = JsonSerializer.Deserialize<PeruApiResponse>(cuerpo, JsonOpts)?.Mensaje;
+            }
+            catch (JsonException)
+            {
+                // Sin cuerpo legible queda el código HTTP.
+            }
+
+            _logger.LogWarning("peruapi.com devolvió HTTP {Status} para {Fecha}: {Motivo}",
+                (int)response.StatusCode, fecha, motivo ?? "(sin detalle)");
             return null;
         }
 

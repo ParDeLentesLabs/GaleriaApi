@@ -20,4 +20,7 @@ public sealed class EgresoCajaDto
     public bool Estado { get; init; }
     /// <summary>Día en que se anuló (Estado = false).</summary>
     public DateTime? FechaAnu { get; init; }
+    /// <summary>Tipo de cambio del día con el que se registró un egreso en dólares, y su número.</summary>
+    public decimal? TipoCambio { get; init; }
+    public int? TipoCambioDiaId { get; init; }
 }

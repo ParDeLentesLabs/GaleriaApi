@@ -2,6 +2,7 @@ using System.Security.Claims;
 using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -9,7 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 
 /// <summary>
 /// El tipo de cambio del día que escribe la oficina: lo lee cualquiera con sesión (Cobranza lo
-/// necesita para los cobros en dólares) y solo lo escribe quien tiene Tipo de Cambio.
+/// necesita para los cobros en dólares). Cargar el de hoy puede también quien cobra o registra
+/// egresos; corregirlo, o cargar el de otro día, solo quien tiene Tipo de Cambio.
 /// </summary>
 [ApiController]
 [Route("api/tipo-cambio-dia")]
@@ -62,20 +64,34 @@ public sealed class TipoCambioDiaController : ControllerBase
     }
 
     /// <summary>Guarda el tipo de cambio del día (o lo corrige, dejando el anterior en el histórico).</summary>
+    /// <remarks>
+    /// Además de Tipo de Cambio (19), lo puede cargar quien cobra (30) o registra egresos (31): sin
+    /// él no pueden trabajar en dólares, y darles el módulo 19 les dejaría tocar el de SUNAT. A ellos
+    /// el servicio solo les deja cargar el de hoy, una vez.
+    /// </remarks>
     [HttpPost]
+    [Modulo(19, 30, 31)]
     public async Task<ActionResult<TipoCambioDiaDto>> Guardar([FromBody] GuardarTipoCambioDiaDto dto, CancellationToken ct)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;
 
         var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value ?? "";
+        var superAdmin = User.HasClaim("is_superadmin", "true") || User.IsInRole("SuperAdmin");
+        var puedeCorregir = ReglasTipoCambioDia.PuedeCorregir(
+            superAdmin, SeccionesInicio.Leer(User.FindFirst("modulos")?.Value));
 
         try
         {
-            return Ok(await _service.GuardarAsync(usuarioId, empresaId, dto, usuario, ct));
+            return Ok(await _service.GuardarAsync(usuarioId, empresaId, dto, usuario, puedeCorregir, ct));
         }
         catch (ArgumentException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Ya estaba cargado y quien lo intenta no puede corregirlo.
+            return Conflict(new { message = ex.Message });
         }
         catch (UnauthorizedAccessException)
         {
