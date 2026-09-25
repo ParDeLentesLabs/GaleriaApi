@@ -48,6 +48,7 @@ jobs:
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_PROD }}
           JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_PROD }}
           JWT_EXPIRATION_MINUTES: ${{ vars.JWT_EXPIRATION_MINUTES || '720' }}
+          PERUAPI_TOKEN: ${{ secrets.PERUAPI_TOKEN_PROD || secrets.PERUAPI_TOKEN }}
           FRONTEND_ORIGIN: http://149.34.48.63:3000
           LOCAL_FRONTEND_ORIGIN_1: http://localhost:5173
           LOCAL_FRONTEND_ORIGIN_2: http://localhost:5174
@@ -55,7 +56,7 @@ jobs:
           host: ${{ secrets.SSH_HOST_PROD }}
           username: ${{ secrets.SSH_USER_PROD }}
           key: ${{ secrets.SSH_PRIVATE_KEY_PROD }}
-          envs: DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES
+          envs: DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN
           script: |
             set -e
             APP_DIR=/apps/galeria-api/prod
@@ -98,6 +99,7 @@ jobs:
               -e JwtSettings__Issuer="$JWT_ISSUER" \
               -e JwtSettings__Audience="$JWT_AUDIENCE" \
               -e JwtSettings__ExpirationMinutes="$JWT_EXPIRATION_MINUTES" \
+              -e PeruApi__ApiToken="$PERUAPI_TOKEN" \
               -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
               -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
               -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \

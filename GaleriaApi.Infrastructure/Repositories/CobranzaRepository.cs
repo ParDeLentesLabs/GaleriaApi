@@ -600,7 +600,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 ISNULL(Serie,'')       AS Serie,
                 Estado,
                 FechaCreacion,
-                FechaAnu
+                FechaAnu,
+                -- El valor exacto (cuatro decimales) sale del histórico por el número.
+                COALESCE((SELECT t.Valor FROM dbo.TipoCambioDia t
+                          WHERE t.TipoCambioDiaId = Movimiento.TipoCambioDiaId),
+                         NULLIF(TC, 0))  AS TipoCambio,
+                TipoCambioDiaId
             FROM dbo.Movimiento
             WHERE EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
@@ -636,6 +641,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string? cheque,
         string? banco,
         string? ctacte,
+        decimal? tipoCambio,
+        int? tipoCambioDiaId,
+        bool conservarTipoCambio,
         CancellationToken cancellationToken = default)
     {
         var grupoNormalizado = string.IsNullOrWhiteSpace(grupo) ? string.Empty : grupo.Trim().ToUpperInvariant();
@@ -705,25 +713,34 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                         Usuario     = @Usuario,
                         Estado      = 1,
                         FechaMod    = GETDATE(),
-                        FechaAnu    = NULL
+                        FechaAnu    = NULL,
+                        -- Si solo se corrige otro dato conserva el tipo de cambio con que se registró.
+                        TC              = CASE WHEN @ConservarTc = 1 THEN TC  ELSE @TC END,
+                        T_C             = CASE WHEN @ConservarTc = 1 THEN T_C ELSE @TC END,
+                        TipoCambioDiaId = CASE WHEN @ConservarTc = 1 THEN TipoCambioDiaId ELSE @TipoCambioDiaId END
                     WHERE MovimientoId = @MovimientoId;
                     """;
 
                 await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
                 updateCmd.Parameters.AddWithValue("@MovimientoId", existingId.Value);
                 AddEgresoCajaParams(updateCmd, fecha, codigo, ccodigo, dni, afiliado, concepto, grupoNormalizado, monto, moneda, reg, obs, usuario, seriePrefix);
+                AddEgresoTipoCambioParams(updateCmd, tipoCambio, tipoCambioDiaId, conservarTipoCambio);
                 await updateCmd.ExecuteNonQueryAsync(cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 return (existingId.Value, reciboFinal);
             }
 
+            // TC y T_C llevan el valor como en los cobros; el exacto, con sus cuatro decimales,
+            // queda en TipoCambioDia por el número.
             const string insertSql = """
                 INSERT INTO dbo.Movimiento
                     (EmpresaId, Recibo, Fecha, Op, Codigo, CCodigo, DNI, Afiliado, Concepto, Grupo,
-                     MontoS, MontoD, Moneda, Reg, Obs, Serie, Usuario, Estado, FechaCreacion, FechaMod)
+                     MontoS, MontoD, Moneda, Reg, Obs, Serie, Usuario, Estado, FechaCreacion, FechaMod,
+                     TC, T_C, TipoCambioDiaId)
                 VALUES
                     (@EmpresaId, @Recibo, @Fecha, 'EC', @Codigo, @CCodigo, @DNI, @Afiliado, @Concepto, @Grupo,
-                     @MontoS, @MontoD, @Moneda, @Reg, @Obs, @Serie, @Usuario, 1, GETDATE(), GETDATE());
+                     @MontoS, @MontoD, @Moneda, @Reg, @Obs, @Serie, @Usuario, 1, GETDATE(), GETDATE(),
+                     @TC, @TC, @TipoCambioDiaId);
                 SELECT CAST(SCOPE_IDENTITY() AS int);
                 """;
 
@@ -731,6 +748,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             insertCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             insertCmd.Parameters.AddWithValue("@Recibo", reciboFinal);
             AddEgresoCajaParams(insertCmd, fecha, codigo, ccodigo, dni, afiliado, concepto, grupoNormalizado, monto, moneda, reg, obs, usuario, seriePrefix);
+            AddEgresoTipoCambioParams(insertCmd, tipoCambio, tipoCambioDiaId, conservar: false);
             var newId = Convert.ToInt32(await insertCmd.ExecuteScalarAsync(cancellationToken));
             await transaction.CommitAsync(cancellationToken);
             return (newId, reciboFinal);
@@ -871,6 +889,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         command.Parameters.AddWithValue("@Serie", serie);
     }
 
+    /// <summary>El tipo de cambio del día de un egreso en dólares (null en soles).</summary>
+    private static void AddEgresoTipoCambioParams(SqlCommand command, decimal? tipoCambio, int? tipoCambioDiaId, bool conservar)
+    {
+        var tc = command.Parameters.Add("@TC", System.Data.SqlDbType.Decimal);
+        tc.Precision = 10;
+        tc.Scale = 4;
+        tc.Value = (object?)tipoCambio ?? DBNull.Value;
+        command.Parameters.Add("@TipoCambioDiaId", System.Data.SqlDbType.Int).Value = (object?)tipoCambioDiaId ?? DBNull.Value;
+        command.Parameters.Add("@ConservarTc", System.Data.SqlDbType.Bit).Value = conservar;
+    }
+
     private static EgresoCajaMovimiento MapEgresoCaja(SqlDataReader r) => new()
     {
         MovimientoId = r.GetInt32(0),
@@ -892,6 +921,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         Estado       = !r.IsDBNull(16) && r.GetBoolean(16),
         FechaCreacion = r.GetDateTime(17),
         FechaAnu     = r.FieldCount > 18 && !r.IsDBNull(18) ? r.GetDateTime(18) : null,
+        TipoCambio      = r.FieldCount > 19 && !r.IsDBNull(19) ? r.GetDecimal(19) : null,
+        TipoCambioDiaId = r.FieldCount > 20 && !r.IsDBNull(20) ? r.GetInt32(20) : null,
     };
 
     public async Task<IReadOnlyList<GaleriaApi.Domain.Entities.DeudaPendiente>> ObtenerDeudasPendientesAsync(

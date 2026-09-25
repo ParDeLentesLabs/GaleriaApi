@@ -33,6 +33,39 @@ public static class ReglasTipoCambioDia
         return (true, null, Redondear(valor));
     }
 
+    /// <summary>Módulo «Tipo de Cambio»: además del valor del día maneja el de SUNAT de los impuestos.</summary>
+    public const int ModuloTipoCambio = 19;
+
+    /// <summary>
+    /// Corregir el valor del día, o cargar el de otro día, es de quien tiene el módulo Tipo de
+    /// Cambio. Quien solo cobra o registra egresos puede cargar el de hoy, una vez: sin él no
+    /// puede trabajar en dólares, y darle el módulo entero le dejaría tocar el de SUNAT.
+    /// </summary>
+    public static bool PuedeCorregir(bool superAdmin, IReadOnlySet<int> modulos) =>
+        superAdmin || modulos.Contains(ModuloTipoCambio);
+
+    /// <summary>Sin permiso para corregir, solo se carga el de hoy.</summary>
+    public static string? MotivoParaNoCargar(bool puedeCorregir, DateTime fecha, DateTime hoy) =>
+        puedeCorregir || fecha.Date == hoy.Date
+            ? null
+            : "Solo se puede cargar el tipo de cambio de hoy. El de otro día lo carga quien tiene acceso a Tipo de Cambio.";
+
+    /// <summary>Lo que se responde cuando alguien sin permiso para corregir encuentra el de hoy ya cargado.</summary>
+    public const string YaCargadoSinPermiso =
+        "El tipo de cambio de hoy ya está cargado. Corregirlo lo hace quien tiene acceso a Tipo de Cambio: pídeselo a la administración.";
+
+    /// <summary>
+    /// Qué tipo de cambio lleva un egreso en dólares. Nuevo, o si cambia de día o pasa a dólares:
+    /// el vigente de su fecha. Si solo se corrige otro dato conserva el que ya tenía, igual que un
+    /// recibo, aunque después se haya corregido el valor de ese día.
+    /// </summary>
+    public static bool EgresoConservaTipoCambio(
+        bool esNuevo, string? monedaAnterior, DateTime? fechaAnterior, string monedaNueva, DateTime fechaNueva) =>
+        !esNuevo
+        && Monedas.EsDolares(monedaNueva)
+        && Monedas.EsDolares(monedaAnterior)
+        && fechaAnterior?.Date == fechaNueva.Date;
+
     /// <summary>Al céntimo, como se guarda cualquier importe.</summary>
     public static decimal Redondear2(decimal valor) => Math.Round(valor, 2, MidpointRounding.AwayFromZero);
 

@@ -3,6 +3,7 @@ using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using GaleriaApi.Domain.Services;
 
 namespace GaleriaApi.Application.Services;
 
@@ -10,11 +11,16 @@ public sealed class EgresoCajaService : IEgresoCajaService
 {
     private readonly ICobranzaRepository _repository;
     private readonly IEmpresaRepository _empresaRepository;
+    private readonly ITipoCambioDiaRepository _tipoCambioDiaRepository;
 
-    public EgresoCajaService(ICobranzaRepository repository, IEmpresaRepository empresaRepository)
+    public EgresoCajaService(
+        ICobranzaRepository repository,
+        IEmpresaRepository empresaRepository,
+        ITipoCambioDiaRepository tipoCambioDiaRepository)
     {
         _repository = repository;
         _empresaRepository = empresaRepository;
+        _tipoCambioDiaRepository = tipoCambioDiaRepository;
     }
 
     public async Task<EgresoCajaDto?> ObtenerPorReciboAsync(int usuarioId, int empresaId, string recibo, CancellationToken cancellationToken = default)
@@ -38,6 +44,28 @@ public sealed class EgresoCajaService : IEgresoCajaService
         if (string.IsNullOrWhiteSpace(dto.Concepto))
             throw new ArgumentException("El concepto es obligatorio.");
 
+        // Como el cobro: un egreso en dólares se registra con el tipo de cambio que la oficina
+        // cargó ese día y guarda cuál fue, así su equivalente en soles no cambia aunque después
+        // se corrija el valor del día. Si solo se corrige otro dato, conserva el que ya tenía.
+        var existente = string.IsNullOrWhiteSpace(dto.Recibo)
+            ? null
+            : await _repository.ObtenerEgresoCajaPorReciboAsync(empresaId, dto.Recibo.Trim(), cancellationToken);
+        var conservarTipoCambio = ReglasTipoCambioDia.EgresoConservaTipoCambio(
+            existente is null, existente?.Moneda, existente?.Fecha, dto.Moneda, dto.Fecha);
+
+        TipoCambioDia? delDia = null;
+        // Uno anulado no se toca: lo rechaza el guardado con su propio motivo.
+        if (Monedas.EsDolares(dto.Moneda) && !conservarTipoCambio && existente is not { Estado: false })
+        {
+            // La cabecera solo carga el de hoy: el de otro día se carga en el mantenimiento.
+            var dondeCargarlo = dto.Fecha.Date == HoraPeru.Hoy()
+                ? "Cárgalo arriba, en el recuadro «Sin cargar», o en Mantenimiento → Tipo de Cambio."
+                : "El de otro día se carga en Mantenimiento → Tipo de Cambio, con esa fecha.";
+            delDia = await _tipoCambioDiaRepository.ObtenerVigenteAsync(empresaId, dto.Fecha.Date, cancellationToken)
+                ?? throw new ArgumentException(
+                    $"Falta el tipo de cambio del {dto.Fecha:dd/MM/yyyy}: sin él no se puede registrar un egreso en dólares. {dondeCargarlo}");
+        }
+
         var (movimientoId, recibo) = await _repository.GrabarEgresoCajaAsync(
             empresaId,
             dto.Recibo,
@@ -57,6 +85,9 @@ public sealed class EgresoCajaService : IEgresoCajaService
             dto.Cheque,
             dto.Banco,
             dto.Ctacte,
+            delDia?.Valor,
+            delDia?.TipoCambioDiaId,
+            conservarTipoCambio,
             cancellationToken);
 
         var saved = await _repository.ObtenerEgresoCajaPorReciboAsync(empresaId, recibo, cancellationToken)
@@ -102,5 +133,7 @@ public sealed class EgresoCajaService : IEgresoCajaService
         Serie        = item.Serie,
         Estado       = item.Estado,
         FechaAnu     = item.FechaAnu,
+        TipoCambio      = item.TipoCambio,
+        TipoCambioDiaId = item.TipoCambioDiaId,
     };
 }

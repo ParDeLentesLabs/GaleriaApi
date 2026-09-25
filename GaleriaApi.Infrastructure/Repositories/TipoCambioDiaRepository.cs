@@ -78,8 +78,9 @@ public sealed class TipoCambioDiaRepository : BaseRepository, ITipoCambioDiaRepo
         return lista;
     }
 
-    public async Task<TipoCambioDia> RegistrarAsync(
-        int empresaId, DateTime fecha, decimal valor, string? usuario, string? observacion, CancellationToken ct = default)
+    public async Task<TipoCambioDia?> RegistrarAsync(
+        int empresaId, DateTime fecha, decimal valor, string? usuario, string? observacion,
+        bool soloSiNoHay = false, CancellationToken ct = default)
     {
         // En una sola transacción: la corrección anterior deja de ser la vigente y entra la nueva.
         var sql = $"""
@@ -100,6 +101,25 @@ public sealed class TipoCambioDiaRepository : BaseRepository, ITipoCambioDiaRepo
         await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
         try
         {
+            if (soloSiNoHay)
+            {
+                // Con el candado puesto hasta el final de la transacción: si dos cajeros lo cargan
+                // a la vez, el segundo espera, ve el del primero y no lo pisa.
+                const string yaHay = """
+                    SELECT COUNT(1)
+                    FROM dbo.TipoCambioDia WITH (UPDLOCK, HOLDLOCK)
+                    WHERE EmpresaId = @EmpresaId AND Fecha = @Fecha AND Vigente = 1;
+                    """;
+                await using var chk = new SqlCommand(yaHay, conn, tx);
+                chk.Parameters.AddWithValue("@EmpresaId", empresaId);
+                chk.Parameters.Add("@Fecha", SqlDbType.Date).Value = fecha.Date;
+                if (Convert.ToInt32(await chk.ExecuteScalarAsync(ct)) > 0)
+                {
+                    await tx.RollbackAsync(ct);
+                    return null;
+                }
+            }
+
             await using var cmd = new SqlCommand(sql, conn, tx);
             cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             cmd.Parameters.Add("@Fecha", SqlDbType.Date).Value = fecha.Date;

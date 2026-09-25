@@ -41,17 +41,26 @@ public sealed class TipoCambioDiaService : ITipoCambioDiaService
     }
 
     public async Task<TipoCambioDiaDto> GuardarAsync(
-        int usuarioId, int empresaId, GuardarTipoCambioDiaDto dto, string usuario, CancellationToken ct = default)
+        int usuarioId, int empresaId, GuardarTipoCambioDiaDto dto, string usuario, bool puedeCorregir,
+        CancellationToken ct = default)
     {
         await ValidarAccesoAsync(usuarioId, empresaId);
 
-        var fecha = dto.Fecha?.Date ?? HoraPeru.Hoy();
-        var (valido, error, valor) = ReglasTipoCambioDia.Validar(dto.Valor, fecha, HoraPeru.Hoy());
+        var hoy = HoraPeru.Hoy();
+        var fecha = dto.Fecha?.Date ?? hoy;
+        var (valido, error, valor) = ReglasTipoCambioDia.Validar(dto.Valor, fecha, hoy);
         if (!valido)
             throw new ArgumentException(error);
 
+        var motivo = ReglasTipoCambioDia.MotivoParaNoCargar(puedeCorregir, fecha, hoy);
+        if (motivo is not null)
+            throw new ArgumentException(motivo);
+
+        // Quien solo cobra lo carga una vez: si ya estaba, no lo corrige (eso es del mantenimiento).
         var guardado = await _repositorio.RegistrarAsync(
-            empresaId, fecha, valor, usuario, string.IsNullOrWhiteSpace(dto.Observacion) ? null : dto.Observacion.Trim(), ct);
+            empresaId, fecha, valor, usuario, string.IsNullOrWhiteSpace(dto.Observacion) ? null : dto.Observacion.Trim(),
+            soloSiNoHay: !puedeCorregir, ct)
+            ?? throw new InvalidOperationException(ReglasTipoCambioDia.YaCargadoSinPermiso);
 
         return Map(guardado);
     }
