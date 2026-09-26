@@ -47,6 +47,39 @@ public class TipoCambioDiaTests
     }
 
     [Fact]
+    public void Corrige_quien_tiene_el_modulo_Tipo_de_Cambio_y_el_superadmin()
+    {
+        Assert.True(ReglasTipoCambioDia.PuedeCorregir(false, new HashSet<int> { 19, 31 }));
+        Assert.True(ReglasTipoCambioDia.PuedeCorregir(true, new HashSet<int>()));
+        // Cobranzas cobra y registra egresos, pero no tiene Tipo de Cambio.
+        Assert.False(ReglasTipoCambioDia.PuedeCorregir(false, new HashSet<int> { 30, 31 }));
+    }
+
+    [Fact]
+    public void Sin_permiso_para_corregir_solo_se_carga_el_de_hoy()
+    {
+        Assert.Null(ReglasTipoCambioDia.MotivoParaNoCargar(false, Hoy, Hoy));
+        Assert.Contains("de hoy", ReglasTipoCambioDia.MotivoParaNoCargar(false, Hoy.AddDays(-1), Hoy));
+        // Con el módulo, el de ayer sí (a veces se carga al día siguiente).
+        Assert.Null(ReglasTipoCambioDia.MotivoParaNoCargar(true, Hoy.AddDays(-1), Hoy));
+    }
+
+    [Fact]
+    public void Un_egreso_conserva_su_tipo_de_cambio_si_no_cambia_de_dia_ni_de_moneda()
+    {
+        // Corregir el concepto de un egreso en dólares no le cambia la conversión.
+        Assert.True(ReglasTipoCambioDia.EgresoConservaTipoCambio(false, "DOLARES", Hoy, "Dólares", Hoy));
+
+        // Nuevo, otro día o recién pasado a dólares: toma el vigente de su fecha.
+        Assert.False(ReglasTipoCambioDia.EgresoConservaTipoCambio(true, null, null, "DOLARES", Hoy));
+        Assert.False(ReglasTipoCambioDia.EgresoConservaTipoCambio(false, "DOLARES", Hoy.AddDays(-1), "DOLARES", Hoy));
+        Assert.False(ReglasTipoCambioDia.EgresoConservaTipoCambio(false, "SOLES", Hoy, "DOLARES", Hoy));
+
+        // En soles no lleva tipo de cambio.
+        Assert.False(ReglasTipoCambioDia.EgresoConservaTipoCambio(false, "DOLARES", Hoy, "SOLES", Hoy));
+    }
+
+    [Fact]
     public void Guarda_cuatro_decimales_y_convierte_al_centimo()
     {
         Assert.Equal(3.7855m, ReglasTipoCambioDia.Validar(3.78546m, Hoy, Hoy).Valor);

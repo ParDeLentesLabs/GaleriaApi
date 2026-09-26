@@ -88,6 +88,9 @@ public interface ICobranzaRepository
         string? cheque,
         string? banco,
         string? ctacte,
+        decimal? tipoCambio,
+        int? tipoCambioDiaId,
+        bool conservarTipoCambio,
         CancellationToken cancellationToken = default);
 
     Task<int> AnularEgresoCajaAsync(

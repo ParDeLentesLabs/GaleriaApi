@@ -12,7 +12,11 @@ public interface ITipoCambioDiaService
     Task<IReadOnlyList<TipoCambioDiaDto>> ListarAsync(
         int usuarioId, int empresaId, DateTime? desde, DateTime? hasta, bool soloVigentes, int take, CancellationToken ct = default);
 
-    /// <summary>Guarda el valor del día; si ya había uno, el anterior queda en el histórico.</summary>
+    /// <summary>
+    /// Guarda el valor del día; si ya había uno, el anterior queda en el histórico. Sin
+    /// <paramref name="puedeCorregir"/> solo carga el de hoy y solo si todavía no hay uno.
+    /// </summary>
     Task<TipoCambioDiaDto> GuardarAsync(
-        int usuarioId, int empresaId, GuardarTipoCambioDiaDto dto, string usuario, CancellationToken ct = default);
+        int usuarioId, int empresaId, GuardarTipoCambioDiaDto dto, string usuario, bool puedeCorregir,
+        CancellationToken ct = default);
 }

@@ -21,4 +21,7 @@ public sealed class EgresoCajaMovimiento
     public bool Estado { get; set; }
     public DateTime FechaCreacion { get; set; }
     public DateTime? FechaAnu { get; set; }
+    /// <summary>Con qué tipo de cambio del día se registró, si fue en dólares.</summary>
+    public decimal? TipoCambio { get; set; }
+    public int? TipoCambioDiaId { get; set; }
 }
