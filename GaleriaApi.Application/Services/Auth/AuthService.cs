@@ -1,3 +1,5 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces.Auth;
 using GaleriaApi.Application.Interfaces.Security;
@@ -17,6 +19,11 @@ public sealed class AuthService : IAuthService
     private readonly IEmpresaRepository _empresaRepository;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IJwtTokenGenerator _tokenGenerator;
+    // Tildes y eñes tal cual en la auditoría («contraseña incorrecta»), no como ñ: el detalle se
+    // muestra como texto en Accesos y en el monitor, nunca se inserta como HTML.
+    private static readonly JsonSerializerOptions JsonAuditoria = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private readonly IAuditoriaSeguridadRepository _auditoria;
     private readonly ILogger<AuthService> _logger;
     private readonly string? _googleClientId;
 
@@ -27,6 +34,7 @@ public sealed class AuthService : IAuthService
         IEmpresaRepository empresaRepository,
         IPasswordHasher passwordHasher,
         IJwtTokenGenerator tokenGenerator,
+        IAuditoriaSeguridadRepository auditoria,
         ILogger<AuthService> logger,
         IConfiguration configuration)
     {
@@ -36,11 +44,12 @@ public sealed class AuthService : IAuthService
         _empresaRepository = empresaRepository;
         _passwordHasher = passwordHasher;
         _tokenGenerator = tokenGenerator;
+        _auditoria = auditoria;
         _logger = logger;
         _googleClientId = configuration["GoogleAuth:ClientId"];
     }
 
-    public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request)
+    public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request, string? ip = null)
     {
         try
         {
@@ -50,12 +59,14 @@ public sealed class AuthService : IAuthService
             if (usuario is null)
             {
                 _logger.LogWarning("Intento de login fallido: usuario no encontrado - {EmailOrUsername}", request.EmailOrUsername);
+                await AuditarIngresoAsync("LOGIN", null, request.EmailOrUsername, ip, "usuario inexistente");
                 return new LoginResponseDto { Success = false };
             }
 
             if (usuario.PasswordHash is null || usuario.PasswordSalt is null)
             {
                 _logger.LogWarning("Usuario {UsuarioId} sin credenciales configuradas", usuario.UsuarioId);
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "no tiene contraseña (entra con Google)");
                 return new LoginResponseDto { Success = false };
             }
 
@@ -68,16 +79,19 @@ public sealed class AuthService : IAuthService
             if (!isPasswordValid)
             {
                 _logger.LogWarning("Intento de login fallido: contrasena incorrecta - {UsuarioId}", usuario.UsuarioId);
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "contraseña incorrecta");
                 return new LoginResponseDto { Success = false };
             }
 
             var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
             if (empresas.Count == 0)
             {
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "sin galería asignada");
                 return new LoginResponseDto { Success = false };
             }
 
             var (preToken, preTokenExpiration) = _tokenGenerator.GeneratePreAuthToken(usuario);
+            await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, null);
 
             return new LoginResponseDto
             {
@@ -90,20 +104,23 @@ public sealed class AuthService : IAuthService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error durante login");
+            await AuditarIngresoAsync("LOGIN", null, request.EmailOrUsername, ip, "error del servidor");
             return new LoginResponseDto { Success = false };
         }
     }
 
-    public async Task<LoginResponseDto> GoogleLoginAsync(GoogleLoginRequestDto request)
+    public async Task<LoginResponseDto> GoogleLoginAsync(GoogleLoginRequestDto request, string? ip = null)
     {
         if (string.IsNullOrWhiteSpace(request.Credential))
         {
+            await AuditarIngresoAsync("GOOGLE", null, null, ip, "sin credencial de Google");
             return new LoginResponseDto { Success = false };
         }
 
         if (string.IsNullOrWhiteSpace(_googleClientId))
         {
             _logger.LogWarning("GoogleAuth ClientId no configurado");
+            await AuditarIngresoAsync("GOOGLE", null, null, ip, "Google no está configurado en el servidor");
             return new LoginResponseDto { Success = false };
         }
 
@@ -120,18 +137,21 @@ public sealed class AuthService : IAuthService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Token de Google invalido");
+            await AuditarIngresoAsync("GOOGLE", null, null, ip, "token de Google inválido");
             return new LoginResponseDto { Success = false };
         }
 
         if (payload.EmailVerified != true)
         {
             _logger.LogWarning("Token de Google sin email verificado");
+            await AuditarIngresoAsync("GOOGLE", null, payload.Email, ip, "correo de Google sin verificar");
             return new LoginResponseDto { Success = false };
         }
 
         var email = payload.Email?.Trim();
         if (string.IsNullOrWhiteSpace(email))
         {
+            await AuditarIngresoAsync("GOOGLE", null, null, ip, "Google no envió el correo");
             return new LoginResponseDto { Success = false };
         }
 
@@ -141,16 +161,19 @@ public sealed class AuthService : IAuthService
         if (usuario is null)
         {
             _logger.LogWarning("Login Google sin usuario local: {Email}", email);
+            await AuditarIngresoAsync("GOOGLE", null, email, ip, "no tiene usuario en Galería");
             return new LoginResponseDto { Success = false };
         }
 
         var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
         if (empresas.Count == 0)
         {
+            await AuditarIngresoAsync("GOOGLE", usuario.UsuarioId, usuario.Email ?? email, ip, "sin galería asignada");
             return new LoginResponseDto { Success = false };
         }
 
         var (preToken, preTokenExpiration) = _tokenGenerator.GeneratePreAuthToken(usuario);
+        await AuditarIngresoAsync("GOOGLE", usuario.UsuarioId, usuario.Email ?? email, ip, null);
 
         return new LoginResponseDto
         {
@@ -159,6 +182,41 @@ public sealed class AuthService : IAuthService
             TokenExpiration = preTokenExpiration,
             Email = usuario.Email ?? email
         };
+    }
+
+    /// <summary>
+    /// Deja en la auditoría de seguridad cada ingreso a la aplicación, bueno o fallido, con el correo
+    /// (o lo que se escribió en el login), la IP y el motivo del rechazo: AUTH.LOGIN.OK, AUTH.GOOGLE.FALLIDO…
+    /// Lo leen la pestaña Auditoría de Accesos y el monitor de seguridad. Si falla, el ingreso sigue igual.
+    /// </summary>
+    private async Task AuditarIngresoAsync(string via, int? usuarioId, string? identificador, string? ip, string? motivo)
+    {
+        try
+        {
+            var detalle = JsonSerializer.Serialize(new
+            {
+                email = Recortar(identificador, 120),
+                ip = Recortar(ip, 64),
+                motivo,
+            }, JsonAuditoria);
+            await _auditoria.RegistrarAsync(
+                usuarioId,
+                $"AUTH.{via}.{(motivo is null ? "OK" : "FALLIDO")}",
+                "Usuario",
+                usuarioId?.ToString(),
+                detalle);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo registrar el ingreso en la auditoria");
+        }
+    }
+
+    private static string? Recortar(string? texto, int largo)
+    {
+        var limpio = texto?.Trim();
+        if (string.IsNullOrEmpty(limpio)) return null;
+        return limpio.Length <= largo ? limpio : limpio[..largo];
     }
 
     public async Task<LoginResponseDto> SelectEmpresaAsync(SelectEmpresaRequestDto request)
@@ -243,53 +301,6 @@ public sealed class AuthService : IAuthService
         {
             _logger.LogError(ex, "Error durante confirmacion de empresa");
             return new LoginResponseDto { Success = false };
-        }
-    }
-
-    public async Task<ApiResponse<UsuarioDto>> RegisterAsync(RegisterRequestDto request)
-    {
-        try
-        {
-            var emailExiste = await _usuarioRepository.ExistePorEmailAsync(request.Email);
-            if (emailExiste)
-            {
-                return ApiResponse<UsuarioDto>.ErrorResponse(
-                    "El email ya esta registrado",
-                    ["Email ya existe en el sistema"]);
-            }
-
-            var (hash, salt, algorithm, iterations) = _passwordHasher.HashPassword(request.Password);
-            var emailNormalizado = request.Email.ToUpperInvariant();
-
-            var usuarioId = await _usuarioRepository.InsertarUsuarioAsync(
-                nombre: request.Nombre,
-                apellido: request.Apellido,
-                email: request.Email,
-                emailNormalizado: emailNormalizado,
-                nombreUsuario: request.NombreUsuario,
-                passwordHash: hash,
-                passwordSalt: salt,
-                hashAlgorithm: algorithm,
-                iteraciones: iterations);
-
-            return ApiResponse<UsuarioDto>.SuccessResponse(
-                new UsuarioDto
-                {
-                    UsuarioId = usuarioId,
-                    Nombre = request.Nombre,
-                    Apellido = request.Apellido,
-                    Email = request.Email,
-                    NombreUsuario = request.NombreUsuario,
-                    Telefono = request.Telefono,
-                    Estado = "Activo",
-                    FechaCreacion = DateTime.UtcNow
-                },
-                "Usuario registrado exitosamente");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error durante el registro");
-            return ApiResponse<UsuarioDto>.ErrorResponse("Error durante el registro", [ex.Message]);
         }
     }
 

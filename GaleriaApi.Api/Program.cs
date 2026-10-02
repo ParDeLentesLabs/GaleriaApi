@@ -94,7 +94,21 @@ builder.Services.AddAuthorization(options =>
             ctx.User.HasClaim("token_type", "pre_auth") || ctx.User.HasClaim("token_type", "access")));
 });
 
+// nginx, en el mismo servidor, manda la IP real del cliente en X-Forwarded-For. Solo se le cree a lo
+// que llega por la red interna de Docker o por loopback: desde internet la API ya no es alcanzable
+// (firewall de Galería), así que nadie de afuera puede inventarse la cabecera.
+builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
+                             | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("172.16.0.0/12"));
+    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("10.0.0.0/8"));
+    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse("192.168.0.0/16"));
+});
+
 var app = builder.Build();
+
+app.UseForwardedHeaders();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())

@@ -782,13 +782,15 @@ public sealed class AccesosService : IAccesosService
             var roles = await _rolRepository.ListarAsync();
             var catalogo = await _moduloRepository.ListarCatalogoAsync();
             var todosIds = catalogo.Select(x => x.ModuloId).Distinct().ToList();
+            // Una sola consulta para todos los roles (antes, una conexión por rol y en paralelo).
+            var porRol = await _moduloRepository.ListarModuloIdsDeTodosLosRolesAsync();
 
-            var tareas = roles.Select(async rol =>
+            var resultado = roles.Select(rol =>
             {
                 var esSuperAdmin = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
                 var moduloIds = esSuperAdmin
                     ? todosIds
-                    : (await _moduloRepository.ListarModuloIdsPorRolAsync(rol.RoleId)).Distinct().ToList();
+                    : (porRol.TryGetValue(rol.RoleId, out var ids) ? ids.Distinct().ToList() : []);
 
                 return new RolMatrizDto
                 {
@@ -798,10 +800,9 @@ public sealed class AccesosService : IAccesosService
                     IsSuperAdmin = esSuperAdmin,
                     ModuloIds = moduloIds
                 };
-            });
+            }).ToList();
 
-            var resultado = await Task.WhenAll(tareas);
-            return ApiResponse<List<RolMatrizDto>>.SuccessResponse([.. resultado]);
+            return ApiResponse<List<RolMatrizDto>>.SuccessResponse(resultado);
         }
         catch (Exception ex)
         {
