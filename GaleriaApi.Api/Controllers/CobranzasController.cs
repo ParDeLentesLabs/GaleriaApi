@@ -35,9 +35,7 @@ public sealed class CobranzasController : ControllerBase
 
         // Como el nivel 1 de FoxPro: el administrador puede registrar un cobro de otro día;
         // el cajero cobra siempre con la fecha de hoy.
-        var puedeElegirFecha = User.HasClaim("is_superadmin", "true")
-                            || User.IsInRole("SuperAdmin")
-                            || User.IsInRole("AdminGaleria");
+        var puedeElegirFecha = Administracion.EsAdministrador(User);
 
         try
         {
@@ -421,7 +419,10 @@ public sealed class CobranzasController : ControllerBase
     }
 
     /// <summary>Anula un recibo: marca Estado=0 y revierte SituacionActual.</summary>
+    // Anular es del módulo 34 (Anulación de Recibos), no del 30: Cobranzas cobra pero no anula,
+    // como el nivel 2 de FoxPro.
     [HttpDelete("recibo/{recibo}")]
+    [Modulo(34)]
     public async Task<ActionResult<AnulacionResultDto>> AnularRecibo(
         string recibo,
         CancellationToken cancellationToken = default)

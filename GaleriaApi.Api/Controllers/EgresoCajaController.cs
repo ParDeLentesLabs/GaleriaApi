@@ -67,6 +67,7 @@ public sealed class EgresoCajaController : ControllerBase
     }
 
     [HttpDelete("recibo/{recibo}")]
+    [SoloAdministracion("Anular un egreso lo hace la administración: el administrador de la galería o el SuperAdmin.")]
     public async Task<IActionResult> Anular(string recibo, CancellationToken cancellationToken)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;

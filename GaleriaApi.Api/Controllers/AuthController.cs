@@ -11,6 +11,7 @@ namespace GaleriaApi.Api.Controllers;
 [Route("api/[controller]")]
 // Iniciar sesion y elegir galeria.
 [AccesoLibre]
+// Ya no hay registro anónimo (/api/auth/register): los usuarios los crea el SuperAdmin en Accesos.
 public sealed class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;
@@ -18,6 +19,14 @@ public sealed class AuthController : ControllerBase
     public AuthController(IAuthService authService)
     {
         _authService = authService;
+    }
+
+    // Detrás de nginx la IP real llega por X-Forwarded-For (ver UseForwardedHeaders en Program.cs).
+    private string? IpCliente()
+    {
+        var ip = HttpContext.Connection.RemoteIpAddress;
+        if (ip is null) return null;
+        return (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
     }
 
     [HttpPost("login")]
@@ -29,7 +38,7 @@ public sealed class AuthController : ControllerBase
             return BadRequest(ModelState);
         }
 
-        var response = await _authService.LoginAsync(request);
+        var response = await _authService.LoginAsync(request, IpCliente());
         return response.Success ? Ok(response) : Unauthorized(response);
     }
 
@@ -42,7 +51,7 @@ public sealed class AuthController : ControllerBase
             return BadRequest(ModelState);
         }
 
-        var response = await _authService.GoogleLoginAsync(request);
+        var response = await _authService.GoogleLoginAsync(request, IpCliente());
         return response.Success ? Ok(response) : Unauthorized(response);
     }
 
@@ -82,24 +91,6 @@ public sealed class AuthController : ControllerBase
 
         var response = await _authService.ConfirmarEmpresaAsync(request);
         return response.Success ? Ok(response) : Unauthorized(response);
-    }
-
-    [HttpPost("register")]
-    [AllowAnonymous]
-    public async Task<ActionResult<ApiResponse<UsuarioDto>>> Register([FromBody] RegisterRequestDto request)
-    {
-        if (!ModelState.IsValid)
-        {
-            return BadRequest(ModelState);
-        }
-
-        var response = await _authService.RegisterAsync(request);
-        if (!response.Success)
-        {
-            return BadRequest(response);
-        }
-
-        return CreatedAtAction(nameof(GetProfile), new { id = response.Data!.UsuarioId }, response);
     }
 
     [HttpGet("profile")]
