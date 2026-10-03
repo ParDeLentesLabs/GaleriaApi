@@ -23,7 +23,7 @@ public static class DistribucionPagoCuotas
     /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
     public const decimal Tolerancia = 0.005m;
 
-    private const string CuotasYaNoPendientes =
+    public const string CuotasYaNoPendientes =
         "Una o más cuotas elegidas ya no están pendientes en esta tienda (se cobraron en otro recibo): actualice la pantalla y vuelva a elegirlas.";
 
     /// <summary>

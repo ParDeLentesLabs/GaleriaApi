@@ -473,9 +473,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             ? asignaciones.Select(a => a.CuotaId).Distinct().ToList()
             : (deudaIds?.Distinct().ToList() ?? []);
 
-        // Las cuotas elegidas tienen que ser de la tienda que paga.
+        if (idsExplicitos.Count > 0)
+        {
+            await RevisarCuotasElegidasAsync(
+                connection, transaction, empresaId, tienda, grupo, idsExplicitos,
+                estricto: !aceptarSobrante, cancellationToken);
+        }
+
+        // Las cuotas elegidas tienen que ser de la tienda y del concepto que se cobra: sin el grupo, un recibo de
+        // mantenimiento en soles podía cancelar cuotas de alquiler en dólares de la misma tienda (B-36).
         var filtro = idsExplicitos.Count > 0
-            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)}) AND m.Codigo = @Tienda"
+            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)}) AND m.Codigo = @Tienda AND m.Grupo = @Grupo"
             : "AND m.Codigo = @Tienda AND (@Reg IS NULL OR m.Reg = @Reg) AND m.Grupo = @Grupo";
 
         var sql = $"""
@@ -509,6 +517,55 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         }
 
         return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones, aceptarSobrante);
+    }
+
+    /// <summary>
+    /// Las cuotas que eligió el cobro (con importe por cuota o solo sus ids):
+    /// <para>· Una de otra tienda o de otro concepto (ALQUILER / MANTENIMIENTO) no se paga nunca (B-36).</para>
+    /// <para>· Sin «aceptar sobrante», una que ya se cobró en otro recibo o que ya no existe frena el cobro: con solo los
+    /// ids (sin importe por cuota) se saltaba en silencio y el recibo quedaba sin aplicarse, como el cobro repetido de
+    /// B-10. Así se mira aunque la cuota no sea de las que reparte el cobro (cargos sin mes).</para>
+    /// </summary>
+    private static async Task RevisarCuotasElegidasAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        string tienda,
+        string grupo,
+        IReadOnlyList<int> ids,
+        bool estricto,
+        CancellationToken cancellationToken)
+    {
+        var sql = $"""
+            SELECT ISNULL(SUM(CASE WHEN LTRIM(RTRIM(ISNULL(m.Codigo, ''))) <> @Tienda
+                                     OR UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) <> @Grupo THEN 1 ELSE 0 END), 0) AS Ajenas,
+                   ISNULL(SUM(CASE WHEN LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Tienda
+                                    AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = @Grupo
+                                    AND (m.Recibo IS NOT NULL OR ISNULL(m.Estado, 0) = 1) THEN 1 ELSE 0 END), 0) AS YaCobradas,
+                   COUNT(*) AS Encontradas
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.MovimientoId IN ({string.Join(",", ids)});
+            """;
+
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda.Trim());
+        cmd.Parameters.AddWithValue("@Grupo", grupo.Trim().ToUpperInvariant());
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await r.ReadAsync(cancellationToken)) return;
+
+        var ajenas = r.GetInt32(0);
+        var yaCobradas = r.GetInt32(1);
+        var encontradas = r.GetInt32(2);
+
+        if (ajenas > 0)
+            throw new InvalidOperationException(
+                $"{ajenas} de las cuotas elegidas no son de la tienda {tienda.Trim()} o no son de {grupo.Trim().ToUpperInvariant()}: " +
+                "actualice la pantalla y vuelva a elegirlas.");
+
+        if (estricto && (yaCobradas > 0 || encontradas < ids.Count))
+            throw new InvalidOperationException(DistribucionPagoCuotas.CuotasYaNoPendientes);
     }
 
     public async Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(

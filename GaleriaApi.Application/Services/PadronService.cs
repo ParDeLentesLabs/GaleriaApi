@@ -108,12 +108,14 @@ public sealed class PadronService : IPadronService
     public async Task<bool> SincronizarPagoMensualAsync(int usuarioId, int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        ValidarPagoMensual(pagoMensual);
         return await _padronRepository.ActualizarPagoMensualPorTiendaIdAsync(empresaId, tiendaId, pagoMensual, moneda, cancellationToken);
     }
 
     public async Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        ValidarPagoMensual(pagoMensual);
         return await _padronRepository.ActualizarPagoMensualPorPadronIdAsync(empresaId, padronId, pagoMensual, moneda, cancellationToken);
     }
 
@@ -383,6 +385,19 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.ActualizarSituacionAsync(empresaId, padronId, situacion.ToUpperInvariant(), cancellationToken);
     }
 
+    /// <summary>Un pago mensual de −1, 0 o 0,001 se guardaba tal cual (B-07 del CODIGO 123); vacío lo deja sin pago.</summary>
+    private static void ValidarPagoMensual(decimal? pagoMensual)
+    {
+        if (pagoMensual is not { } pago)
+        {
+            return;
+        }
+
+        ReglasDeDatos.Exigir(
+            ReglasDeDatos.MotivoMonto(pago, "El pago mensual"),
+            pago > 999_999.99m ? "El pago mensual no puede pasar de 999 999,99." : null);
+    }
+
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
     {
         var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(usuarioId, empresaId);
@@ -444,13 +459,24 @@ public sealed class PadronService : IPadronService
             throw new ArgumentException("Situación inválida. Valores permitidos: ACTUAL, VENCIDO o LIBRE (FUTURO lo pone el sistema según la fecha de inicio).");
         }
 
+        // Fechas absurdas (año 1 o 9999) desbordaban el cálculo del fin (B-07) y un plazo cambiado sin las fechas dejaba
+        // meses sin cuota y corría el contrato siguiente (B-37). Ningún contrato guardado incumple estas reglas (03/10/2026).
+        // Se miran antes de calcular el fin (con un inicio en 9999 el cálculo desbordaba) y otra vez con el fin calculado.
+        var motivo = ContratoSiguiente.MotivoFechasInvalidas(dto.FechaInicio, dto.FechaFin, dto.NumeroMeses);
+
         // Por la API podía llegar el plazo sin la fecha de fin y el contrato quedaba sin fin, lo que rompe el contrato
         // siguiente y la activación (B-26): el fin sale del inicio y el plazo.
         var fechaFin = dto.FechaFin;
-        if (fechaFin is null && dto.FechaInicio is { } inicio
+        if (motivo is null && fechaFin is null && dto.FechaInicio is { } inicio
             && dto.NumeroMeses is { } meses && meses >= ContratoSiguiente.MesesMinimos && meses <= ContratoSiguiente.MesesMaximos)
         {
             fechaFin = inicio.Date.AddMonths((int)meses);
+            motivo = ContratoSiguiente.MotivoFechasInvalidas(dto.FechaInicio, fechaFin, dto.NumeroMeses);
+        }
+
+        if (motivo is not null)
+        {
+            throw new ArgumentException(motivo);
         }
 
         return new PadronSaveModel

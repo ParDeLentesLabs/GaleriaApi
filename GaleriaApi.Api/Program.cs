@@ -26,7 +26,10 @@ builder.Services.AddControllers(options =>
 
     // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
     options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
-});
+})
+// Datos que no se pueden leer o que no caben: un 400 con «message» en español en vez del texto técnico en inglés (I-02).
+.ConfigureApiBehaviorOptions(options =>
+    options.InvalidModelStateResponseFactory = GaleriaApi.Api.Errores.ErroresDeModelo.Respuesta);
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
@@ -136,6 +139,36 @@ app.UseExceptionHandler(errorApp =>
 
         // Codigo corto que ve el usuario y que permite ubicar el error en el log.
         var referencia = context.TraceIdentifier;
+
+        // Las validaciones de los servicios lanzan ArgumentException con el motivo para el usuario: si un controlador no
+        // la atrapa, es un 400 y no un 500 (B-07 del CODIGO 123). Las subclases (ArgumentNullException,
+        // ArgumentOutOfRangeException) suelen ser errores de programacion y siguen siendo 500.
+        if (ex.GetType() == typeof(ArgumentException))
+        {
+            logger.LogWarning("[VALIDACION] Ref {Referencia} | {Method} {Path} | {Message}",
+                referencia, context.Request.Method, context.Request.Path, ex.Message);
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { message = ex.Message, referencia });
+            return;
+        }
+
+        // Un texto o un numero fuera de medida, una fecha fuera de rango o un repetido llegan como error de SQL: son
+        // datos del pedido, no fallas del servidor (B-04 del CODIGO 123).
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is Microsoft.Data.SqlClient.SqlException sql
+                && GaleriaApi.Api.Errores.ErrorDeDatos.Traducir(sql.Number, sql.Message) is { } datos)
+            {
+                logger.LogWarning(ex,
+                    "[DATOS FUERA DE MEDIDA] Ref {Referencia} | {Method} {Path} | SQL {Numero} -> {Estado}",
+                    referencia, context.Request.Method, context.Request.Path, sql.Number, datos.Estado);
+                context.Response.StatusCode = datos.Estado;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsJsonAsync(new { message = datos.Mensaje, referencia });
+                return;
+            }
+        }
 
         logger.LogError(ex,
             "[EXCEPCION NO MANEJADA] Ref {Referencia} | {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",

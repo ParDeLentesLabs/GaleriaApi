@@ -37,8 +37,10 @@ public sealed class EgresoCajaService : IEgresoCajaService
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
-        if (dto.Monto <= 0)
-            throw new ArgumentException("El monto debe ser mayor a cero.");
+        // Un monto de 0,001 se guardaba como 0,00 y una fecha del año 1 rompía el reporte (B-07 del CODIGO 123).
+        ReglasDeDatos.Exigir(
+            ReglasDeDatos.MotivoMonto(dto.Monto),
+            ReglasDeDatos.MotivoFecha(dto.Fecha, "la fecha del egreso"));
 
         var grupo = string.IsNullOrWhiteSpace(dto.Grupo) ? string.Empty : dto.Grupo.Trim().ToUpperInvariant();
         if (string.IsNullOrWhiteSpace(dto.Concepto))

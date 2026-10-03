@@ -68,6 +68,11 @@ public sealed class CobranzaService : ICobranzaService
             montoSoles = dto.MontoSoles > 0
                 ? ReglasTipoCambioDia.Redondear2(dto.MontoSoles)
                 : 0m;
+
+            // Y tiene que salir del tipo de cambio del dia: antes se grababa lo que mandara la pantalla (US$ 10 = S/ 1,00).
+            // Se admite el redondeo de pasar soles a dolares (medio centavo de dolar por el tipo de cambio) (B-06).
+            if (montoSoles > 0 && ReglasTipoCambioDia.MotivoSolesQueNoCorresponden(dto.Monto, tipoCambio, montoSoles) is { } motivo)
+                throw new ArgumentException(motivo);
         }
 
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;

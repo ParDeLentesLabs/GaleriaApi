@@ -4,14 +4,18 @@ using GaleriaApi.Domain.Services;
 using GaleriaApi.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using System.Text;
 
 namespace GaleriaApi.Infrastructure.Repositories;
 
 public sealed class PadronRepository : BaseRepository, IPadronRepository
 {
-    public PadronRepository(IConfiguration configuration) : base(configuration)
+    private readonly ILogger<PadronRepository> _logger;
+
+    public PadronRepository(IConfiguration configuration, ILogger<PadronRepository> logger) : base(configuration)
     {
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<Padron>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
@@ -662,7 +666,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     /// entre su fin y su inicio + plazo (con un plazo creíble), como <c>date</c>.
     /// </summary>
     private static string FinExclusivoSql(string alias) => $"""
-        CASE WHEN {alias}.FechaInicio IS NULL OR ISNULL({alias}.NumeroMeses, 0) < 1 OR {alias}.NumeroMeses > {ContratoSiguiente.MesesCreibles}
+        CASE WHEN {alias}.FechaInicio IS NULL OR {alias}.FechaInicio >= '9000-01-01'
+                  OR ISNULL({alias}.NumeroMeses, 0) < 1 OR {alias}.NumeroMeses > {ContratoSiguiente.MesesCreibles}
                   THEN CAST({alias}.FechaFin AS date)
              WHEN {alias}.FechaFin IS NULL
                   OR DATEADD(month, CAST({alias}.NumeroMeses AS int), CAST({alias}.FechaInicio AS date)) > CAST({alias}.FechaFin AS date)
@@ -873,8 +878,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     /// fechas de dos contratos vigentes o a futuro (contando hasta su primer día libre,
     /// <see cref="ContratoSiguiente.FinExclusivo"/>), ni hay dos ACTUAL a la vez. Un contrato que empieza después de
     /// hoy queda FUTURO hasta su inicio, haya o no otro vigente; si su inicio ya llegó pasa a ACTUAL y deja VENCIDO al
-    /// anterior. Si no cambian la tienda, las fechas ni la situación, no se revisa nada (para no trabar la edición de
-    /// datos antiguos).
+    /// anterior. Si no cambian la tienda, las fechas, el plazo (hasta dónde llega el contrato) ni la situación, no se
+    /// revisa nada (para no trabar la edición de datos antiguos).
     /// </summary>
     /// <returns>La situación con que queda el contrato.</returns>
     /// <exception cref="InvalidOperationException">El cambio dejaría dos contratos cruzados o dos vigentes.</exception>
@@ -882,9 +887,13 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         SqlConnection connection, SqlTransaction tx, int empresaId, int padronId, ContratoGuardado guardado,
         string puesto, string pedida, DateTime? inicio, DateTime? fin, int meses, CancellationToken ct)
     {
+        // El plazo también cuenta: 18 → 24 meses con las mismas fechas corre el primer día libre del contrato y antes
+        // pasaba sin mirar si chocaba con el contrato siguiente (B-37).
         var mismoPuesto = string.Equals(guardado.Puesto, puesto, StringComparison.OrdinalIgnoreCase);
         if (mismoPuesto && guardado.Situacion == pedida
-            && guardado.FechaInicio?.Date == inicio?.Date && guardado.FechaFin?.Date == fin?.Date)
+            && guardado.FechaInicio?.Date == inicio?.Date && guardado.FechaFin?.Date == fin?.Date
+            && ContratoSiguiente.FinExclusivo(guardado.FechaInicio, guardado.NumeroMeses, guardado.FechaFin)
+               == ContratoSiguiente.FinExclusivo(inicio, meses, fin))
         {
             return pedida;
         }
@@ -1457,7 +1466,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             }
 
             // La ampliación no puede cruzarse con un contrato siguiente de la misma tienda (a futuro o ya renovado): uno
-            // que empieza después que este y antes de que terminen las cuotas nuevas.
+            // que empieza después que este y antes de que terminen las cuotas nuevas. Solo cuentan los que siguen en pie
+            // (ACTUAL o FUTURO): uno posterior ya VENCIDO o sin situación trababa la adenda sin motivo (B-40).
             await using (var cmd = new SqlCommand("""
                 SELECT TOP 1 Reg, FechaInicio
                 FROM dbo.Padron
@@ -1467,6 +1477,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                   AND LTRIM(RTRIM(Puesto)) = @Puesto
                   AND PadronId <> @PadronId
                   AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
+                  AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) IN ('ACTUAL', 'FUTURO')
                   AND FechaInicio > ISNULL(@InicioEste, DATEADD(day, -1, @FinAnterior))
                   AND FechaInicio < @FinCuotas
                 ORDER BY FechaInicio;
@@ -1607,6 +1618,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     /// <para>Va tienda por tienda y con el candado de la tienda (el mismo del alta, la renovación y la ampliación):
     /// antes bloqueaba todo el padrón y podía trabar a quien estaba guardando un contrato (B-31). Una tienda con el
     /// candado tomado se activa en la vuelta siguiente.</para>
+    /// <para>Los contratos sin puesto no son de ninguna tienda y no se activan (antes se tomaban todos juntos como una
+    /// tienda, sin candado). Si una tienda falla por otro motivo, queda en el log y se sigue con las demás (B-38).</para>
     /// </summary>
     public async Task<int> ActivarContratosFuturosAsync(CancellationToken cancellationToken = default)
     {
@@ -1615,10 +1628,11 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         {
             await connection.OpenAsync(cancellationToken);
             await using var cmd = new SqlCommand($"""
-                SELECT DISTINCT EmpresaId, LTRIM(RTRIM(ISNULL(Puesto, '')))
+                SELECT DISTINCT EmpresaId, LTRIM(RTRIM(Puesto))
                 FROM dbo.Padron
                 WHERE BorradoLogico = 0
                   AND ISNULL(Activo, '') <> 'N'
+                  AND LTRIM(RTRIM(ISNULL(Puesto, ''))) <> ''
                   AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO'
                   AND FechaInicio IS NOT NULL
                   AND CAST(FechaInicio AS date) <= {HoraPeru.SqlHoy};
@@ -1638,10 +1652,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
             try
             {
-                if (puesto.Length > 0)
-                {
-                    await TomarCandadoAsync(connection, tx, CandadoTienda(empresaId, puesto), cancellationToken);
-                }
+                await TomarCandadoAsync(connection, tx, CandadoTienda(empresaId, puesto), cancellationToken);
 
                 await using (var cmd = new SqlCommand(SqlActivarFuturoDeTienda, connection, tx) { CommandTimeout = 60 })
                 {
@@ -1652,17 +1663,20 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
                 await tx.CommitAsync(cancellationToken);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 if (tx.Connection is not null)
                 {
-                    await tx.RollbackAsync(cancellationToken);
+                    await tx.RollbackAsync(CancellationToken.None);
                 }
 
-                // Alguien está guardando un contrato de esa tienda: se activa en la vuelta siguiente.
+                // Alguien está guardando un contrato de esa tienda: se activa en la vuelta siguiente. Cualquier otro error
+                // queda en el log y no deja sin activar a las tiendas que faltan.
                 if (ex is not ContratoEnConflictoException)
                 {
-                    throw;
+                    _logger.LogWarning(ex,
+                        "[ContratosFuturos] No se pudo activar el contrato a futuro de la tienda {Puesto} (galería {EmpresaId}); se reintenta en la vuelta siguiente.",
+                        puesto, empresaId);
                 }
             }
         }
