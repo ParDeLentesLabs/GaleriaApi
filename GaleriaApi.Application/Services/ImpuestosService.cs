@@ -32,6 +32,12 @@ public sealed class ImpuestosService : IImpuestosService
 
     public async Task<ConstanteImpuestoDto> GuardarConstantesAsync(int empresaId, ActualizarConstanteImpuestoDto dto, CancellationToken ct = default)
     {
+        // Porcentajes negativos y una UIT de cero o negativa se guardaban y torcían todo el cálculo (B-07 del CODIGO 123).
+        if (dto.PorcentajeRenta is < 0 or > 100 || dto.PorcentajeIGV is < 0 or > 100 || dto.TasaRetencion is < 0 or > 100)
+            throw new ArgumentException("Los porcentajes deben estar entre 0 y 100.");
+        if (dto.UIT <= 0)
+            throw new ArgumentException("La UIT debe ser mayor a cero.");
+
         var entity = new ConstanteImpuesto
         {
             EmpresaId       = empresaId,
@@ -367,10 +373,16 @@ public sealed class ImpuestosService : IImpuestosService
     private static DateTime FinDeMes(PeriodoImpuesto p) =>
         new DateTime(p.Anio, p.Mes, 1).AddMonths(1).AddDays(-1);
 
+    /// <summary>
+    /// Vacío o cero es «sin tipo de cambio» (vale si no hay contratos en dólares); si se escribe, entre los mismos topes que
+    /// el del día: 0,001 pasaba y convertía los dólares en casi nada (B-07 del CODIGO 123).
+    /// </summary>
     private static void ValidarTipoCambio(decimal? tipoCambio)
     {
-        if (tipoCambio is < 0 or > 100)
-            throw new ArgumentException("El tipo de cambio no es válido.");
+        if (tipoCambio is < 0 || tipoCambio is > 0 and (< ReglasTipoCambioDia.Minimo or > ReglasTipoCambioDia.Maximo))
+            throw new ArgumentException(
+                $"El tipo de cambio debe estar entre {ReglasTipoCambioDia.Minimo:0.##} y {ReglasTipoCambioDia.Maximo:0.##} soles por dólar " +
+                "(o vacío si no hay contratos en dólares).");
     }
 
     private static ConstanteImpuestoDto MapConstante(ConstanteImpuesto e) => new()

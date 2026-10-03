@@ -61,7 +61,12 @@ public sealed class ContratoDocumentoController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Quién bajó cada contrato y cuándo: es control de la administración, no de quien cobra. Al subir el módulo 13 a la
+    /// clase para que Cobranzas baje el contrato (B-23), esta lista le había quedado abierta (F-14).
+    /// </summary>
     [HttpGet("descargas")]
+    [Modulo(5014)]
     public async Task<IActionResult> ListarDescargas(int padronId, CancellationToken ct)
     {
         try

@@ -87,4 +87,24 @@ public class TipoCambioDiaTests
         Assert.Equal(1523.25m, ReglasTipoCambioDia.ConvertirASoles(450m, 3.385m));
         Assert.Equal(0.38m, ReglasTipoCambioDia.ConvertirASoles(0.1m, 3.75m));
     }
+
+    // ── soles de un cobro en dólares (B-06 del CODIGO 123) ─────────────────────────
+
+    [Theory]
+    [InlineData(10, 3.45, 34.50)]     // justo
+    [InlineData(28.99, 3.45, 100.00)] // se escribieron S/ 100 y la pantalla calculó US$ 28,99 (= S/ 100,02)
+    [InlineData(450, 3.385, 1523.25)]
+    public void Los_soles_que_salen_del_tipo_de_cambio_se_aceptan(decimal dolares, decimal tipoCambio, decimal soles)
+        => Assert.Null(ReglasTipoCambioDia.MotivoSolesQueNoCorresponden(dolares, tipoCambio, soles));
+
+    [Theory]
+    [InlineData(10, 3.45, 35.50)]  // lo que grabó el 3.er QA: el equivalente que mandó la pantalla
+    [InlineData(10, 3.45, 1.00)]   // el del 1.er QA
+    public void Los_soles_que_no_salen_del_tipo_de_cambio_se_rechazan(decimal dolares, decimal tipoCambio, decimal soles)
+    {
+        var motivo = ReglasTipoCambioDia.MotivoSolesQueNoCorresponden(dolares, tipoCambio, soles);
+
+        Assert.NotNull(motivo);
+        Assert.Contains("34", motivo);
+    }
 }

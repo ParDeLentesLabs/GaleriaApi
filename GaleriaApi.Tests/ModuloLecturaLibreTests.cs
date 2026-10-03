@@ -66,4 +66,12 @@ public sealed class ModuloLecturaLibreTests
     {
         Denegado(await Autorizar(typeof(ContratoDocumentoController), nameof(ContratoDocumentoController.DescargarWord), "GET", "18"));
     }
+
+    [Fact]
+    public async Task LaListaDeDescargas_SoloLaVeQuienTieneContratos()
+    {
+        // Cobranzas (13) baja el contrato pero no ve quién lo bajó (F-14).
+        Denegado(await Autorizar(typeof(ContratoDocumentoController), nameof(ContratoDocumentoController.ListarDescargas), "GET", "13"));
+        Assert.Null(await Autorizar(typeof(ContratoDocumentoController), nameof(ContratoDocumentoController.ListarDescargas), "GET", "5014"));
+    }
 }

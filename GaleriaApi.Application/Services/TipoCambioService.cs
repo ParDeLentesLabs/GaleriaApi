@@ -3,6 +3,7 @@ using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
 using Microsoft.Extensions.Logging;
 
 namespace GaleriaApi.Application.Services;
@@ -50,10 +51,11 @@ public sealed class TipoCambioService : ITipoCambioService
             return ApiResponse<TipoCambioDto>.ErrorResponse("Formato de fecha inválido. Use yyyy-MM-dd");
         if (fecha.Year < 2000 || fecha > DateOnly.FromDateTime(DateTime.Today).AddDays(31))
             return ApiResponse<TipoCambioDto>.ErrorResponse("La fecha no es válida.");
-        if (dto.Compra <= 0 || dto.Venta <= 0)
-            return ApiResponse<TipoCambioDto>.ErrorResponse("La compra y la venta deben ser mayores que cero.");
-        if (dto.Compra > 100 || dto.Venta > 100)
-            return ApiResponse<TipoCambioDto>.ErrorResponse("La compra y la venta no pueden pasar de 100.");
+        // Los mismos topes que el tipo de cambio del día: 0,001 pasaba (B-07 del CODIGO 123).
+        if (dto.Compra < ReglasTipoCambioDia.Minimo || dto.Venta < ReglasTipoCambioDia.Minimo
+            || dto.Compra > ReglasTipoCambioDia.Maximo || dto.Venta > ReglasTipoCambioDia.Maximo)
+            return ApiResponse<TipoCambioDto>.ErrorResponse(
+                $"La compra y la venta deben estar entre {ReglasTipoCambioDia.Minimo:0.##} y {ReglasTipoCambioDia.Maximo:0.##} soles por dólar.");
         if (dto.Venta < dto.Compra)
             return ApiResponse<TipoCambioDto>.ErrorResponse("La venta no puede ser menor que la compra.");
 

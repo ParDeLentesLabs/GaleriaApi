@@ -368,4 +368,65 @@ public sealed class ContratoSiguienteTests
         Assert.True(pdf.Length > 1000);
         Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
     }
+
+    // ── fechas y plazo del contrato que se guarda (B-07, B-37 del 3.er QA) ─────────
+
+    [Theory]
+    [InlineData("2026-01-01", "2026-12-31", 12)]   // fin «último día»
+    [InlineData("2026-01-15", "2027-01-15", 12)]   // fin el mismo día del mes
+    [InlineData("2026-01-31", "2026-02-28", 1)]    // mes corto
+    [InlineData("2026-10-01", "2027-03-31", 6)]
+    public void FechasYPlazo_QueCalzan_SeAceptan(string inicio, string fin, int meses)
+        => Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(DateTime.Parse(inicio), DateTime.Parse(fin), meses));
+
+    [Fact]
+    public void UnPlazoMasLargoQueLasFechas_SeRechaza()
+    {
+        // B-37: el plazo pasó de 18 a 24 meses sin tocar las fechas.
+        var motivo = ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2027, 6, 30), 24);
+
+        Assert.NotNull(motivo);
+        Assert.Contains("24 mes(es)", motivo);
+        Assert.Contains("unos 18 mes(es)", motivo);
+    }
+
+    [Fact]
+    public void UnPlazoMasCortoQueLasFechas_TambienSeRechaza()
+        => Assert.NotNull(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2027, 12, 31), 12));
+
+    [Theory]
+    [InlineData("0001-01-01", null)]
+    [InlineData("9999-12-01", null)]
+    [InlineData("2026-01-01", "9999-12-31")]
+    [InlineData("1899-12-31", "2026-01-01")]
+    public void FechasFueraDe1900A2100_SeRechazan(string inicio, string? fin)
+        => Assert.NotNull(ContratoSiguiente.MotivoFechasInvalidas(DateTime.Parse(inicio), fin is null ? null : DateTime.Parse(fin), null));
+
+    [Fact]
+    public void UnFinAntesDelInicio_SeRechaza()
+        => Assert.Contains("anterior", ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 5, 1), new DateTime(2026, 4, 30), null));
+
+    [Fact]
+    public void SinLasDosFechasOSinPlazo_NoSeExigeQueCalcen()
+    {
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(null, null, 12));
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), null, 12));
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), null));
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), 0));
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), 2000));
+    }
+
+    [Fact]
+    public void FinExclusivo_ConUnInicioCercaDel9999_NoDesborda()
+    {
+        // B-07: AddMonths pasaba del año 9999 y la consulta de la tienda respondía 500.
+        Assert.Equal(new DateTime(9999, 12, 31), ContratoSiguiente.FinExclusivo(new DateTime(9999, 6, 1), 12, new DateTime(9999, 12, 31)));
+        Assert.Null(ContratoSiguiente.FinExclusivo(new DateTime(9999, 6, 1), 12, null));
+    }
+
+    [Theory]
+    [InlineData("9000-01-01")]
+    [InlineData("9999-12-31")]
+    public void Ampliar_UnContratoConUnFinFueraDeRango_PideCorregirlo(string fin)
+        => Assert.Throws<ArgumentException>(() => ContratoSiguiente.Ampliar(null, DateTime.Parse(fin), 12, 6));
 }
