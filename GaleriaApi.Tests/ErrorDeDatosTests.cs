@@ -42,4 +42,27 @@ public sealed class ErrorDeDatosTests
     [InlineData(8134)]   // división por cero
     public void LosDemasErrores_SiguenSiendo500(int numero)
         => Assert.Null(ErrorDeDatos.Traducir(numero, "x"));
+
+    [Fact]
+    public void SoloLasValidacionesDelSistema_SeRespondenComo400()
+    {
+        // F-15: una ArgumentException del propio código es una validación; una de .NET (aquí Enum.Parse) no.
+        Assert.True(ErrorDeDatos.EsValidacionDelSistema(Lanzar(() => throw new ArgumentException("motivo"))));
+        Assert.False(ErrorDeDatos.EsValidacionDelSistema(Lanzar(() => Enum.Parse(typeof(DayOfWeek), "QA123"))));
+        Assert.False(ErrorDeDatos.EsValidacionDelSistema(Lanzar(() => throw new ArgumentNullException("x"))));
+    }
+
+    private static Exception Lanzar(Action accion)
+    {
+        try
+        {
+            accion();
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+
+        throw new InvalidOperationException("No lanzó.");
+    }
 }

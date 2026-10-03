@@ -101,7 +101,15 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
 
     public async Task GuardarPlantillaAsync(int empresaId, GuardarPlantillaDto dto, string? usuario, CancellationToken ct = default)
     {
-        var clausulas = dto.Clausulas
+        // Una plantilla vacía (o con cláusulas en blanco) dejaba todos los contratos impresos sin texto (B-08 del CODIGO 123).
+        var lista = dto.Clausulas ?? [];
+        if (lista.Count == 0)
+            throw new ArgumentException("La plantilla necesita sus cláusulas: sin ellas todos los contratos salen en blanco.");
+        var vacia = lista.FirstOrDefault(c => string.IsNullOrWhiteSpace(c.Cuerpo));
+        if (vacia is not null)
+            throw new ArgumentException($"La cláusula {vacia.Numero} está vacía: escriba su texto o quítela.");
+
+        var clausulas = lista
             .Select(c => new ClausulaContrato { Numero = c.Numero, Cuerpo = c.Cuerpo })
             .ToList();
         await _repo.GuardarPlantillaAsync(empresaId, clausulas, usuario, ct);

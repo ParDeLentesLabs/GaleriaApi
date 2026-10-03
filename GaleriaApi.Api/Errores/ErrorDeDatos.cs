@@ -29,6 +29,14 @@ public static partial class ErrorDeDatos
         _ => null,
     };
 
+    /// <summary>
+    /// Una <see cref="ArgumentException"/> justa (no sus subclases) lanzada por el código del sistema: es el motivo de una
+    /// validación, escrito para el usuario. Las de .NET o de las librerías traen textos técnicos en inglés (F-15).
+    /// </summary>
+    public static bool EsValidacionDelSistema(Exception ex)
+        => ex.GetType() == typeof(ArgumentException)
+           && ex.TargetSite?.DeclaringType?.Assembly.GetName().Name?.StartsWith("GaleriaApi", StringComparison.Ordinal) == true;
+
     private static string? Columna(string? mensaje)
         => mensaje is not null && ColumnaRegex().Match(mensaje) is { Success: true } m ? m.Groups[1].Value : null;
 

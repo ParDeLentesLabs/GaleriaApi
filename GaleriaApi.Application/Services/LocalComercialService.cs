@@ -15,6 +15,7 @@ public sealed class LocalComercialService : ILocalComercialService
     private readonly IPadronService _padronService;
     private readonly ITiendaDocumentoRepository _documentoRepository;
     private readonly IConfiguracionGaleriaRepository _configuracionRepository;
+    private readonly IPisoRepository _pisoRepository;
     private readonly string _basePath;
 
     public LocalComercialService(
@@ -23,9 +24,11 @@ public sealed class LocalComercialService : ILocalComercialService
         IPadronService padronService,
         ITiendaDocumentoRepository documentoRepository,
         IConfiguracionGaleriaRepository configuracionRepository,
+        IPisoRepository pisoRepository,
         IHostEnvironment env,
         IConfiguration configuration)
     {
+        _pisoRepository = pisoRepository;
         _localRepository = localRepository;
         _empresaRepository = empresaRepository;
         _padronService = padronService;
@@ -62,6 +65,7 @@ public sealed class LocalComercialService : ILocalComercialService
 
         if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, null, cancellationToken))
             throw new InvalidOperationException($"Ya existe un local con el código '{dto.Codigo}' en esta galería.");
+        await ValidarPisoAsync(empresaId, dto.PisoId, cancellationToken);
 
         var local = MapToEntity(dto, empresaId);
         var id = await _localRepository.CrearAsync(empresaId, local, cancellationToken);
@@ -79,6 +83,7 @@ public sealed class LocalComercialService : ILocalComercialService
 
         if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, tiendaId, cancellationToken))
             throw new InvalidOperationException($"Ya existe otro local con el código '{dto.Codigo}' en esta galería.");
+        await ValidarPisoAsync(empresaId, dto.PisoId, cancellationToken);
 
         var local = MapToEntity(dto, empresaId);
         var updated = await _localRepository.ActualizarAsync(empresaId, tiendaId, local, cancellationToken);
@@ -437,4 +442,17 @@ public sealed class LocalComercialService : ILocalComercialService
         TamanioBytes      = d.TamanioBytes,
         FechaCreacion     = d.FechaCreacion,
     };
+
+    /// <summary>El piso tiene que ser de la misma galería: antes un local nuevo podía quedar en un piso de otra (B-20).</summary>
+    private async Task ValidarPisoAsync(int empresaId, int? pisoId, CancellationToken cancellationToken)
+    {
+        if (pisoId is not { } id)
+        {
+            return;
+        }
+
+        var piso = await _pisoRepository.ObtenerPorIdAsync(id, cancellationToken);
+        if (piso is null || piso.EmpresaId != empresaId)
+            throw new InvalidOperationException("El piso elegido no es de esta galería: vuelva a elegirlo.");
+    }
 }

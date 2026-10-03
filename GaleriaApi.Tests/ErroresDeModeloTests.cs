@@ -41,5 +41,16 @@ public sealed class ErroresDeModeloTests
 
     [Fact]
     public void UnCampoObligatorio_LoNombra()
-        => Assert.Equal("«Nombre» es obligatorio", Assert.Single(Mensajes(("Nombre", "The Nombre field is required."))));
+        => Assert.Equal("Falta «Nombre»", Assert.Single(Mensajes(("Nombre", "The Nombre field is required."))));
+
+    [Fact]
+    public void UnParametroDeLaDireccionQueFalta_LoNombraYNoDiceQueFaltaElCuerpo()
+    {
+        // I-08: «?tienda=» obligatorio que no vino.
+        var estado = new ModelStateDictionary();
+        estado.AddModelError("tienda", "The tienda field is required.");
+        var cuerpo = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "dto" };
+
+        Assert.Equal("Falta «tienda»", Assert.Single(ErroresDeModelo.Mensajes(estado, cuerpo)));
+    }
 }

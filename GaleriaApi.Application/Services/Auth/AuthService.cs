@@ -14,6 +14,13 @@ namespace GaleriaApi.Application.Services.Auth;
 public sealed class AuthService : IAuthService
 {
     private readonly IUsuarioRepository _usuarioRepository;
+
+    /// <summary>
+    /// Lo que ve el usuario cuando algo falla sin un motivo previsto: el detalle (con nombres de la base, de las tablas o de
+    /// las clases) queda en el log y no en la respuesta (F-06 del CODIGO 123).
+    /// </summary>
+    private const string ErrorInesperado =
+        "No se pudo completar por un error del servidor (quedó registrado). Inténtelo de nuevo; si sigue, avise a la administración.";
     private readonly IRolRepository _rolRepository;
     private readonly IModuloRepository _moduloRepository;
     private readonly IEmpresaRepository _empresaRepository;
@@ -385,7 +392,7 @@ public sealed class AuthService : IAuthService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error obteniendo perfil");
-            return ApiResponse<UsuarioDto>.ErrorResponse("Error obteniendo perfil", [ex.Message]);
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error obteniendo perfil", [ErrorInesperado]);
         }
     }
 
@@ -454,6 +461,13 @@ public sealed class AuthService : IAuthService
                 return ApiResponse<string>.ErrorResponse("La nueva contraseña debe tener al menos 8 caracteres");
             }
 
+            // La misma clave no es un cambio: se aceptaba y quien la conocía seguía entrando (F-10).
+            if (_passwordHasher.VerifyPassword(
+                    request.PasswordNueva.Trim(), credenciales.Value.Hash, credenciales.Value.Salt, credenciales.Value.Iteraciones))
+            {
+                return ApiResponse<string>.ErrorResponse("La nueva contraseña tiene que ser distinta de la actual");
+            }
+
             var (hash, salt, algoritmo, iteraciones) = _passwordHasher.HashPassword(request.PasswordNueva.Trim());
             var ok = await _usuarioRepository.ActualizarPasswordAsync(usuarioId, hash, salt, algoritmo, iteraciones);
 
@@ -464,7 +478,7 @@ public sealed class AuthService : IAuthService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error cambiando la contrasena del usuario {UsuarioId}", usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error cambiando la contraseña", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error cambiando la contraseña", [ErrorInesperado]);
         }
     }
 

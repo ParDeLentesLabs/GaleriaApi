@@ -18,6 +18,13 @@ public sealed class AccesosService : IAccesosService
     private readonly IPasswordHasher _passwordHasher;
     private readonly ILogger<AccesosService> _logger;
 
+    /// <summary>
+    /// Lo que ve el usuario cuando algo falla sin un motivo previsto: el detalle (con nombres de la base, de las tablas o de
+    /// las clases) queda en el log y no en la respuesta (F-06 del CODIGO 123).
+    /// </summary>
+    private const string ErrorInesperado =
+        "No se pudo completar por un error del servidor (quedó registrado). Inténtelo de nuevo; si sigue, avise a la administración.";
+
     public AccesosService(
         IRolRepository rolRepository,
         IUsuarioRepository usuarioRepository,
@@ -56,7 +63,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando roles de accesos");
-            return ApiResponse<List<RolAccesoDto>>.ErrorResponse("Error listando roles", [ex.Message]);
+            return ApiResponse<List<RolAccesoDto>>.ErrorResponse("Error listando roles", [ErrorInesperado]);
         }
     }
 
@@ -96,7 +103,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando usuarios de accesos");
-            return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ex.Message]);
+            return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ErrorInesperado]);
         }
     }
 
@@ -122,7 +129,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando empresas activas");
-            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando empresas", [ex.Message]);
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando empresas", [ErrorInesperado]);
         }
     }
 
@@ -148,7 +155,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando catalogo de modulos para accesos");
-            return ApiResponse<List<ModuloAccesoDto>>.ErrorResponse("Error listando modulos", [ex.Message]);
+            return ApiResponse<List<ModuloAccesoDto>>.ErrorResponse("Error listando modulos", [ErrorInesperado]);
         }
     }
 
@@ -175,7 +182,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando modulos por rol {RolId}", rolId);
-            return ApiResponse<List<int>>.ErrorResponse("Error listando modulos del rol", [ex.Message]);
+            return ApiResponse<List<int>>.ErrorResponse("Error listando modulos del rol", [ErrorInesperado]);
         }
     }
 
@@ -224,7 +231,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reemplazando modulos para rol {RolId}", rolId);
-            return ApiResponse<string>.ErrorResponse("Error actualizando visibilidad de modulos", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error actualizando visibilidad de modulos", [ErrorInesperado]);
         }
     }
 
@@ -243,6 +250,12 @@ public sealed class AccesosService : IAccesosService
             if (rol is null)
             {
                 return ApiResponse<UsuarioDto>.ErrorResponse("Rol no encontrado");
+            }
+
+            // Como al asignar un rol: uno archivado no se le pone a nadie más, tampoco al crear el usuario (F-04).
+            if (!rol.Activo)
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse($"El rol \"{rol.Name}\" está archivado y ya no puede asignarse.");
             }
 
             var empresaIds = request.EmpresaIds
@@ -332,7 +345,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creando usuario desde modulo de accesos");
-            return ApiResponse<UsuarioDto>.ErrorResponse("Error creando usuario", [ex.Message]);
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error creando usuario", [ErrorInesperado]);
         }
     }
 
@@ -380,7 +393,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error asignando rol a usuario {UsuarioId}", usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error asignando rol", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error asignando rol", [ErrorInesperado]);
         }
     }
 
@@ -431,7 +444,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error revocando rol {RolId} a usuario {UsuarioId}", rolId, usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error revocando rol", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error revocando rol", [ErrorInesperado]);
         }
     }
 
@@ -473,7 +486,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error actualizando estado para usuario {UsuarioId}", usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error actualizando estado", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error actualizando estado", [ErrorInesperado]);
         }
     }
 
@@ -538,7 +551,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error actualizando el usuario {UsuarioId}", usuarioId);
-            return ApiResponse<UsuarioDto>.ErrorResponse("Error actualizando el usuario", [ex.Message]);
+            return ApiResponse<UsuarioDto>.ErrorResponse("Error actualizando el usuario", [ErrorInesperado]);
         }
     }
 
@@ -591,7 +604,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error restableciendo la contrasena del usuario {UsuarioId}", usuarioId);
-            return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("Error restableciendo la contraseña", [ex.Message]);
+            return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("Error restableciendo la contraseña", [ErrorInesperado]);
         }
     }
 
@@ -648,7 +661,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando galerias para usuario {UsuarioId}", usuarioId);
-            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando galerias", [ex.Message]);
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando galerias", [ErrorInesperado]);
         }
     }
 
@@ -691,7 +704,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reemplazando galerias para usuario {UsuarioId}", usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error actualizando galerias", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error actualizando galerias", [ErrorInesperado]);
         }
     }
 
@@ -734,7 +747,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error asignando galeria {EmpresaId} a usuario {UsuarioId}", empresaId, usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error asignando galeria", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error asignando galeria", [ErrorInesperado]);
         }
     }
 
@@ -771,7 +784,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error revocando galeria {EmpresaId} a usuario {UsuarioId}", empresaId, usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error revocando galeria", [ex.Message]);
+            return ApiResponse<string>.ErrorResponse("Error revocando galeria", [ErrorInesperado]);
         }
     }
 
@@ -807,7 +820,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error obteniendo matriz de modulos por rol");
-            return ApiResponse<List<RolMatrizDto>>.ErrorResponse("Error obteniendo matriz", [ex.Message]);
+            return ApiResponse<List<RolMatrizDto>>.ErrorResponse("Error obteniendo matriz", [ErrorInesperado]);
         }
     }
 
@@ -838,7 +851,7 @@ public sealed class AccesosService : IAccesosService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error listando auditoria de seguridad");
-            return ApiResponse<List<AuditoriaSeguridadDto>>.ErrorResponse("Error listando auditoria", [ex.Message]);
+            return ApiResponse<List<AuditoriaSeguridadDto>>.ErrorResponse("Error listando auditoria", [ErrorInesperado]);
         }
     }
 }

@@ -390,6 +390,25 @@ public sealed class ContratoSiguienteTests
         Assert.Contains("unos 18 mes(es)", motivo);
     }
 
+    [Theory]
+    [InlineData(24.5)]   // B-42: con decimales se saltaba la regla
+    [InlineData(-1)]
+    [InlineData(1201)]
+    public void UnPlazoConDecimalesOFueraDeRango_SeRechaza(double meses)
+        => Assert.NotNull(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2026, 12, 31), (decimal)meses));
+
+    [Fact]
+    public void UnPlazoConUnMesDeMas_SeRechaza()
+        // B-43: con la holgura de 31 días pasaba (fechas de 13 meses para un plazo de 12).
+        => Assert.NotNull(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2027, 1, 31), 12));
+
+    [Fact]
+    public void SinPlazo_CeroOVacio_Vale()
+    {
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2026, 12, 31), 0));
+        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2026, 12, 31), null));
+    }
+
     [Fact]
     public void UnPlazoMasCortoQueLasFechas_TambienSeRechaza()
         => Assert.NotNull(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2027, 12, 31), 12));
@@ -413,7 +432,6 @@ public sealed class ContratoSiguienteTests
         Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), null, 12));
         Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), null));
         Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), 0));
-        Assert.Null(ContratoSiguiente.MotivoFechasInvalidas(new DateTime(2026, 1, 1), new DateTime(2030, 1, 1), 2000));
     }
 
     [Fact]
@@ -429,4 +447,17 @@ public sealed class ContratoSiguienteTests
     [InlineData("9999-12-31")]
     public void Ampliar_UnContratoConUnFinFueraDeRango_PideCorregirlo(string fin)
         => Assert.Throws<ArgumentException>(() => ContratoSiguiente.Ampliar(null, DateTime.Parse(fin), 12, 6));
+
+    [Fact]
+    public void Contrato_Word_ConUnCaracterDeControlEnElNombre_SeGeneraIgual()
+    {
+        // F-15: un carácter de control pegado en el nombre hacía fallar a System.Xml al guardar el Word.
+        var datos = Datos() with { Nombre = "INQUILINO DE PRUEBA" };
+
+        var bytes = WordGenerator.Generar(datos, PlantillaDefault.Clausulas());
+
+        using var ms = new MemoryStream(bytes);
+        using var doc = WordprocessingDocument.Open(ms, false);
+        Assert.Contains("INQUILINO DE PRUEBA", doc.MainDocumentPart!.Document.Body!.InnerText);
+    }
 }
