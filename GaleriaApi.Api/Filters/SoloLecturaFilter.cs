@@ -7,12 +7,14 @@ namespace GaleriaApi.Api.Filters;
 /// Un rol de consulta no escribe. Se bloquea aqui y no solo escondiendo botones:
 /// la interfaz se puede saltar, la API no. Deja pasar los GET y las rutas de
 /// autenticacion, que necesitan POST para poder iniciar sesion.
+/// <para>Va como filtro de autorizacion, antes de leer el cuerpo: como filtro de accion el rol de consulta recibia
+/// primero el 400 o el 415 de la validacion en vez de «su rol es de consulta» (I-03 del CODIGO 123).</para>
 /// </summary>
-public sealed class SoloLecturaFilter : IAsyncActionFilter
+public sealed class SoloLecturaFilter : IAsyncAuthorizationFilter
 {
     private static readonly string[] VerbosDeLectura = ["GET", "HEAD", "OPTIONS"];
 
-    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    public Task OnAuthorizationAsync(AuthorizationFilterContext context)
     {
         var request = context.HttpContext.Request;
 
@@ -20,8 +22,7 @@ public sealed class SoloLecturaFilter : IAsyncActionFilter
             || !context.HttpContext.User.HasClaim("solo_lectura", "true")
             || EsRutaDeAutenticacion(request.Path))
         {
-            await next();
-            return;
+            return Task.CompletedTask;
         }
 
         context.Result = new ObjectResult(new
@@ -32,6 +33,7 @@ public sealed class SoloLecturaFilter : IAsyncActionFilter
         {
             StatusCode = StatusCodes.Status403Forbidden,
         };
+        return Task.CompletedTask;
     }
 
     /// <summary>Login, elegir galeria y cerrar sesion son POST y tienen que funcionar igual.</summary>

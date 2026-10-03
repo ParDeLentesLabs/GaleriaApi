@@ -142,10 +142,12 @@ app.UseExceptionHandler(errorApp =>
 
         // Las validaciones de los servicios lanzan ArgumentException con el motivo para el usuario: si un controlador no
         // la atrapa, es un 400 y no un 500 (B-07 del CODIGO 123). Las subclases (ArgumentNullException,
-        // ArgumentOutOfRangeException) suelen ser errores de programacion y siguen siendo 500.
-        if (ex.GetType() == typeof(ArgumentException))
+        // ArgumentOutOfRangeException) y las que lanzan .NET o las librerias (por ejemplo System.Xml) siguen siendo 500
+        // con referencia: su texto es tecnico y en ingles (F-15).
+        if (GaleriaApi.Api.Errores.ErrorDeDatos.EsValidacionDelSistema(ex))
         {
-            logger.LogWarning("[VALIDACION] Ref {Referencia} | {Method} {Path} | {Message}",
+            // Con la excepción: si la validación salió de un lugar inesperado, la traza dice de dónde (M-14).
+            logger.LogWarning(ex, "[VALIDACION] Ref {Referencia} | {Method} {Path} | {Message}",
                 referencia, context.Request.Method, context.Request.Path, ex.Message);
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             context.Response.ContentType = "application/json";

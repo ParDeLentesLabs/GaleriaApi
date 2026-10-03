@@ -1,6 +1,7 @@
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
 using GaleriaApi.Domain.Services;
+using System.Globalization;
 
 namespace GaleriaApi.Application.Services;
 
@@ -82,6 +83,25 @@ public sealed class ReportesService : IReportesService
         int empresaId, int? anio, CancellationToken ct = default)
         => await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
 
+    private static readonly string[] FormatosFecha = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.fff", "dd/MM/yyyy"];
+
+    /// <summary>
+    /// La fecha de un reporte en aaaa-mm-dd (como la mandan las pantallas) o dd/mm/aaaa. Con TryParse una fecha mal escrita
+    /// se ignoraba en silencio y el reporte salía con todo el historial, y «03/10/2026» podía leerse como 10 de marzo (B-21).
+    /// </summary>
     private static DateTime? ParseFecha(string? valor)
-        => !string.IsNullOrWhiteSpace(valor) && DateTime.TryParse(valor, out var d) ? d : null;
+    {
+        if (string.IsNullOrWhiteSpace(valor))
+        {
+            return null;
+        }
+
+        if (!DateTime.TryParseExact(valor.Trim(), FormatosFecha, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fecha))
+        {
+            throw new ArgumentException($"La fecha «{valor.Trim()}» no es válida: use aaaa-mm-dd.");
+        }
+
+        ReglasDeDatos.Exigir(ReglasDeDatos.MotivoFecha(fecha, "la fecha del reporte"));
+        return fecha;
+    }
 }

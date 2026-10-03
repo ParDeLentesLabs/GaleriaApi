@@ -215,8 +215,10 @@ public static class ContratoHelper
     // ── importe a texto "Mil y 00/100" (la plantilla añade {{MONEDA_NOMBRE}} después) ──
     public static string MontoTexto(decimal monto)
     {
+        // Al céntimo antes de separar: 10,995 era «diez y 100/100» (B-19 del CODIGO 123).
+        monto = Math.Round(monto, 2, MidpointRounding.AwayFromZero);
         var entero   = (int)Math.Truncate(monto);
-        var centavos = (int)Math.Round((monto - entero) * 100);
+        var centavos = (int)((monto - entero) * 100);
         var texto    = NumeroPalabras(entero);
         texto = char.ToUpper(texto[0]) + texto[1..];
         return $"{texto} y {centavos:D2}/100";

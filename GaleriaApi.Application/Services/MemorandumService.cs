@@ -64,6 +64,13 @@ public sealed class MemorandumService : IMemorandumService
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
+        // Emitir reserva el correlativo del año: un pedido vacío emitía con el criterio por omisión (R3 de 1 a 999) y
+        // gastaba un número (B-09 del CODIGO 123). La pantalla siempre manda el tipo.
+        var tipoPedido = request.Tipo?.Trim();
+        if (!string.Equals(tipoPedido, Alquiler, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(tipoPedido, Mantenimiento, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"Indique qué memorándum se emite ({Alquiler} o {Mantenimiento}) con sus criterios.");
+
         var fecha = ParseFecha(request.Fecha) ?? HoraPeru.Hoy();
         var numero = string.IsNullOrWhiteSpace(request.NumeroMemorandum) ? null : request.NumeroMemorandum.Trim();
         int? correlativo = null;

@@ -29,9 +29,10 @@ public static class ContratoSiguiente
 
     /// <summary>
     /// Cuánto puede separarse el fin escrito del que da el plazo (inicio + meses): el fin se escribe como el último día
-    /// (01/01–31/12) o como el mismo día (15/01–15/01), y un mes corto mueve algunos días.
+    /// (01/01–31/12, un día) o como el mismo día (15/01–15/01), y un mes corto mueve hasta tres (31/01 + 1 mes = 28/02).
+    /// Con 31 días pasaba un mes de más o de menos (B-43); los 22 contratos con plazo y fechas de dev y QA están a 3 o menos.
     /// </summary>
-    public const int DiasDeHolguraDelPlazo = 31;
+    public const int DiasDeHolguraDelPlazo = 3;
 
     /// <summary>Situación con la que nace el contrato siguiente y si cierra (VENCIDO) al que sigue.</summary>
     public static (string Situacion, bool CierraAnterior) EstadoAlCrear(DateTime inicioNuevo, DateTime hoyLima)
@@ -87,6 +88,13 @@ public static class ContratoSiguiente
     /// </summary>
     public static string? MotivoFechasInvalidas(DateTime? inicio, DateTime? fin, decimal? meses)
     {
+        // Un plazo con decimales o fuera de rango se saltaba la regla (y el primer día libre usaba sus meses enteros): 24,5
+        // meses con fechas de 12 se guardaba (B-42). Vacío o 0 es «sin plazo».
+        if (meses is { } plazo && (plazo < 0 || plazo > MesesCreibles || plazo != decimal.Truncate(plazo)))
+        {
+            return $"El N° de meses tiene que ser un número entero de 1 a {MesesCreibles} (o vacío si el contrato no tiene plazo).";
+        }
+
         if (inicio is { } i && (i.Date < FechaMinima || i.Date > FechaMaxima))
         {
             return $"La fecha de inicio ({i:dd/MM/yyyy}) no es válida: tiene que estar entre {FechaMinima.Year} y {FechaMaxima.Year}.";
@@ -107,7 +115,7 @@ public static class ContratoSiguiente
             return $"La fecha de fin ({hasta:dd/MM/yyyy}) es anterior a la de inicio ({desde:dd/MM/yyyy}).";
         }
 
-        if (meses is not { } m || m < MesesMinimos || m > MesesCreibles || m != decimal.Truncate(m))
+        if (meses is not { } m || m < MesesMinimos)
         {
             return null;
         }

@@ -84,6 +84,15 @@ public static class WordGenerator
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Quita los caracteres que el XML del Word no admite (de control, salvo tabulación y saltos): uno copiado y pegado en
+    /// el nombre o la dirección hacía fallar al guardar el contrato (F-15 del CODIGO 123).
+    /// </summary>
+    private static string TextoXml(string? texto)
+        => string.IsNullOrEmpty(texto)
+            ? texto ?? string.Empty
+            : new string(texto.Where(c => c is '\t' or '\n' or '\r' || (c >= ' ' && c != '\uFFFE' && c != '\uFFFF')).ToArray());
+
     private static Run Run(string text, bool bold = false, bool underline = false, int? halfPts = null)
     {
         // El esquema OOXML exige este orden dentro de w:rPr: rFonts, b, sz, szCs, u.
@@ -94,7 +103,7 @@ public static class WordGenerator
         rpr.Append(new FontSize { Val = (halfPts ?? HalfPts).ToString() });
         rpr.Append(new FontSizeComplexScript { Val = (halfPts ?? HalfPts).ToString() });
         if (underline) rpr.Append(new Underline { Val = UnderlineValues.Single });
-        return new Run(rpr, new Text(text) { Space = SpaceProcessingModeValues.Preserve });
+        return new Run(rpr, new Text(TextoXml(text)) { Space = SpaceProcessingModeValues.Preserve });
     }
 
     private static Paragraph ParrafoRuns(Run[] runs, bool centered = false, bool justified = false, int spacingAfter = 200)

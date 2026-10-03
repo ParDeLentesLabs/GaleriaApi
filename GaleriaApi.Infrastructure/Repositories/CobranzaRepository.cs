@@ -172,9 +172,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             //  - ALQUILER se cobra en la moneda del contrato; MANTENIMIENTO siempre en soles.
             //    Lo que envíe el cliente HTTP no puede cambiar la moneda del contrato.
             //  - El nombre del recibo es el del inquilino registrado en el padrón.
+            var monedaPedida = NormalizarMoneda(moneda);
             moneda = esAlquiler
                 ? NormalizarMoneda(string.IsNullOrWhiteSpace(monedaContrato) ? moneda : monedaContrato)
                 : "SOLES";
+
+            // El tipo de cambio del día se cargó según la moneda del pedido: si el contrato es de la otra, el recibo quedaba
+            // sin tipo de cambio (o con uno que sobra) y la Situación Actual descontaba montos sin convertir (B-45).
+            if (Monedas.EsDolares(monedaPedida) != Monedas.EsDolares(moneda))
+                throw new InvalidOperationException(
+                    $"{(esAlquiler ? "El contrato" : "El mantenimiento")} se cobra en {(Monedas.EsDolares(moneda) ? "dólares" : "soles")}: " +
+                    "elija esa moneda en el cobro y vuelva a grabarlo.");
             if (!string.IsNullOrWhiteSpace(nombreContrato)) afiliado = nombreContrato.Trim();
             if (string.IsNullOrWhiteSpace(dni) && !string.IsNullOrWhiteSpace(dniContrato)) dni = dniContrato.Trim();
             // El piso es del local, no de quien cobra: se toma del padron y lo que mande el
@@ -2290,7 +2298,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 SELECT TOP 1 MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
                        Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                        FInicio, FFinal, Usuario, Estado, FechaCreacion
-                FROM dbo.Movimiento
+                FROM dbo.Movimiento WITH (UPDLOCK, ROWLOCK)
                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo
                 ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
                 """;
@@ -2323,7 +2331,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
             updateCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             updateCmd.Parameters.AddWithValue("@MovimientoId", mov.MovimientoId);
-            await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+            // Dos anulaciones a la vez: la segunda ya no encuentra el recibo vigente. Antes seguía igual, respondía 200 y
+            // volvía a revertir la Situación Actual (B-14 del CODIGO 123).
+            if (await updateCmd.ExecuteNonQueryAsync(cancellationToken) == 0)
+                throw new InvalidOperationException($"El recibo '{recibo}' ya se encuentra anulado.");
 
             // 2b. Deshacer la aplicación del cobro sobre las cuotas: se anulan sus
             //     asignaciones y vuelven a quedar pendientes las cuotas que recuperan saldo
@@ -2373,7 +2384,16 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
                 if (grupoUp == "ALQUILER")
                 {
-                    var montoD = mov.MontoD ?? 0m;
+                    // Lo mismo que sumó el cobro (ActualizarSituacionActualAsync): dólares a ACuenta y su equivalente en
+                    // soles a SaldoSoles. Antes solo se devolvía MontoD, así que anular un recibo en soles no reponía nada
+                    // (B-15 del CODIGO 123).
+                    var enDolares = Monedas.EsDolares(mov.Moneda);
+                    var tc = mov.TC ?? 0m;
+                    var montoD = enDolares ? mov.MontoD ?? 0m : 0m;
+                    var montoSoles = mov.Soles is > 0m ? mov.Soles.Value
+                        : !enDolares ? mov.MontoS ?? 0m
+                        : tc > 0 ? (mov.MontoD ?? 0m) * tc
+                        : mov.MontoD ?? 0m;
                     // El cobro si filtra por contrato, la reversion no lo hacia: anular un
                     // recibo le devolvia la deuda a TODOS los contratos de la tienda. Con una
                     // tienda renovada varias veces, anular 340 en un contrato le sumaba 340 de
@@ -2381,7 +2401,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     const string revAlquiler = """
                         UPDATE dbo.SituacionActual
                         SET ACuenta      = ACuenta      - @MontoPago,
-                            SaldoDolares = SaldoDolares + @MontoPago,
+                            -- La misma cuenta que el cobro (TotalDolares − ACuenta): sumar el monto dejaba saldos que nunca
+                            -- existieron cuando el contrato no tiene total en dólares.
+                            SaldoDolares = CASE WHEN TotalDolares > 0 THEN TotalDolares - (ACuenta - @MontoPago) ELSE SaldoDolares END,
+                            SaldoSoles   = CASE WHEN SaldoSoles IS NOT NULL THEN SaldoSoles + @MontoSoles ELSE NULL END,
                             R1 = CASE WHEN TotalDolares > 0
                                       THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
                                       ELSE 0 END,
@@ -2397,6 +2420,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoD);
+                    revCmd.Parameters.AddWithValue("@MontoSoles", montoSoles);
                     // Sin Reg (recibos heredados) se mantiene el comportamiento anterior.
                     revCmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
