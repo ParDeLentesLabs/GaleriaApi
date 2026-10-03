@@ -23,4 +23,10 @@ public sealed class RenovacionResultadoDto
 
     /// <summary>Se rellena solo si el contrato se creo pero las cuotas no.</summary>
     public string? Aviso { get; init; }
+
+    /// <summary>ACTUAL si ya empezó; FUTURO si empieza después de hoy (el anterior sigue vigente hasta entonces).</summary>
+    public string Situacion { get; init; } = "ACTUAL";
+
+    /// <summary>Si el contrato anterior quedó VENCIDO ya (false cuando el nuevo es a futuro).</summary>
+    public bool AnteriorCerrado { get; init; } = true;
 }

@@ -2,6 +2,7 @@ using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Domain.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -103,6 +104,34 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// El contrato vigente (o a futuro) de la tienda que termina último: al registrar otro contrato en la misma tienda,
+    /// el nuevo tiene que empezar el día en que este termina. <c>contrato</c> es null si la tienda está libre.
+    /// </summary>
+    [HttpGet("vigente-de-tienda")]
+    public async Task<ActionResult> GetVigenteDeTienda([FromQuery] string? puesto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        if (string.IsNullOrWhiteSpace(puesto))
+        {
+            return BadRequest(new { message = "Indique la tienda." });
+        }
+
+        try
+        {
+            var contrato = await _padronService.ObtenerVigenteDeTiendaAsync(usuarioId, empresaId, puesto, cancellationToken);
+            return Ok(new { contrato });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
     [HttpPost]
     public async Task<ActionResult> Create([FromBody] PadronSaveDto dto, CancellationToken cancellationToken)
     {
@@ -118,12 +147,36 @@ public sealed class PadronController : ControllerBase
 
         try
         {
-            var id = await _padronService.CrearAsync(usuarioId, empresaId, dto, cancellationToken);
-            return Ok(new { id });
+            var alta = await _padronService.CrearAsync(usuarioId, empresaId, dto, cancellationToken);
+            var anterior = alta.RegAnterior is { } reg ? $"el Reg {reg}" : "el contrato vigente";
+            var message = alta.Situacion == ContratoSiguiente.Futuro
+                ? $"Contrato registrado a futuro: la tienda sigue con {anterior} hasta el {alta.FinAnterior:dd/MM/yyyy} y ese día este pasa solo a ACTUAL."
+                : alta.AnteriorCerrado
+                    ? $"Contrato registrado: reemplaza a {anterior}, que quedó VENCIDO."
+                    : "Contrato registrado.";
+
+            return Ok(new
+            {
+                id = alta.Id,
+                situacion = alta.Situacion,
+                padronAnteriorId = alta.PadronAnteriorId,
+                regAnterior = alta.RegAnterior,
+                finAnterior = alta.FinAnterior,
+                anteriorCerrado = alta.AnteriorCerrado,
+                message,
+            });
         }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
+        }
+        catch (ContratoEnConflictoException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
@@ -157,6 +210,14 @@ public sealed class PadronController : ControllerBase
         catch (UnauthorizedAccessException)
         {
             return Forbid();
+        }
+        catch (ContratoEnConflictoException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
@@ -223,8 +284,9 @@ public sealed class PadronController : ControllerBase
 
     /// <summary>
     /// Renueva el contrato (FoxPro RENOVAR): contrato nuevo con su Reg, que empieza donde termina el
-    /// anterior, con el plazo y el pago que se envíen (por defecto los mismos), y sus cuotas. El nuevo
-    /// queda ACTUAL y el anterior VENCIDO. Se puede renovar desde Ver Padrón y desde Contratos.
+    /// anterior (nunca antes), con el plazo y el pago que se envíen (por defecto los mismos), y sus cuotas.
+    /// Si el nuevo ya empezó queda ACTUAL y el anterior VENCIDO; si empieza después de hoy queda FUTURO y el
+    /// anterior sigue vigente hasta entonces. Se puede renovar desde Ver Padrón y desde Contratos.
     /// </summary>
     [Modulo(13, 5014)]
     [HttpPost("{padronId:int}/renovar")]
@@ -245,9 +307,12 @@ public sealed class PadronController : ControllerBase
                 return NotFound(new { message = "Registro no encontrado." });
             }
 
+            var aFuturo = renovacion.Situacion == ContratoSiguiente.Futuro
+                ? $" Queda a futuro: empieza el {renovacion.FechaInicio:dd/MM/yyyy} y hasta entonces sigue vigente el contrato anterior."
+                : string.Empty;
             var mensaje = renovacion.Aviso ?? (renovacion.CuotasGeneradas > 0
-                ? $"Contrato renovado: el registro generado es {renovacion.Reg}, por {renovacion.NumeroMeses} mes(es). Se generaron {renovacion.CuotasGeneradas} cuota(s) por cobrar."
-                : $"Contrato renovado: el registro generado es {renovacion.Reg}. No se generaron cuotas: revise el plazo y el pago mensual del contrato.");
+                ? $"Contrato renovado: el registro generado es {renovacion.Reg}, por {renovacion.NumeroMeses} mes(es). Se generaron {renovacion.CuotasGeneradas} cuota(s) por cobrar.{aFuturo}"
+                : $"Contrato renovado: el registro generado es {renovacion.Reg}. No se generaron cuotas: revise el plazo y el pago mensual del contrato.{aFuturo}");
 
             return Ok(new { id = renovacion.PadronId, renovacion, message = mensaje });
         }
@@ -262,6 +327,78 @@ public sealed class PadronController : ControllerBase
         catch (InvalidOperationException ex)
         {
             return Conflict(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Amplía el plazo del mismo contrato con una adenda (no crea otro Reg): suma meses desde su fin, con el pago
+    /// mensual acordado para ellos, y genera las cuotas de esos meses. Sirve aunque el contrato no haya terminado.
+    /// La adenda se imprime desde api/padron/{id}/contrato/adenda/{ampliacionId}/word y /pdf.
+    /// </summary>
+    [Modulo(13, 5014)]
+    [HttpPost("{padronId:int}/ampliar")]
+    public async Task<ActionResult> Ampliar(int padronId, [FromBody] AmpliarContratoDto? dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        if (dto is null)
+        {
+            return BadRequest(new { message = "Indique cuántos meses se amplía el contrato." });
+        }
+
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value;
+
+        try
+        {
+            var ampliacion = await _padronService.AmpliarAsync(usuarioId, empresaId, padronId, dto, usuario, cancellationToken);
+            if (ampliacion is null)
+            {
+                return NotFound(new { message = "Registro no encontrado." });
+            }
+
+            var yaExistian = ampliacion.CuotasOmitidas > 0
+                ? $" {ampliacion.CuotasOmitidas} cuota(s) de esos meses ya existían y no se duplicaron."
+                : string.Empty;
+            var mensaje = ampliacion.Aviso ??
+                $"Contrato ampliado con la adenda Nº {ampliacion.Numero}: ahora termina el {ampliacion.FechaFinNueva:dd/MM/yyyy} " +
+                $"({ampliacion.NumeroMesesTotal} meses en total). Se generaron {ampliacion.CuotasGeneradas} cuota(s) por cobrar.{yaExistian}";
+
+            return Ok(new { id = ampliacion.PadronId, ampliacion, message = mensaje });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>Las adendas de ampliación del contrato, para el historial y para volver a imprimirlas.</summary>
+    [Modulo(13, 5014)]
+    [HttpGet("{padronId:int}/ampliaciones")]
+    public async Task<ActionResult<IReadOnlyList<AmpliacionDto>>> GetAmpliaciones(int padronId, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        try
+        {
+            return Ok(await _padronService.ListarAmpliacionesAsync(usuarioId, empresaId, padronId, cancellationToken));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
         }
     }
 
@@ -338,6 +475,10 @@ public sealed class PadronController : ControllerBase
         catch (ArgumentException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
         }
     }
 

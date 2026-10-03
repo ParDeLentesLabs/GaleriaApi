@@ -1,0 +1,280 @@
+using DocumentFormat.OpenXml.Packaging;
+using GaleriaApi.Api.BackgroundServices;
+using GaleriaApi.Application.Services;
+using GaleriaApi.Domain.Entities;
+using GaleriaApi.Domain.Interfaces.Repositories;
+using GaleriaApi.Domain.Services;
+using Xunit;
+
+namespace GaleriaApi.Tests;
+
+/// <summary>
+/// El contrato que sigue al vigente (a futuro) y la ampliación de plazo con adenda: cuándo nace FUTURO, que nunca
+/// se cruce con el vigente, las fechas de la ampliación y la adenda impresa.
+/// </summary>
+public sealed class ContratoSiguienteTests
+{
+    private static readonly DateTime Hoy = new(2026, 10, 3);
+
+    // ── estado con que nace el contrato siguiente ────────────────────────────────
+
+    [Fact]
+    public void EstadoAlCrear_SiEmpiezaDespuesDeHoy_QuedaFuturoYNoCierraAlVigente()
+    {
+        var (situacion, cierra) = ContratoSiguiente.EstadoAlCrear(Hoy.AddDays(1), Hoy);
+
+        Assert.Equal(ContratoSiguiente.Futuro, situacion);
+        Assert.False(cierra);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public void EstadoAlCrear_SiYaEmpezo_QuedaActualYCierraAlVigente(int dias)
+    {
+        var (situacion, cierra) = ContratoSiguiente.EstadoAlCrear(Hoy.AddDays(dias), Hoy);
+
+        Assert.Equal(ContratoSiguiente.Actual, situacion);
+        Assert.True(cierra);
+    }
+
+    [Fact]
+    public void EstadoAlCrear_ComparaSoloLaFecha()
+    {
+        // Un inicio de hoy con hora no es "después de hoy".
+        var (situacion, _) = ContratoSiguiente.EstadoAlCrear(Hoy.AddHours(23), Hoy.AddHours(1));
+        Assert.Equal(ContratoSiguiente.Actual, situacion);
+    }
+
+    // ── no se cruza con el vigente ───────────────────────────────────────────────
+
+    [Fact]
+    public void MotivoSuperposicion_EmpezarElDiaQueTerminaElVigente_EstaBien()
+    {
+        Assert.Null(ContratoSiguiente.MotivoSuperposicion("00012", new DateTime(2026, 11, 15), new DateTime(2026, 11, 15)));
+        Assert.Null(ContratoSiguiente.MotivoSuperposicion("00012", new DateTime(2026, 11, 15), new DateTime(2027, 1, 1)));
+    }
+
+    [Fact]
+    public void MotivoSuperposicion_SinFinDelVigente_NoBloquea()
+    {
+        Assert.Null(ContratoSiguiente.MotivoSuperposicion("00012", null, Hoy));
+    }
+
+    [Fact]
+    public void MotivoSuperposicion_EmpezarAntesDelFin_DiceHastaCuandoYQueUsar()
+    {
+        var motivo = ContratoSiguiente.MotivoSuperposicion("00012", new DateTime(2026, 11, 15), new DateTime(2026, 11, 14));
+
+        Assert.NotNull(motivo);
+        Assert.Contains("00012", motivo);
+        Assert.Contains("15/11/2026", motivo);
+        Assert.Contains("14/11/2026", motivo);
+        Assert.Contains("Ampliar este contrato (adenda)", motivo);
+    }
+
+    // ── ampliación de plazo ──────────────────────────────────────────────────────
+
+    [Fact]
+    public void Ampliar_SumaLosMesesDesdeElFin()
+    {
+        var (finAnterior, finNuevo, total) = ContratoSiguiente.Ampliar(new DateTime(2026, 10, 15, 9, 30, 0), 1, 2);
+
+        Assert.Equal(new DateTime(2026, 10, 15), finAnterior);
+        Assert.Equal(new DateTime(2026, 12, 15), finNuevo);
+        Assert.Equal(3, total);
+    }
+
+    [Fact]
+    public void Ampliar_FinDeMes_QuedaEnElUltimoDiaDelMesNuevo()
+    {
+        var (_, finNuevo, _) = ContratoSiguiente.Ampliar(new DateTime(2026, 1, 31), 12, 1);
+        Assert.Equal(new DateTime(2026, 2, 28), finNuevo);
+    }
+
+    [Fact]
+    public void Ampliar_LasCuotasNuevasCubrenJustoLosMesesAgregados()
+    {
+        // Contrato del 15/10 por un mes (cuota de octubre) ampliado dos meses: noviembre y diciembre.
+        var (finAnterior, finNuevo, _) = ContratoSiguiente.Ampliar(new DateTime(2026, 11, 15), 1, 2);
+        var cuotas = CuotasDelContrato.Construir(finAnterior, 2, 300m);
+
+        Assert.Equal([11, 12], cuotas.Select(c => c.Mes));
+        Assert.Equal(finNuevo, cuotas[^1].Hasta);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(121)]
+    public void Ampliar_FueraDeRango_Rechaza(int meses)
+    {
+        Assert.Throws<ArgumentException>(() => ContratoSiguiente.Ampliar(Hoy, 3, meses));
+    }
+
+    [Fact]
+    public void Ampliar_SinFechaDeFin_Rechaza()
+    {
+        Assert.Throws<ArgumentException>(() => ContratoSiguiente.Ampliar(null, 3, 2));
+    }
+
+    [Fact]
+    public void ContratoEnConflicto_EsUnaOperacionInvalida()
+    {
+        // Los catch existentes de InvalidOperationException lo siguen atrapando.
+        Assert.IsAssignableFrom<InvalidOperationException>(new ContratoEnConflictoException("x"));
+    }
+
+    // ── activación automática ────────────────────────────────────────────────────
+
+    [Fact]
+    public void ActivacionAutomatica_CorreCadaHora()
+    {
+        Assert.Equal(TimeSpan.FromHours(1), ContratosFuturosHostedService.HastaLaProximaVuelta(new DateTime(2026, 10, 3, 10, 0, 0)));
+    }
+
+    [Fact]
+    public void ActivacionAutomatica_CercaDeLaMedianoche_EsperaSoloHastaElDiaSiguiente()
+    {
+        var espera = ContratosFuturosHostedService.HastaLaProximaVuelta(new DateTime(2026, 10, 3, 23, 30, 0));
+        Assert.Equal(TimeSpan.FromMinutes(31), espera);
+    }
+
+    // ── adenda impresa ───────────────────────────────────────────────────────────
+
+    private static ContratoData Datos() => new(
+        PadronId: 7,
+        Puesto: "00012",
+        Nombre: "INQUILINO DE PRUEBA",
+        Dni: "40000001",
+        Ruc: null,
+        Direccion: "Av. de Prueba 100",
+        Metraje: 12.5m,
+        PagoMensual: 300m,
+        NumeroMeses: 3m,
+        FechaInicio: new DateTime(2026, 8, 15),
+        FechaFin: new DateTime(2027, 1, 15),
+        Moneda: "SOLES",
+        Upe: "12",
+        PisoNombre: "PRIMER PISO",
+        ArrendadorNombre: "ARRENDADOR DE PRUEBA SAC",
+        ArrendadorRuc: "20000000001",
+        ArrendadorDireccion: "Jr. de Prueba 200");
+
+    private static AmpliacionContrato Adenda(decimal pago = 350m, string? moneda = "SOLES") => new(
+        AmpliacionId: 41,
+        PadronId: 7,
+        Reg: 905,
+        Tienda: "00012",
+        Numero: 2,
+        FechaFinAnterior: new DateTime(2026, 11, 15),
+        FechaFinNueva: new DateTime(2027, 1, 15),
+        MesesAnteriores: 3,
+        MesesAgregados: 2,
+        PagoMensual: pago,
+        Moneda: moneda,
+        Observacion: null,
+        Usuario: "qa",
+        // 03:00 UTC del 3 de octubre todavía es 2 de octubre en Lima.
+        FechaRegistroUtc: new DateTime(2026, 10, 3, 3, 0, 0));
+
+    [Fact]
+    public void Adenda_ResuelveSusMarcadores()
+    {
+        var texto = ContratoHelper.Resolver(
+            "N° {{ADENDA_NUMERO}}: del {{ADENDA_FIN_ANTERIOR}} al {{ADENDA_FIN_NUEVO}}, {{ADENDA_MESES_NUM}} ({{ADENDA_MESES_TEXTO}}) " +
+            "meses, total {{ADENDA_PLAZO_TOTAL_NUM}} ({{ADENDA_PLAZO_TOTAL_TEXTO}}), firmada el {{ADENDA_FECHA}}.",
+            Datos(), Adenda());
+
+        Assert.Equal(
+            "N° 2: del 15 de Noviembre del 2026 al 15 de Enero del 2027, 02 (DOS) meses, total 05 (CINCO), " +
+            "firmada el 02 de Octubre del 2026.",
+            texto);
+    }
+
+    [Fact]
+    public void Adenda_SinAmpliacion_DejaLosMarcadoresDeAdenda()
+    {
+        // En el contrato normal no hay adenda: sus marcadores no se tocan.
+        Assert.Equal("{{ADENDA_NUMERO}}", ContratoHelper.Resolver("{{ADENDA_NUMERO}}", Datos()));
+    }
+
+    [Fact]
+    public void Adenda_LasClausulasNoDejanMarcadoresSinResolver()
+    {
+        var datos = ContratoHelper.DatosDeLaAdenda(Datos(), Adenda());
+        foreach (var c in PlantillaDefault.ClausulasAdenda())
+        {
+            Assert.DoesNotContain("{{", ContratoHelper.Resolver(c.Cuerpo, datos, Adenda()));
+        }
+    }
+
+    [Fact]
+    public void Adenda_UsaElPagoYLaMonedaAcordadosParaLosMesesNuevos()
+    {
+        var datos = ContratoHelper.DatosDeLaAdenda(Datos(), Adenda(pago: 420m, moneda: "DOLARES"));
+        Assert.Equal(420m, datos.PagoMensual);
+        Assert.Equal("DOLARES", datos.Moneda);
+
+        var sinMoneda = ContratoHelper.DatosDeLaAdenda(Datos(), Adenda(moneda: null));
+        Assert.Equal("SOLES", sinMoneda.Moneda);
+    }
+
+    [Fact]
+    public void Adenda_EncabezadoConNumeroTiendaYPartes()
+    {
+        var encabezado = ContratoHelper.EncabezadoAdenda(Datos(), Adenda());
+        var intro = string.Concat(encabezado.Introduccion.Select(p => p.Texto));
+
+        Assert.Equal("ADENDA Nº 2 AL CONTRATO DE ARRENDAMIENTO", encabezado.Titulo);
+        Assert.Contains("Adenda Nº 2 de ampliación de plazo", intro);
+        Assert.Contains("Tienda 00012 (Reg 905)", intro);
+        Assert.Contains("ARRENDADOR DE PRUEBA SAC con RUC. Nº 20000000001,", intro);
+        Assert.Contains("INQUILINO DE PRUEBA con DNI Nº 40000001,", intro);
+        Assert.Contains(encabezado.Introduccion, p => p.Texto == "EL ARRENDADOR" && p.Negrita);
+    }
+
+    [Fact]
+    public void SinDocumentoNiDomicilio_QuedaLaLineaParaLlenar()
+    {
+        var sinDatos = Datos() with { Dni = null, Ruc = " ", Direccion = "" };
+        var intro = string.Concat(ContratoHelper.EncabezadoAdenda(sinDatos, Adenda()).Introduccion.Select(p => p.Texto));
+
+        Assert.Contains($"con DNI Nº {ContratoHelper.LineaParaLlenar},", intro);
+        Assert.Contains($"con domicilio en {ContratoHelper.LineaParaLlenar},", intro);
+        Assert.DoesNotContain("Nº ,", intro);
+    }
+
+    [Fact]
+    public void Contrato_ConservaSuEncabezado()
+    {
+        var encabezado = ContratoHelper.EncabezadoContrato(Datos());
+        Assert.Equal("CONTRATO DE ARRENDAMIENTO", encabezado.Titulo);
+        Assert.StartsWith("Conste por el presente documento privado, el Contrato de Arrendamiento",
+            encabezado.Introduccion[0].Texto);
+    }
+
+    [Fact]
+    public void Adenda_Word_TieneTituloPlazoYMonto()
+    {
+        var bytes = WordGenerator.GenerarAdenda(Datos(), Adenda());
+
+        using var ms = new MemoryStream(bytes);
+        using var doc = WordprocessingDocument.Open(ms, false);
+        var texto = doc.MainDocumentPart!.Document.Body!.InnerText;
+
+        Assert.Contains("ADENDA Nº 2 AL CONTRATO DE ARRENDAMIENTO", texto);
+        Assert.Contains("02 (DOS) MESES", texto);
+        Assert.Contains("15 de Enero del 2027", texto);
+        Assert.Contains("S/ 350", texto);
+        Assert.Contains("EL ARRENDATARIO", texto);
+        Assert.DoesNotContain("{{", texto);
+    }
+
+    [Fact]
+    public void Adenda_Pdf_SeGenera()
+    {
+        var pdf = PdfGenerator.GenerarAdenda(Datos(), Adenda());
+        Assert.True(pdf.Length > 1000);
+        Assert.Equal("%PDF", System.Text.Encoding.ASCII.GetString(pdf, 0, 4));
+    }
+}

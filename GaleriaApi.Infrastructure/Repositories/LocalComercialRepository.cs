@@ -29,13 +29,20 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
-                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'
+                              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 'FUTURO'
+                         WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
                          WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
                          ELSE 'LIBRE' END AS Situacion
                 FROM dbo.Padron p
                 WHERE p.TiendaId = t.TiendaId
                   AND p.BorradoLogico = 0
                   AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+                ORDER BY CASE WHEN p.EstadoContrato = 'ACTIVO'
+                               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) <> 'FUTURO' THEN 0
+                              WHEN p.EstadoContrato = 'ACTIVO' THEN 1
+                              ELSE 2 END,
+                         p.FechaFin DESC, p.PadronId DESC
             ) pad
             WHERE t.EmpresaId = @EmpresaId
             ORDER BY ISNULL(t.Orden, 9999), t.Codigo;
@@ -62,13 +69,20 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
-                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'
+                              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 'FUTURO'
+                         WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
                          WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
                          ELSE 'LIBRE' END AS Situacion
                 FROM dbo.Padron p
                 WHERE p.TiendaId = t.TiendaId
                   AND p.BorradoLogico = 0
                   AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+                ORDER BY CASE WHEN p.EstadoContrato = 'ACTIVO'
+                               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) <> 'FUTURO' THEN 0
+                              WHEN p.EstadoContrato = 'ACTIVO' THEN 1
+                              ELSE 2 END,
+                         p.FechaFin DESC, p.PadronId DESC
             ) pad
             WHERE t.EmpresaId = @EmpresaId AND t.PisoId = @PisoId
             ORDER BY ISNULL(t.Orden, 9999), t.Codigo;
@@ -96,13 +110,20 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
-                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'
+                              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 'FUTURO'
+                         WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
                          WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
                          ELSE 'LIBRE' END AS Situacion
                 FROM dbo.Padron p
                 WHERE p.TiendaId = t.TiendaId
                   AND p.BorradoLogico = 0
                   AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+                ORDER BY CASE WHEN p.EstadoContrato = 'ACTIVO'
+                               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) <> 'FUTURO' THEN 0
+                              WHEN p.EstadoContrato = 'ACTIVO' THEN 1
+                              ELSE 2 END,
+                         p.FechaFin DESC, p.PadronId DESC
             ) pad
             WHERE t.TiendaId = @TiendaId;
             """;
@@ -133,13 +154,20 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
                 SELECT TOP 1
-                    CASE WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
+                    CASE WHEN p.EstadoContrato = 'ACTIVO'
+                              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 'FUTURO'
+                         WHEN p.EstadoContrato = 'ACTIVO'  THEN 'ACTUAL'
                          WHEN p.EstadoContrato = 'VENCIDO' THEN 'VENCIDO'
                          ELSE 'LIBRE' END AS Situacion
                 FROM dbo.Padron p
                 WHERE p.TiendaId = t.TiendaId
                   AND p.BorradoLogico = 0
                   AND p.EstadoContrato IN ('ACTIVO', 'VENCIDO')
+                ORDER BY CASE WHEN p.EstadoContrato = 'ACTIVO'
+                               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) <> 'FUTURO' THEN 0
+                              WHEN p.EstadoContrato = 'ACTIVO' THEN 1
+                              ELSE 2 END,
+                         p.FechaFin DESC, p.PadronId DESC
             ) pad
             WHERE t.EmpresaId = @EmpresaId AND t.Codigo = @Codigo;
             """;

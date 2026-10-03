@@ -58,12 +58,26 @@ public static class PdfGenerator
     public static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas)
         => Construir(d, clausulas).GeneratePdf();
 
+    /// <summary>La adenda de ampliación de plazo, con el mismo formato que el contrato.</summary>
+    public static byte[] GenerarAdenda(ContratoData d, AmpliacionContrato adenda)
+        => ConstruirAdenda(d, adenda).GeneratePdf();
+
     /// <summary>Documento QuestPDF sin renderizar (permite generar PDF o imágenes de prueba).</summary>
     public static Document Construir(ContratoData d, List<ClausulaContrato> clausulas)
+        => Construir(d, clausulas, ContratoHelper.EncabezadoContrato(d), adenda: null);
+
+    /// <summary>La adenda sin renderizar (para el PDF o para imágenes de prueba).</summary>
+    public static Document ConstruirAdenda(ContratoData d, AmpliacionContrato adenda)
+    {
+        var datos = ContratoHelper.DatosDeLaAdenda(d, adenda);
+        return Construir(datos, PlantillaDefault.ClausulasAdenda(), ContratoHelper.EncabezadoAdenda(datos, adenda), adenda);
+    }
+
+    private static Document Construir(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
     {
         QuestPDF.Settings.License = LicenseType.Community;
 
-        var (idArrendatarioIntro, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
+        var (_, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
         var rucArrendador = $"RUC. Nº {d.ArrendadorRuc}";
 
         return Document.Create(container =>
@@ -79,7 +93,7 @@ public static class PdfGenerator
                 {
                     // Título (estilo "Título" del Word: centrado, negrita, subrayado, 16 pt)
                     col.Item().AlignCenter().Text(t =>
-                        t.Span("CONTRATO DE ARRENDAMIENTO").Bold().Underline().FontSize(TamanoTitulo));
+                        t.Span(encabezado.Titulo).Bold().Underline().FontSize(TamanoTitulo));
 
                     col.Item().Height(18);
 
@@ -87,15 +101,11 @@ public static class PdfGenerator
                     col.Item().Text(t =>
                     {
                         t.Justify();
-                        t.Span("Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte ");
-                        t.Span($"{d.ArrendadorNombre} con {rucArrendador},").Bold();
-                        t.Span($" domiciliado en {d.ArrendadorDireccion ?? ""}, a quien en adelante se le denominará ");
-                        t.Span("EL ARRENDADOR").Bold();
-                        t.Span(" y de la otra parte ");
-                        t.Span($"{d.Nombre} con {idArrendatarioIntro},").Bold();
-                        t.Span($" con domicilio en {d.Direccion ?? ""}, a quien se denominará ");
-                        t.Span("EL ARRENDATARIO,").Bold();
-                        t.Span(" en los términos y condiciones siguientes:");
+                        foreach (var (texto, negrita) in encabezado.Introduccion)
+                        {
+                            var span = t.Span(texto);
+                            if (negrita) span.Bold();
+                        }
                     });
 
                     col.Item().Height(18);
@@ -103,7 +113,7 @@ public static class PdfGenerator
                     // Cláusulas: número en negrita, cuerpo justificado, una línea en blanco entre cada una
                     foreach (var c in clausulas)
                     {
-                        var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d);
+                        var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d, adenda);
                         col.Item().PaddingBottom(18).Text(t =>
                         {
                             t.Justify();

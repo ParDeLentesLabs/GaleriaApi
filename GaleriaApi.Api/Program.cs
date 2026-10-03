@@ -35,6 +35,8 @@ builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesS
 builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.EsquemaSeeder>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
+// Los contratos firmados por adelantado (FUTURO) pasan a ACTUAL el día en que empiezan.
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.ContratosFuturosHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration

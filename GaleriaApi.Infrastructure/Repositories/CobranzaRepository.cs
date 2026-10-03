@@ -147,7 +147,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE pa.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(pa.Puesto)) = @Tienda
                   AND ISNULL(pa.Activo,'') <> 'N'
-                ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END, pa.Reg DESC;
+                ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END,
+                         -- Sin Reg, el vigente: el firmado a futuro (FUTURO) tiene un Reg mayor pero aún no empieza.
+                         CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(pa.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, pa.Reg DESC;
                 """;
             await using (var padronCmd = new SqlCommand(padronSql, connection, transaction))
             {
@@ -406,7 +408,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                           AND LTRIM(RTRIM(p.Puesto)) = @Tienda
                           AND (@Reg IS NULL OR p.Reg = @Reg)
                           AND p.BorradoLogico = 0
-                        ORDER BY CASE WHEN p.Reg = @Reg THEN 0 ELSE 1 END, p.Reg DESC), 0) AS TotalContrato,
+                        ORDER BY CASE WHEN p.Reg = @Reg THEN 0 ELSE 1 END,
+                                 CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, p.Reg DESC), 0) AS TotalContrato,
                 ISNULL((SELECT SUM(CASE WHEN @EsDolares = 1 THEN COALESCE(NULLIF(r.MontoD, 0), r.MontoS, 0)
                                         ELSE COALESCE(NULLIF(r.MontoS, 0), r.MontoD, 0) END)
                         FROM dbo.Movimiento r
@@ -1228,6 +1231,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             FROM dbo.Movimiento m
                             WHERE m.EmpresaId = @EmpresaId
                               AND LTRIM(RTRIM(m.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND (m.Reg IS NULL OR p.Reg IS NULL OR m.Reg = p.Reg)
                               AND UPPER(LTRIM(RTRIM(m.Grupo))) = 'ALQUILER'
                               AND m.Op = 'I'
                               AND m.Recibo IS NULL
@@ -1239,6 +1243,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             FROM dbo.Movimiento m2
                             WHERE m2.EmpresaId = @EmpresaId
                               AND LTRIM(RTRIM(m2.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND (m2.Reg IS NULL OR p.Reg IS NULL OR m2.Reg = p.Reg)
                               AND UPPER(LTRIM(RTRIM(m2.Grupo))) = 'ALQUILER'
                               AND m2.Op = 'I'
                               AND m2.Mes IS NOT NULL
@@ -1733,7 +1738,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND DNI IS NOT NULL
               AND LTRIM(RTRIM(DNI)) <> ''
-            ORDER BY PadronId DESC;
+            ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, PadronId DESC;
             """;
 
         await using (var cmd = new SqlCommand(sqlPadron, connection))

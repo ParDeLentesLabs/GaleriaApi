@@ -16,7 +16,7 @@ public interface IPadronRepository
         int pageSize,
         CancellationToken cancellationToken = default);
     Task<Padron?> ObtenerPendienteAsync(int empresaId, string puesto, string dni, CancellationToken cancellationToken = default);
-    Task<int> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default);
+    Task<AltaContrato> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarAsync(int empresaId, int padronId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
@@ -25,6 +25,10 @@ public interface IPadronRepository
     Task<RenovacionRealizada?> RenovarAsync(int empresaId, int padronId, RenovacionSolicitud solicitud, CancellationToken cancellationToken = default);
 
     /// <summary>Los datos del contrato que hacen falta para armar sus cuotas.</summary>
+    Task<AmpliacionRealizada?> AmpliarAsync(int empresaId, int padronId, AmpliacionSolicitud solicitud, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AmpliacionContrato>> ListarAmpliacionesAsync(int empresaId, int padronId, int? ampliacionId = null, CancellationToken cancellationToken = default);
+    Task<int> ActivarContratosFuturosAsync(CancellationToken cancellationToken = default);
+    Task<ContratoVigenteDeTienda?> ObtenerVigenteDeTiendaAsync(int empresaId, string puesto, CancellationToken cancellationToken = default);
     Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<(int PadronId, string Puesto, string Nombre, string Situacion, string PisoNombre, int PisoOrden)>> ListarParaGestionAsync(int empresaId, CancellationToken cancellationToken = default);
     Task<bool> ActualizarSituacionAsync(int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default);

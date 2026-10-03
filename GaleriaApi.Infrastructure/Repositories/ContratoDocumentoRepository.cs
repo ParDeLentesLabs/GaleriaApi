@@ -18,9 +18,10 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
                 pa.PadronId,
                 LTRIM(RTRIM(pa.Puesto))                           AS Puesto,
                 ISNULL(i.Nombre, pa.Nombre)                       AS Nombre,
-                pa.Dni,
-                pa.Ruc,
-                ISNULL(i.Direccion, pa.Direccion)                 AS Direccion,
+                -- Si el contrato no tiene el documento o el domicilio, se toman de la ficha del inquilino.
+                COALESCE(NULLIF(LTRIM(RTRIM(pa.Dni)), ''), NULLIF(LTRIM(RTRIM(i.Dni)), '')) AS Dni,
+                COALESCE(NULLIF(LTRIM(RTRIM(pa.Ruc)), ''), NULLIF(LTRIM(RTRIM(i.Ruc)), '')) AS Ruc,
+                COALESCE(NULLIF(LTRIM(RTRIM(i.Direccion)), ''), NULLIF(LTRIM(RTRIM(pa.Direccion)), '')) AS Direccion,
                 pa.Metraje,
                 pa.PagoMensual,
                 pa.NumeroMeses,
