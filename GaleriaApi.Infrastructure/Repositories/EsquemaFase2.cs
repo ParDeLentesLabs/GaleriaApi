@@ -5,7 +5,8 @@ namespace GaleriaApi.Infrastructure.Repositories;
 /// <summary>
 /// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
 /// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
-/// la 031 y el tipo de cambio del día de la 032. Las usan Renovar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
+/// la 031, el tipo de cambio del día de la 032 y las ampliaciones de contrato con adenda de la 033.
+/// Las usan Renovar, Ampliar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
 /// de ellos deja el esquema listo aunque las migraciones todavía no se hayan corrido.
 /// </summary>
 internal static class EsquemaFase2
@@ -43,6 +44,27 @@ internal static class EsquemaFase2
             Moneda           nvarchar(20)   NULL,
             Usuario          nvarchar(100)  NULL,
             FechaRegistro    datetime2(0)   NOT NULL CONSTRAINT DF_ContratoRenovacion_Fecha DEFAULT SYSUTCDATETIME()
+        );
+        """;
+
+    // Migración 033: ampliaciones de plazo con adenda (el mismo contrato suma meses y se imprime la adenda).
+    private const string SqlContratoAmpliacion = """
+        CREATE TABLE dbo.ContratoAmpliacion (
+            ContratoAmpliacionId int IDENTITY(1,1) NOT NULL CONSTRAINT PK_ContratoAmpliacion PRIMARY KEY,
+            EmpresaId        int            NOT NULL,
+            PadronId         int            NOT NULL,
+            Reg              int            NULL,
+            Tienda           nvarchar(40)   NOT NULL,
+            Numero           int            NOT NULL,
+            FechaFinAnterior date           NOT NULL,
+            FechaFinNueva    date           NOT NULL,
+            MesesAnteriores  int            NOT NULL,
+            MesesAgregados   int            NOT NULL,
+            PagoMensual      decimal(18,2)  NOT NULL,
+            Moneda           nvarchar(20)   NULL,
+            Observacion      nvarchar(400)  NULL,
+            Usuario          nvarchar(100)  NULL,
+            FechaRegistro    datetime2(0)   NOT NULL CONSTRAINT DF_ContratoAmpliacion_Fecha DEFAULT SYSUTCDATETIME()
         );
         """;
 
@@ -94,6 +116,11 @@ internal static class EsquemaFase2
             CREATE INDEX IX_ContratoRenovacion_Nuevo ON dbo.ContratoRenovacion (EmpresaId, PadronNuevoId);
         """,
         """
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ContratoAmpliacion_Padron'
+                                                   AND object_id = OBJECT_ID('dbo.ContratoAmpliacion'))
+            CREATE INDEX IX_ContratoAmpliacion_Padron ON dbo.ContratoAmpliacion (EmpresaId, PadronId);
+        """,
+        """
         IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MemorandumEmision_Numero'
                                                    AND object_id = OBJECT_ID('dbo.MemorandumEmision'))
             CREATE INDEX IX_MemorandumEmision_Numero ON dbo.MemorandumEmision (EmpresaId, Tipo, Anio, Numero);
@@ -138,6 +165,17 @@ internal static class EsquemaFase2
         // Migración 032: el cobro en dólares se queda con el id del tipo de cambio del día que
         // usó, para poder rehacer la conversión mucho después aunque ese valor se haya corregido.
         ColumnaNueva("Movimiento", "TipoCambioDiaId", "int NULL"),
+        // Migración 033: la descarga de una adenda se registra aparte de la del contrato.
+        """
+        IF EXISTS (SELECT 1 FROM sys.check_constraints
+                   WHERE name = 'CK_ContratoDescarga_Tipo' AND parent_object_id = OBJECT_ID('dbo.ContratoDescarga')
+                     AND definition NOT LIKE '%ADENDA[_]PDF%')
+        BEGIN
+            ALTER TABLE dbo.ContratoDescarga DROP CONSTRAINT CK_ContratoDescarga_Tipo;
+            ALTER TABLE dbo.ContratoDescarga ADD CONSTRAINT CK_ContratoDescarga_Tipo
+                CHECK (TipoArchivo IN ('WORD', 'PDF', 'ADENDA_DOC', 'ADENDA_PDF'));
+        END
+        """,
     ];
 
     /// <summary>
@@ -164,6 +202,8 @@ internal static class EsquemaFase2
             // al ver una referencia a la tabla madre que todavía no existe.
             if (!await ExisteTablaAsync(conn, "dbo.ContratoRenovacion", ct))
                 await EjecutarAsync(conn, SqlContratoRenovacion, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.ContratoAmpliacion", ct))
+                await EjecutarAsync(conn, SqlContratoAmpliacion, ct);
             if (!await ExisteTablaAsync(conn, "dbo.MemorandumEmision", ct))
                 await EjecutarAsync(conn, SqlMemorandumEmision, ct);
             if (!await ExisteTablaAsync(conn, "dbo.MemorandumCarta", ct))
@@ -198,8 +238,9 @@ internal static class EsquemaFase2
             await cmd.ExecuteNonQueryAsync(ct);
         }
         // 2714: el objeto ya existe; 1913: el índice ya existe; 2705: la columna ya existe. Pasa si
-        // dos instancias de la API crean el esquema a la vez, y no es un error.
-        catch (SqlException ex) when (ex.Number is 2714 or 1913 or 2705)
+        // dos instancias de la API crean el esquema a la vez, y no es un error. 3728: la otra instancia
+        // ya quitó la restricción que se iba a reemplazar.
+        catch (SqlException ex) when (ex.Number is 2714 or 1913 or 2705 or 3728)
         {
         }
     }

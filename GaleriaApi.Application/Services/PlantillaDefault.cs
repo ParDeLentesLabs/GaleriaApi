@@ -8,6 +8,39 @@ namespace GaleriaApi.Application.Services;
 /// </summary>
 public static class PlantillaDefault
 {
+    /// <summary>
+    /// Adenda de ampliación de plazo: el mismo contrato suma meses. Los marcadores ADENDA_* los llena
+    /// ContratoHelper.Resolver con la ampliación registrada; el monto es el pago mensual acordado para los meses nuevos.
+    /// </summary>
+    public static List<ClausulaContrato> ClausulasAdenda() =>
+    [
+        new()
+        {
+            Numero = "PRIMERO",
+            Cuerpo = "Las partes celebraron un Contrato de Arrendamiento sobre el Local Comercial ubicado en {{ARRENDADOR_DIRECCION}} Tienda {{TIENDA_PUESTO}} (U.P.E {{TIENDA_UPE}}) {{TIENDA_PISO}}, con un área de {{TIENDA_AREA}} M2, cuyo plazo vence el {{ADENDA_FIN_ANTERIOR}}."
+        },
+        new()
+        {
+            Numero = "SEGUNDO",
+            Cuerpo = "Por la presente Adenda las partes acuerdan ampliar el plazo del Contrato en {{ADENDA_MESES_NUM}} ({{ADENDA_MESES_TEXTO}}) MESES, forzosos y obligatorios para ambas partes, contados desde el {{ADENDA_FIN_ANTERIOR}}, de modo que el Contrato vencerá indefectiblemente el {{ADENDA_FIN_NUEVO}}. Con esta ampliación el plazo total del Contrato es de {{ADENDA_PLAZO_TOTAL_NUM}} ({{ADENDA_PLAZO_TOTAL_TEXTO}}) MESES."
+        },
+        new()
+        {
+            Numero = "TERCERO",
+            Cuerpo = "Durante el plazo ampliado el monto del Arrendamiento mensual es de {{MONEDA_SIMBOLO}} {{MONTO_NUM}} ({{MONTO_TEXTO}} {{MONEDA_NOMBRE}}), los cuales serán pagados de forma adelantada sin requerimiento alguno por EL ARRENDADOR."
+        },
+        new()
+        {
+            Numero = "CUARTO",
+            Cuerpo = "Todas las demás cláusulas del Contrato de Arrendamiento que no se opongan a la presente Adenda se mantienen vigentes y sin modificación. La presente Adenda forma parte integrante del Contrato."
+        },
+        new()
+        {
+            Numero = "QUINTO",
+            Cuerpo = "Las partes declaran que en la celebración de la presente Adenda no ha mediado dolo, error, violencia e intimidación, ni cualquier otro hecho que pudiera ser considerado como causal de nulidad y/o anulabilidad, por lo que se ratifican en cada uno de sus términos. La presente Adenda se suscribe en la ciudad de Lima, Distrito de La Victoria, el {{ADENDA_FECHA}}, en dos ejemplares de igual valor y contenido para ambas partes."
+        },
+    ];
+
     public static List<ClausulaContrato> Clausulas() =>
     [
         new()

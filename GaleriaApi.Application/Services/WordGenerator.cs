@@ -20,17 +20,27 @@ public static class WordGenerator
     private const string LineaFirma = "----------------------------------------------------";
 
     public static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas)
+        => Generar(d, clausulas, ContratoHelper.EncabezadoContrato(d), adenda: null);
+
+    /// <summary>La adenda de ampliación de plazo, con el mismo formato que el contrato.</summary>
+    public static byte[] GenerarAdenda(ContratoData d, AmpliacionContrato adenda)
+    {
+        var datos = ContratoHelper.DatosDeLaAdenda(d, adenda);
+        return Generar(datos, PlantillaDefault.ClausulasAdenda(), ContratoHelper.EncabezadoAdenda(datos, adenda), adenda);
+    }
+
+    private static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
     {
         using var mem = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(mem, WordprocessingDocumentType.Document, true))
         {
             var mainPart = doc.AddMainDocumentPart();
-            mainPart.Document = BuildDocument(d, clausulas);
+            mainPart.Document = BuildDocument(d, clausulas, encabezado, adenda);
         }
         return mem.ToArray();
     }
 
-    private static Document BuildDocument(ContratoData d, List<ClausulaContrato> clausulas)
+    private static Document BuildDocument(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
     {
         var body = new Body();
 
@@ -40,35 +50,25 @@ public static class WordGenerator
             new PageMargin { Top = 709, Right = 1418, Bottom = 709, Left = 1418, Header = 709, Footer = 709, Gutter = 0 }
         ));
 
-        var (idArrendatarioIntro, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
+        var (_, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
         var rucArrendador = $"RUC. Nº {d.ArrendadorRuc}";
 
         // ── título ────────────────────────────────────────────────────────────────
         body.InsertBefore(ParrafoRuns(
-            [Run("CONTRATO DE ARRENDAMIENTO", bold: true, underline: true, halfPts: TituloHalf)],
+            [Run(encabezado.Titulo, bold: true, underline: true, halfPts: TituloHalf)],
             centered: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── introducción (nombres, documentos y roles en negrita) ─────────────────
         body.InsertBefore(ParrafoRuns(
-            [
-                Run("Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte "),
-                Run($"{d.ArrendadorNombre} con {rucArrendador},", bold: true),
-                Run($" domiciliado en {d.ArrendadorDireccion ?? ""}, a quien en adelante se le denominará "),
-                Run("EL ARRENDADOR", bold: true),
-                Run(" y de la otra parte "),
-                Run($"{d.Nombre} con {idArrendatarioIntro},", bold: true),
-                Run($" con domicilio en {d.Direccion ?? ""}, a quien se denominará "),
-                Run("EL ARRENDATARIO,", bold: true),
-                Run(" en los términos y condiciones siguientes:"),
-            ],
+            encabezado.Introduccion.Select(p => Run(p.Texto, bold: p.Negrita)).ToArray(),
             justified: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── cláusulas ─────────────────────────────────────────────────────────────
         foreach (var c in clausulas)
         {
-            var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d);
+            var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d, adenda);
             body.InsertBefore(ParrafoRuns(
                 [Run($"{c.Numero}.- ", bold: true), Run(cuerpo)],
                 justified: true), body.LastChild!);

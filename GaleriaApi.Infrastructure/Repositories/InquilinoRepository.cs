@@ -65,7 +65,8 @@ public sealed class InquilinoRepository : IInquilinoRepository
                         FechaCreacion, FechaModificacion
                     FROM dbo.PadronActivo p2
                     WHERE p2.EmpresaId = pa.EmpresaId AND p2.Dni = pa.Dni
-                    ORDER BY p2.PadronId DESC
+                    -- El contrato vigente antes que uno firmado a futuro (FUTURO) del mismo inquilino.
+                    ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p2.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, p2.PadronId DESC
                 ) latest
             ),
             Dedup AS (

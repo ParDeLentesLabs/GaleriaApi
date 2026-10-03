@@ -22,27 +22,57 @@ public sealed class ContratoDocumentoController : ControllerBase
     private int EmpresaId  => int.Parse(User.FindFirstValue("empresa_id")!);
     private string UsuarioNombre => User.FindFirstValue(ClaimTypes.Name) ?? "";
 
+    private const string TipoWord = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
     [HttpGet("word")]
-    public async Task<IActionResult> DescargarWord(int padronId, CancellationToken ct)
-    {
-        var bytes = await _svc.GenerarWordAsync(UsuarioId, EmpresaId, padronId, UsuarioNombre, ct);
-        return File(bytes,
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            $"contrato_{padronId}.docx");
-    }
+    public Task<IActionResult> DescargarWord(int padronId, CancellationToken ct)
+        => Archivo(() => _svc.GenerarWordAsync(UsuarioId, EmpresaId, padronId, UsuarioNombre, ct), TipoWord, $"contrato_{padronId}.docx");
 
     [HttpGet("pdf")]
-    public async Task<IActionResult> DescargarPdf(int padronId, CancellationToken ct)
+    public Task<IActionResult> DescargarPdf(int padronId, CancellationToken ct)
+        => Archivo(() => _svc.GenerarPdfAsync(UsuarioId, EmpresaId, padronId, UsuarioNombre, ct), "application/pdf", $"contrato_{padronId}.pdf");
+
+    /// <summary>La adenda de ampliación de plazo (POST api/padron/{id}/ampliar devuelve su id), en Word.</summary>
+    [Modulo(13, 5014)]
+    [HttpGet("adenda/{ampliacionId:int}/word")]
+    public Task<IActionResult> DescargarAdendaWord(int padronId, int ampliacionId, CancellationToken ct)
+        => Archivo(() => _svc.GenerarAdendaWordAsync(UsuarioId, EmpresaId, padronId, ampliacionId, UsuarioNombre, ct),
+                   TipoWord, $"adenda_{padronId}_{ampliacionId}.docx");
+
+    /// <summary>La adenda de ampliación de plazo, en PDF.</summary>
+    [Modulo(13, 5014)]
+    [HttpGet("adenda/{ampliacionId:int}/pdf")]
+    public Task<IActionResult> DescargarAdendaPdf(int padronId, int ampliacionId, CancellationToken ct)
+        => Archivo(() => _svc.GenerarAdendaPdfAsync(UsuarioId, EmpresaId, padronId, ampliacionId, UsuarioNombre, ct),
+                   "application/pdf", $"adenda_{padronId}_{ampliacionId}.pdf");
+
+    private async Task<IActionResult> Archivo(Func<Task<byte[]>> generar, string tipo, string nombre)
     {
-        var bytes = await _svc.GenerarPdfAsync(UsuarioId, EmpresaId, padronId, UsuarioNombre, ct);
-        return File(bytes, "application/pdf", $"contrato_{padronId}.pdf");
+        try
+        {
+            return File(await generar(), tipo, nombre);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
     }
 
     [HttpGet("descargas")]
     public async Task<IActionResult> ListarDescargas(int padronId, CancellationToken ct)
     {
-        var list = await _svc.ListarDescargasAsync(UsuarioId, EmpresaId, padronId, ct);
-        return Ok(list);
+        try
+        {
+            return Ok(await _svc.ListarDescargasAsync(UsuarioId, EmpresaId, padronId, ct));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
     }
 }
 

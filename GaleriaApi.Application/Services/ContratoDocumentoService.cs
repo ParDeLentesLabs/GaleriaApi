@@ -13,13 +13,16 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
 {
     private readonly IContratoDocumentoRepository _repo;
     private readonly IEmpresaRepository _empresaRepo;
+    private readonly IPadronRepository _padronRepo;
 
     public ContratoDocumentoService(
         IContratoDocumentoRepository repo,
-        IEmpresaRepository empresaRepo)
+        IEmpresaRepository empresaRepo,
+        IPadronRepository padronRepo)
     {
         _repo        = repo;
         _empresaRepo = empresaRepo;
+        _padronRepo  = padronRepo;
         // QuestPDF Community License (gratuita)
         QuestPDF.Settings.License = LicenseType.Community;
     }
@@ -27,7 +30,7 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
     // ── generación WORD ──────────────────────────────────────────────────────────
     public async Task<byte[]> GenerarWordAsync(int usuarioId, int empresaId, int padronId, string? usuario, CancellationToken ct = default)
     {
-        await _empresaRepo.UsuarioTieneAccesoAsync(usuarioId, empresaId); // valida acceso
+        await ValidarAccesoAsync(usuarioId, empresaId);
 
         var datos     = await _repo.ObtenerDatosContratoAsync(empresaId, padronId, ct)
                         ?? throw new KeyNotFoundException($"Contrato {padronId} no encontrado.");
@@ -41,7 +44,7 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
     // ── generación PDF ───────────────────────────────────────────────────────────
     public async Task<byte[]> GenerarPdfAsync(int usuarioId, int empresaId, int padronId, string? usuario, CancellationToken ct = default)
     {
-        await _empresaRepo.UsuarioTieneAccesoAsync(usuarioId, empresaId);
+        await ValidarAccesoAsync(usuarioId, empresaId);
 
         var datos     = await _repo.ObtenerDatosContratoAsync(empresaId, padronId, ct)
                         ?? throw new KeyNotFoundException($"Contrato {padronId} no encontrado.");
@@ -50,6 +53,40 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
 
         await _repo.RegistrarDescargaAsync(empresaId, padronId, "PDF", usuario, ct);
         return pdf;
+    }
+
+    // ── adenda de ampliación de plazo (Word y PDF) ───────────────────────────────
+    public async Task<byte[]> GenerarAdendaWordAsync(int usuarioId, int empresaId, int padronId, int ampliacionId, string? usuario, CancellationToken ct = default)
+    {
+        var (datos, adenda) = await DatosAdendaAsync(usuarioId, empresaId, padronId, ampliacionId, ct);
+        var docx = WordGenerator.GenerarAdenda(datos, adenda);
+        await _repo.RegistrarDescargaAsync(empresaId, padronId, "ADENDA_DOC", usuario, ct);
+        return docx;
+    }
+
+    public async Task<byte[]> GenerarAdendaPdfAsync(int usuarioId, int empresaId, int padronId, int ampliacionId, string? usuario, CancellationToken ct = default)
+    {
+        var (datos, adenda) = await DatosAdendaAsync(usuarioId, empresaId, padronId, ampliacionId, ct);
+        var pdf = PdfGenerator.GenerarAdenda(datos, adenda);
+        await _repo.RegistrarDescargaAsync(empresaId, padronId, "ADENDA_PDF", usuario, ct);
+        return pdf;
+    }
+
+    private async Task<(ContratoData Datos, AmpliacionContrato Adenda)> DatosAdendaAsync(
+        int usuarioId, int empresaId, int padronId, int ampliacionId, CancellationToken ct)
+    {
+        await ValidarAccesoAsync(usuarioId, empresaId);
+        var datos  = await _repo.ObtenerDatosContratoAsync(empresaId, padronId, ct)
+                     ?? throw new KeyNotFoundException($"Contrato {padronId} no encontrado.");
+        var adenda = (await _padronRepo.ListarAmpliacionesAsync(empresaId, padronId, ampliacionId, ct)).FirstOrDefault()
+                     ?? throw new KeyNotFoundException($"La adenda {ampliacionId} no es de este contrato.");
+        return (datos, adenda);
+    }
+
+    private async Task ValidarAccesoAsync(int usuarioId, int empresaId)
+    {
+        if (!await _empresaRepo.UsuarioTieneAccesoAsync(usuarioId, empresaId))
+            throw new UnauthorizedAccessException("Usuario sin acceso a la galeria seleccionada.");
     }
 
     // ── plantilla ────────────────────────────────────────────────────────────────
@@ -72,7 +109,7 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
 
     public async Task<List<ContratoDescargaDto>> ListarDescargasAsync(int usuarioId, int empresaId, int padronId, CancellationToken ct = default)
     {
-        await _empresaRepo.UsuarioTieneAccesoAsync(usuarioId, empresaId);
+        await ValidarAccesoAsync(usuarioId, empresaId);
         var list = await _repo.ListarDescargasAsync(empresaId, padronId, ct);
         return list.Select(d => new ContratoDescargaDto(d.Id, d.TipoArchivo, d.FechaDescarga, d.Usuario)).ToList();
     }
