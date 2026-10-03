@@ -124,6 +124,97 @@ public sealed class ContratoSiguienteTests
         Assert.IsAssignableFrom<InvalidOperationException>(new ContratoEnConflictoException("x"));
     }
 
+    // ── fin «último día» y primer día libre (B-27) ───────────────────────────────
+
+    [Fact]
+    public void FinExclusivo_ConFinUltimoDia_EsElDiaSiguiente()
+    {
+        Assert.Equal(new DateTime(2027, 1, 1), ContratoSiguiente.FinExclusivo(new DateTime(2026, 1, 1), 12, new DateTime(2026, 12, 31)));
+    }
+
+    [Fact]
+    public void FinExclusivo_ConFinMismoDia_EsElFin()
+    {
+        Assert.Equal(new DateTime(2027, 1, 15), ContratoSiguiente.FinExclusivo(new DateTime(2026, 1, 15), 12, new DateTime(2027, 1, 15)));
+        // Un fin escrito más allá del plazo manda.
+        Assert.Equal(new DateTime(2027, 6, 30), ContratoSiguiente.FinExclusivo(new DateTime(2026, 1, 1), 12, new DateTime(2027, 6, 30)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5000)]
+    public void FinExclusivo_SinPlazoCreible_EsElFin(int meses)
+    {
+        Assert.Equal(new DateTime(2026, 12, 31), ContratoSiguiente.FinExclusivo(new DateTime(2026, 1, 1), meses, new DateTime(2026, 12, 31)));
+    }
+
+    [Fact]
+    public void FinExclusivo_SinInicioOSinFin()
+    {
+        Assert.Equal(new DateTime(2026, 12, 31), ContratoSiguiente.FinExclusivo(null, 12, new DateTime(2026, 12, 31, 18, 0, 0)));
+        Assert.Equal(new DateTime(2026, 3, 1), ContratoSiguiente.FinExclusivo(new DateTime(2026, 1, 1), 2, null));
+        Assert.Null(ContratoSiguiente.FinExclusivo(null, 12, null));
+    }
+
+    [Fact]
+    public void MotivoSuperposicion_ConFinUltimoDia_ElSiguienteEmpiezaAlDiaSiguiente()
+    {
+        var fin = new DateTime(2026, 12, 31);
+        var libre = new DateTime(2027, 1, 1);
+
+        var motivo = ContratoSiguiente.MotivoSuperposicion("00012", fin, libre, fin);
+        Assert.NotNull(motivo);
+        Assert.Contains("31/12/2026", motivo);
+        Assert.Contains("01/01/2027", motivo);
+
+        Assert.Null(ContratoSiguiente.MotivoSuperposicion("00012", fin, libre, libre));
+        Assert.Null(ContratoSiguiente.MotivoSuperposicion("00012", null, null, fin));
+    }
+
+    [Fact]
+    public void Ampliar_ConFinUltimoDia_NoRepiteNiPierdeMeses()
+    {
+        // 01/01–31/12/2026 (12 cuotas) ampliado 6 meses: cuotas de enero a junio de 2027 y fin el 30/06/2027.
+        var plazo = ContratoSiguiente.Ampliar(new DateTime(2026, 1, 1), new DateTime(2026, 12, 31), 12, 6);
+
+        Assert.Equal(new DateTime(2026, 12, 31), plazo.FinAnterior);
+        Assert.Equal(new DateTime(2027, 6, 30), plazo.FinNuevo);
+        Assert.Equal(18, plazo.MesesTotal);
+        Assert.Equal(new DateTime(2027, 1, 1), plazo.InicioCuotas);
+
+        var originales = CuotasDelContrato.Construir(new DateTime(2026, 1, 1), 12, 300m).Select(c => (c.Anno, c.Mes));
+        var nuevas = CuotasDelContrato.Construir(plazo.InicioCuotas, 6, 300m).Select(c => (c.Anno, c.Mes)).ToList();
+        Assert.Equal(new[] { (2027, 1), (2027, 2), (2027, 3), (2027, 4), (2027, 5), (2027, 6) }, nuevas);
+        Assert.Empty(originales.Intersect(nuevas));
+    }
+
+    [Fact]
+    public void Ampliar_DosVecesConFinUltimoDia_TerminaElUltimoDiaDelMes()
+    {
+        var segunda = ContratoSiguiente.Ampliar(new DateTime(2026, 1, 1), new DateTime(2027, 6, 30), 18, 6);
+
+        Assert.Equal(new DateTime(2027, 7, 1), segunda.InicioCuotas);
+        Assert.Equal(new DateTime(2027, 12, 31), segunda.FinNuevo);
+    }
+
+    [Fact]
+    public void Ampliar_ConFinMismoDia_SigueIgual()
+    {
+        var plazo = ContratoSiguiente.Ampliar(new DateTime(2026, 1, 15), new DateTime(2027, 1, 15), 12, 6);
+
+        Assert.Equal(new DateTime(2027, 1, 15), plazo.InicioCuotas);
+        Assert.Equal(new DateTime(2027, 7, 15), plazo.FinNuevo);
+    }
+
+    [Fact]
+    public void Ampliar_SinFinPeroConInicioYPlazo_UsaElPlazo()
+    {
+        var plazo = ContratoSiguiente.Ampliar(new DateTime(2026, 3, 1), null, 2, 1);
+
+        Assert.Equal(new DateTime(2026, 5, 1), plazo.InicioCuotas);
+        Assert.Equal(new DateTime(2026, 6, 1), plazo.FinNuevo);
+    }
+
     // ── activación automática ────────────────────────────────────────────────────
 
     [Fact]

@@ -45,13 +45,18 @@ public sealed class ModuloAutorizacionFilter : IAsyncAuthorizationFilter
             return Task.CompletedTask;
         }
 
+        // La lectura libre de la clase no pisa el [Modulo] propio de una acción: una acción que pide su módulo lo pide
+        // también para leer (las adendas de Ver Padrón, F-11 del CODIGO 123). La [LecturaLibre] de la acción sí manda.
+        var moduloDeLaAccion = accion.MethodInfo.GetCustomAttribute<ModuloAttribute>();
+        var lecturaLibre = accion.MethodInfo.GetCustomAttribute<LecturaLibreAttribute>() is not null
+                        || (moduloDeLaAccion is null && accion.ControllerTypeInfo.GetCustomAttribute<LecturaLibreAttribute>() is not null);
         var esLectura = VerbosDeLectura.Contains(context.HttpContext.Request.Method, StringComparer.OrdinalIgnoreCase);
-        if (esLectura && Tiene<LecturaLibreAttribute>(accion))
+        if (esLectura && lecturaLibre)
         {
             return Task.CompletedTask;
         }
 
-        var requeridos = accion.MethodInfo.GetCustomAttribute<ModuloAttribute>()?.ModuloIds
+        var requeridos = moduloDeLaAccion?.ModuloIds
                       ?? accion.ControllerTypeInfo.GetCustomAttribute<ModuloAttribute>()?.ModuloIds;
 
         if (requeridos is { Length: > 0 } && TieneAlguno(context, requeridos))

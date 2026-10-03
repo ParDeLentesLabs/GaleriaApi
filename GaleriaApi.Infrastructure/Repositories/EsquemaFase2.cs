@@ -176,6 +176,15 @@ internal static class EsquemaFase2
                 CHECK (TipoArchivo IN ('WORD', 'PDF', 'ADENDA_DOC', 'ADENDA_PDF'));
         END
         """,
+        // Migración 034: un número de adenda por contrato. La numeración va bajo el candado de la tienda; el índice
+        // lo asegura ante cualquier otro camino. Solo se crea si no quedaron números repetidos.
+        """
+        IF OBJECT_ID('dbo.ContratoAmpliacion', 'U') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_ContratoAmpliacion_Numero'
+                                                     AND object_id = OBJECT_ID('dbo.ContratoAmpliacion'))
+           AND NOT EXISTS (SELECT 1 FROM dbo.ContratoAmpliacion GROUP BY EmpresaId, PadronId, Numero HAVING COUNT(*) > 1)
+            CREATE UNIQUE INDEX UX_ContratoAmpliacion_Numero ON dbo.ContratoAmpliacion (EmpresaId, PadronId, Numero);
+        """,
     ];
 
     /// <summary>

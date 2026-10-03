@@ -10,8 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron/{padronId:int}/contrato")]
 [Authorize(Policy = "AccessToken")]
-// Contratos en PDF y Word.
-[Modulo(5014)]
+// Contratos y adendas en PDF y Word. Cobranzas (13) registra, amplía y renueva contratos desde Ver Padrón: también
+// los imprime (B-23).
+[Modulo(13, 5014)]
 public sealed class ContratoDocumentoController : ControllerBase
 {
     private readonly IContratoDocumentoService _svc;
@@ -33,14 +34,12 @@ public sealed class ContratoDocumentoController : ControllerBase
         => Archivo(() => _svc.GenerarPdfAsync(UsuarioId, EmpresaId, padronId, UsuarioNombre, ct), "application/pdf", $"contrato_{padronId}.pdf");
 
     /// <summary>La adenda de ampliación de plazo (POST api/padron/{id}/ampliar devuelve su id), en Word.</summary>
-    [Modulo(13, 5014)]
     [HttpGet("adenda/{ampliacionId:int}/word")]
     public Task<IActionResult> DescargarAdendaWord(int padronId, int ampliacionId, CancellationToken ct)
         => Archivo(() => _svc.GenerarAdendaWordAsync(UsuarioId, EmpresaId, padronId, ampliacionId, UsuarioNombre, ct),
                    TipoWord, $"adenda_{padronId}_{ampliacionId}.docx");
 
     /// <summary>La adenda de ampliación de plazo, en PDF.</summary>
-    [Modulo(13, 5014)]
     [HttpGet("adenda/{ampliacionId:int}/pdf")]
     public Task<IActionResult> DescargarAdendaPdf(int padronId, int ampliacionId, CancellationToken ct)
         => Archivo(() => _svc.GenerarAdendaPdfAsync(UsuarioId, EmpresaId, padronId, ampliacionId, UsuarioNombre, ct),

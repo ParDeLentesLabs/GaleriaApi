@@ -44,11 +44,12 @@ public sealed record AltaContrato(
     int? PadronAnteriorId = null,
     int? RegAnterior = null,
     DateTime? FinAnterior = null,
-    bool AnteriorCerrado = false);
+    bool AnteriorCerrado = false,
+    DateTime? FechaInicio = null);
 
 /// <summary>
 /// El contrato vigente (o a futuro) de una tienda que termina último: el contrato siguiente tiene que empezar
-/// cuando este termine.
+/// cuando este termine. <paramref name="InicioSiguiente"/> es su primer día libre (el mes siguiente a su última cuota).
 /// </summary>
 public sealed record ContratoVigenteDeTienda(
     int PadronId,
@@ -56,7 +57,8 @@ public sealed record ContratoVigenteDeTienda(
     string Nombre,
     string Situacion,
     DateTime? FechaInicio,
-    DateTime? FechaFin);
+    DateTime? FechaFin,
+    DateTime? InicioSiguiente = null);
 
 /// <summary>Lo que se acuerda al ampliar el plazo de un contrato con una adenda.</summary>
 public sealed record AmpliacionSolicitud(
@@ -66,7 +68,7 @@ public sealed record AmpliacionSolicitud(
     string? Usuario);
 
 /// <summary>
-/// La ampliación hecha. <paramref name="Periodo"/> describe solo los meses agregados (empieza en el fin anterior),
+/// La ampliación hecha. <paramref name="Periodo"/> describe solo los meses agregados (empieza el mes siguiente a la última cuota),
 /// para generar sus cuotas con la misma regla que el alta y la renovación.
 /// </summary>
 public sealed record AmpliacionRealizada(

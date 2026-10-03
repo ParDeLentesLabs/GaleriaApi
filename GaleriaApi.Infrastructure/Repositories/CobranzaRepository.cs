@@ -266,7 +266,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             var aplicaciones = await ResolverAplicacionesAsync(
                 connection, transaction, empresaId, tienda, reg, grupo, monto,
-                deudaIds, asignaciones, cancellationToken);
+                deudaIds, asignaciones, aceptarSobrante: aceptarSinSaldo, cancellationToken);
 
             foreach (var (cuotaId, montoAplicado, saldoQueda) in aplicaciones)
             {
@@ -463,6 +463,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         decimal montoCobrado,
         IReadOnlyList<int>? deudaIds,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
+        bool aceptarSobrante,
         CancellationToken cancellationToken)
     {
         if (montoCobrado <= 0) return [];
@@ -472,8 +473,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             ? asignaciones.Select(a => a.CuotaId).Distinct().ToList()
             : (deudaIds?.Distinct().ToList() ?? []);
 
+        // Las cuotas elegidas tienen que ser de la tienda que paga.
         var filtro = idsExplicitos.Count > 0
-            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)})"
+            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)}) AND m.Codigo = @Tienda"
             : "AND m.Codigo = @Tienda AND (@Reg IS NULL OR m.Reg = @Reg) AND m.Grupo = @Grupo";
 
         var sql = $"""
@@ -506,7 +508,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 cuotas.Add(new CuotaSaldo(r.GetInt32(0), r.GetDecimal(1), r.GetDecimal(2)));
         }
 
-        return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones);
+        return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones, aceptarSobrante);
     }
 
     public async Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(

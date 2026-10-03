@@ -67,6 +67,12 @@ public sealed class ContratoVigenteDeTiendaDto
     public string Situacion { get; init; } = "ACTUAL";
     public DateTime? FechaInicio { get; init; }
     public DateTime? FechaFin { get; init; }
+
+    /// <summary>
+    /// Primer día en que puede empezar el contrato siguiente: el mes siguiente a la última cuota (con fin «último día»,
+    /// 31/12, es el 01/01). La pantalla lo propone como inicio.
+    /// </summary>
+    public DateTime? InicioSiguiente { get; init; }
 }
 
 /// <summary>Resultado del alta: si la tienda ya tenía contrato, el nuevo es el siguiente (FUTURO o ACTUAL).</summary>
@@ -78,4 +84,5 @@ public sealed class AltaContratoDto
     public int? RegAnterior { get; init; }
     public DateTime? FinAnterior { get; init; }
     public bool AnteriorCerrado { get; init; }
+    public DateTime? FechaInicio { get; init; }
 }
