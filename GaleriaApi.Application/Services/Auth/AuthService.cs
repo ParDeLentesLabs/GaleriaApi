@@ -83,6 +83,14 @@ public sealed class AuthService : IAuthService
                 return new LoginResponseDto { Success = false };
             }
 
+            // Se mira después de la clave: así la respuesta no dice qué cuentas están dadas de baja.
+            if (!EstaActivo(usuario))
+            {
+                _logger.LogWarning("Intento de login de un usuario no activo - {UsuarioId} ({Estado})", usuario.UsuarioId, usuario.Estado);
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, MotivoNoActivo(usuario));
+                return new LoginResponseDto { Success = false };
+            }
+
             var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
             if (empresas.Count == 0)
             {
@@ -165,6 +173,13 @@ public sealed class AuthService : IAuthService
             return new LoginResponseDto { Success = false };
         }
 
+        if (!EstaActivo(usuario))
+        {
+            _logger.LogWarning("Login Google de un usuario no activo - {UsuarioId} ({Estado})", usuario.UsuarioId, usuario.Estado);
+            await AuditarIngresoAsync("GOOGLE", usuario.UsuarioId, usuario.Email ?? email, ip, MotivoNoActivo(usuario));
+            return new LoginResponseDto { Success = false };
+        }
+
         var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
         if (empresas.Count == 0)
         {
@@ -219,12 +234,23 @@ public sealed class AuthService : IAuthService
         return limpio.Length <= largo ? limpio : limpio[..largo];
     }
 
+    /// <summary>
+    /// Solo entra quien está «Activo». Desactivar o eliminar a alguien en Accesos tiene que cortar el ingreso con
+    /// clave y con Google, la elección de galería (que también renueva la sesión) y el perfil: antes ninguno miraba
+    /// el estado y una cuenta dada de baja seguía entrando (QA 123, F-01).
+    /// </summary>
+    private static bool EstaActivo(Usuario usuario)
+        => string.Equals(usuario.Estado?.Trim(), "Activo", StringComparison.OrdinalIgnoreCase);
+
+    private static string MotivoNoActivo(Usuario usuario)
+        => $"usuario {(string.IsNullOrWhiteSpace(usuario.Estado) ? "sin estado" : usuario.Estado.Trim().ToLowerInvariant())}";
+
     public async Task<LoginResponseDto> SelectEmpresaAsync(SelectEmpresaRequestDto request)
     {
         try
         {
             var usuario = await _usuarioRepository.ObtenerPorIdAsync(request.UsuarioId);
-            if (usuario is null)
+            if (usuario is null || !EstaActivo(usuario))
             {
                 return new LoginResponseDto { Success = false };
             }
@@ -253,6 +279,15 @@ public sealed class AuthService : IAuthService
             var usuario = await _usuarioRepository.ObtenerPorIdAsync(request.UsuarioId);
             if (usuario is null)
             {
+                return new LoginResponseDto { Success = false };
+            }
+
+            // Confirmar la galería también entrega un token nuevo de 12 h: sin esto, quien tuviera un token
+            // vigente seguía renovándolo después de que lo dieran de baja.
+            if (!EstaActivo(usuario))
+            {
+                _logger.LogWarning("Confirmar galeria de un usuario no activo - {UsuarioId} ({Estado})", usuario.UsuarioId, usuario.Estado);
+                await AuditarIngresoAsync("GALERIA", usuario.UsuarioId, usuario.Email, null, MotivoNoActivo(usuario));
                 return new LoginResponseDto { Success = false };
             }
 
@@ -312,6 +347,13 @@ public sealed class AuthService : IAuthService
             if (usuario is null)
             {
                 return ApiResponse<UsuarioDto>.ErrorResponse("Usuario no encontrado");
+            }
+
+            // El perfil se pide al abrir la aplicación: si lo dieron de baja, la sesión que tenga abierta se corta
+            // ahí, sin esperar a que venza el token.
+            if (!EstaActivo(usuario))
+            {
+                return ApiResponse<UsuarioDto>.ErrorResponse("Su usuario no está activo. Pida a la administración que lo revise.");
             }
 
             var roles = await _rolRepository.ListarPorUsuarioAsync(usuarioId);

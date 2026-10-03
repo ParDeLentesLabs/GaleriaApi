@@ -13,8 +13,14 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
 });
 
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<GaleriaApi.Api.Filters.EstadoUsuarioCache>();
+
 builder.Services.AddControllers(options =>
 {
+    // Una cuenta dada de baja deja de operar aunque su token siga vigente (va primero: responde 401).
+    options.Filters.Add<GaleriaApi.Api.Filters.EstadoUsuarioFilter>();
+
     // La matriz de modulos manda tambien en la API, no solo en el menu.
     options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
 

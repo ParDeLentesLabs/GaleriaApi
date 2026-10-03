@@ -314,8 +314,13 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
-    /// <summary>Historial de cobros registrados con filtros opcionales.</summary>
+    /// <summary>
+    /// Historial de cobros registrados con filtros opcionales. Lo usan Cobranza (30), Anulación de recibos (34),
+    /// Control de cobranza (36), Detalle de ingresos (3013) y Reporte por concepto (4027): con solo el 30,
+    /// Contabilidad veía esos dos reportes en su menú y la API le respondía 403 (QA 123, B-01).
+    /// </summary>
     [HttpGet("historial")]
+    [Modulo(30, 34, 36, 3013, 4027)]
     public async Task<ActionResult<IReadOnlyList<HistorialCobranzaItemDto>>> ObtenerHistorial(
         [FromQuery] string? tienda,
         [FromQuery] string? piso,
