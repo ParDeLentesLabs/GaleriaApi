@@ -8,5 +8,6 @@ public interface IModuloRepository
     Task<List<Modulo>> ListarPorRoleAsync(int roleId);
     Task<List<Modulo>> ListarPorUsuarioAsync(int usuarioId);
     Task<List<int>> ListarModuloIdsPorRolAsync(int roleId);
+    Task<Dictionary<int, List<int>>> ListarModuloIdsDeTodosLosRolesAsync();
     Task ReemplazarModulosPorRolAsync(int roleId, IReadOnlyCollection<int> moduloIds);
 }

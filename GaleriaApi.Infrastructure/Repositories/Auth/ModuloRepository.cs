@@ -119,6 +119,43 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
         return moduloIds;
     }
 
+    /// <summary>
+    /// Los módulos de todos los roles en una sola consulta (mismo criterio que ListarModuloIdsPorRolAsync).
+    /// La matriz de Accesos pedía rol por rol y en paralelo, una conexión por rol: con 15 roles el pool
+    /// tenía que abrir conexiones nuevas de a una y la pantalla tardaba varios segundos.
+    /// </summary>
+    public async Task<Dictionary<int, List<int>>> ListarModuloIdsDeTodosLosRolesAsync()
+    {
+        var porRol = new Dictionary<int, List<int>>();
+
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"SELECT DISTINCT rm.RoleId, rm.ModuloId
+              FROM dbo.RoleModulos rm
+              INNER JOIN dbo.Modulos m ON m.ModuloId = rm.ModuloId
+              WHERE ISNULL(m.Habilitado, 1) = 1;",
+            connection)
+        {
+            CommandType = CommandType.Text
+        };
+
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+
+        while (await reader.ReadAsync())
+        {
+            var roleId = reader.GetInt32(0);
+            if (!porRol.TryGetValue(roleId, out var moduloIds))
+            {
+                moduloIds = [];
+                porRol[roleId] = moduloIds;
+            }
+            moduloIds.Add(reader.GetInt32(1));
+        }
+
+        return porRol;
+    }
+
     public async Task ReemplazarModulosPorRolAsync(int roleId, IReadOnlyCollection<int> moduloIds)
     {
         using var connection = CreateConnection();

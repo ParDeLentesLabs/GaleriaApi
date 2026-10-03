@@ -79,8 +79,9 @@ public sealed class GastosController : ControllerBase
         }
     }
 
-    /// <summary>Elimina un gasto por documento + recibo (Op='E').</summary>
+    /// <summary>Elimina un gasto por documento + recibo (Op='E'). Solo la administración.</summary>
     [HttpDelete]
+    [SoloAdministracion("Eliminar un gasto lo hace la administración: el administrador de la galería o el SuperAdmin.")]
     public async Task<IActionResult> EliminarGasto(
         [FromQuery] string documento,
         [FromQuery] string recibo,

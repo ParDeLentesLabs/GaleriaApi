@@ -128,17 +128,40 @@ public sealed class AccesosServiceTests
         Assert.Contains("SuperAdmin", juan.Roles);
     }
 
+    [Fact]
+    public async Task ObtenerMatrizModulosAsync_ArmaCadaRolConUnaSolaConsulta()
+    {
+        var roles = new FakeRolRepository();
+        roles.Roles[13] = new Rol { RoleId = 13, Name = "SuperAdmin" };
+        roles.Roles[1009] = new Rol { RoleId = 1009, Name = "Cobranzas" };
+        roles.Roles[5] = new Rol { RoleId = 5, Name = "Inactivo sin módulos" };
+        var modulos = new FakeModuloRepository();
+        modulos.Catalogo.AddRange([new Modulo { ModuloId = 30 }, new Modulo { ModuloId = 31 }, new Modulo { ModuloId = 34 }]);
+        modulos.PorRol[1009] = [30, 31, 30];
+
+        var response = await BuildService(roles: roles, modulos: modulos).ObtenerMatrizModulosAsync();
+
+        Assert.True(response.Success);
+        var porNombre = response.Data!.ToDictionary(r => r.Nombre);
+        Assert.Equal([30, 31, 34], porNombre["SuperAdmin"].ModuloIds.Order());
+        Assert.Equal([30, 31], porNombre["Cobranzas"].ModuloIds.Order());
+        Assert.Empty(porNombre["Inactivo sin módulos"].ModuloIds);
+        Assert.Equal(1, modulos.ConsultasDeTodos);
+        Assert.Equal(0, modulos.ConsultasPorRol);
+    }
+
     private static AccesosService BuildService(
         FakeRolRepository? roles = null,
         FakeUsuarioRepository? usuarios = null,
         FakeEmpresaRepository? empresas = null,
-        FakeAuditoriaRepository? auditoria = null)
+        FakeAuditoriaRepository? auditoria = null,
+        FakeModuloRepository? modulos = null)
     {
         return new AccesosService(
             roles ?? new FakeRolRepository(),
             usuarios ?? new FakeUsuarioRepository(),
             empresas ?? new FakeEmpresaRepository(),
-            new FakeModuloRepository(),
+            modulos ?? new FakeModuloRepository(),
             auditoria ?? new FakeAuditoriaRepository(),
             new FakePasswordHasher(),
             NullLogger<AccesosService>.Instance);
@@ -293,8 +316,13 @@ public sealed class AccesosServiceTests
 
     private sealed class FakeModuloRepository : IModuloRepository
     {
+        public List<Modulo> Catalogo { get; } = [];
+        public Dictionary<int, List<int>> PorRol { get; } = [];
+        public int ConsultasPorRol { get; private set; }
+        public int ConsultasDeTodos { get; private set; }
+
         public Task<List<Modulo>> ListarCatalogoAsync()
-            => Task.FromResult(new List<Modulo>());
+            => Task.FromResult(Catalogo.ToList());
 
         public Task<List<Modulo>> ListarPorRoleAsync(int roleId)
             => Task.FromResult(new List<Modulo>());
@@ -303,7 +331,16 @@ public sealed class AccesosServiceTests
             => Task.FromResult(new List<Modulo>());
 
         public Task<List<int>> ListarModuloIdsPorRolAsync(int roleId)
-            => Task.FromResult(new List<int>());
+        {
+            ConsultasPorRol++;
+            return Task.FromResult(PorRol.TryGetValue(roleId, out var ids) ? ids.ToList() : []);
+        }
+
+        public Task<Dictionary<int, List<int>>> ListarModuloIdsDeTodosLosRolesAsync()
+        {
+            ConsultasDeTodos++;
+            return Task.FromResult(PorRol.ToDictionary(x => x.Key, x => x.Value.ToList()));
+        }
 
         public Task ReemplazarModulosPorRolAsync(int roleId, IReadOnlyCollection<int> moduloIds)
             => Task.CompletedTask;
