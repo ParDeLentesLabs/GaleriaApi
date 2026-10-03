@@ -401,12 +401,17 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         try
         {
             var puesto = (model.Puesto ?? string.Empty).Trim();
-            var situacion = string.IsNullOrWhiteSpace(model.Situacion) ? "ACTUAL" : model.Situacion.Trim().ToUpperInvariant();
-            var esLibre = situacion == "LIBRE" || string.Equals(model.Nombre?.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase);
+            var pedida = string.IsNullOrWhiteSpace(model.Situacion) ? ContratoSiguiente.Actual : model.Situacion.Trim().ToUpperInvariant();
+            var esLibre = pedida == "LIBRE" || string.Equals(model.Nombre?.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase);
+
+            // FUTURO no se pide: lo decide la fecha de inicio (un FUTURO pedido sin fecha quedaba así para siempre). Un
+            // VENCIDO es un contrato pasado que se registra tal cual: no compite con el vigente ni lo cierra.
+            var cuidaVigencia = !esLibre && pedida != "VENCIDO" && puesto.Length > 0;
+            var situacion = pedida == ContratoSiguiente.Futuro ? ContratoSiguiente.Actual : pedida;
 
             ContratoDeTienda? vigente = null;
             var cierraAnterior = false;
-            if (!esLibre && puesto.Length > 0)
+            if (cuidaVigencia)
             {
                 await TomarCandadoAsync(connection, tx, CandadoTienda(empresaId, puesto), cancellationToken);
                 vigente = await UltimoContratoDeLaTiendaAsync(connection, tx, empresaId, puesto, excluirPadronId: null, cancellationToken);
@@ -416,17 +421,24 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             {
                 if (model.FechaInicio is null)
                 {
+                    var hasta = vigente.FechaFin is { } f ? $" hasta el {f:dd/MM/yyyy}" : string.Empty;
                     throw new ArgumentException(
-                        $"La tienda {puesto} tiene un contrato vigente hasta el {vigente.FechaFin:dd/MM/yyyy}: indique desde qué fecha empieza el contrato nuevo.");
+                        $"La tienda {puesto} tiene un contrato vigente{hasta}: indique desde qué fecha empieza el contrato nuevo.");
                 }
 
-                var motivo = ContratoSiguiente.MotivoSuperposicion(puesto, vigente.FechaFin, model.FechaInicio.Value);
+                var motivo = ContratoSiguiente.MotivoSuperposicion(puesto, vigente.FechaFin, vigente.InicioSiguiente, model.FechaInicio.Value);
                 if (motivo is not null)
                 {
                     throw new ContratoEnConflictoException(motivo);
                 }
 
                 (situacion, cierraAnterior) = ContratoSiguiente.EstadoAlCrear(model.FechaInicio.Value, HoraPeru.Hoy());
+            }
+            else if (cuidaVigencia && model.FechaInicio is { } inicioPedido)
+            {
+                // Tienda sin contrato vigente: si empieza después de hoy espera como FUTURO y ese día la activación
+                // automática lo pasa a ACTUAL. Si naciera ACTUAL, la generación del mes le cobraría antes de empezar.
+                situacion = ContratoSiguiente.EstadoAlCrear(inicioPedido, HoraPeru.Hoy()).Situacion;
             }
 
             await using var command = new SqlCommand(SqlAlta, connection, tx);
@@ -442,7 +454,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             }
 
             await tx.CommitAsync(cancellationToken);
-            return new AltaContrato(padronId, situacion, vigente?.PadronId, vigente?.Reg, vigente?.FechaFin, cierraAnterior);
+            return new AltaContrato(padronId, situacion, vigente?.PadronId, vigente?.Reg, vigente?.FechaFin, cierraAnterior, model.FechaInicio);
         }
         catch
         {
@@ -633,10 +645,39 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             SELECT @PadronNewId;
             """;
 
-    /// <summary>Contrato de una tienda que manda para el siguiente: el vigente o el a futuro que termina último.</summary>
-    private sealed record ContratoDeTienda(int PadronId, int? Reg, DateTime? FechaInicio, DateTime? FechaFin, string Situacion);
+    /// <summary>
+    /// Contrato de una tienda que manda para el siguiente: el vigente o el a futuro que termina último.
+    /// <paramref name="InicioSiguiente"/> es su primer día libre (<see cref="ContratoSiguiente.FinExclusivo"/>).
+    /// </summary>
+    private sealed record ContratoDeTienda(
+        int PadronId, int? Reg, DateTime? FechaInicio, DateTime? FechaFin, string Situacion, DateTime? InicioSiguiente);
 
     private static string CandadoTienda(int empresaId, string puesto) => $"contrato:{empresaId}:{puesto.Trim().ToUpperInvariant()}";
+
+    /// <summary>La misma ampliación repetida antes de estos segundos se toma por un doble envío.</summary>
+    private const int SegundosDobleEnvio = 20;
+
+    /// <summary>
+    /// <see cref="ContratoSiguiente.FinExclusivo"/> en SQL para el contrato con alias <paramref name="alias"/>: el mayor
+    /// entre su fin y su inicio + plazo (con un plazo creíble), como <c>date</c>.
+    /// </summary>
+    private static string FinExclusivoSql(string alias) => $"""
+        CASE WHEN {alias}.FechaInicio IS NULL OR ISNULL({alias}.NumeroMeses, 0) < 1 OR {alias}.NumeroMeses > {ContratoSiguiente.MesesCreibles}
+                  THEN CAST({alias}.FechaFin AS date)
+             WHEN {alias}.FechaFin IS NULL
+                  OR DATEADD(month, CAST({alias}.NumeroMeses AS int), CAST({alias}.FechaInicio AS date)) > CAST({alias}.FechaFin AS date)
+                  THEN DATEADD(month, CAST({alias}.NumeroMeses AS int), CAST({alias}.FechaInicio AS date))
+             ELSE CAST({alias}.FechaFin AS date) END
+        """;
+
+    /// <summary>Lee PadronId, Reg, FechaInicio, FechaFin, Situacion e InicioSiguiente, en ese orden.</summary>
+    private static ContratoDeTienda LeerContratoDeTienda(SqlDataReader r) => new(
+        r.GetInt32(0),
+        r.IsDBNull(1) ? null : r.GetInt32(1),
+        r.IsDBNull(2) ? null : r.GetDateTime(2),
+        r.IsDBNull(3) ? null : r.GetDateTime(3),
+        r.GetString(4),
+        r.IsDBNull(5) ? null : r.GetDateTime(5));
 
     /// <summary>
     /// El contrato vigente (ACTUAL) o a futuro (FUTURO) de la tienda que termina último: el siguiente tiene que
@@ -645,34 +686,25 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     private static async Task<ContratoDeTienda?> UltimoContratoDeLaTiendaAsync(
         SqlConnection connection, SqlTransaction tx, int empresaId, string puesto, int? excluirPadronId, CancellationToken ct)
     {
-        await using var cmd = new SqlCommand("""
-            SELECT TOP 1 PadronId, Reg, FechaInicio, FechaFin, UPPER(LTRIM(RTRIM(ISNULL(Situacion, ''))))
-            FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
-            WHERE EmpresaId = @EmpresaId
-              AND BorradoLogico = 0
-              AND ISNULL(Activo, '') <> 'N'
-              AND LTRIM(RTRIM(Puesto)) = @Puesto
-              AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
-              AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) IN ('ACTUAL', 'FUTURO')
-              AND (@Excluir IS NULL OR PadronId <> @Excluir)
-            ORDER BY CASE WHEN FechaFin IS NULL THEN 0 ELSE 1 END, FechaFin DESC, PadronId DESC;
+        await using var cmd = new SqlCommand($"""
+            SELECT TOP 1 p.PadronId, p.Reg, p.FechaInicio, p.FechaFin, UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), x.InicioSiguiente
+            FROM dbo.Padron p WITH (UPDLOCK, ROWLOCK)
+            CROSS APPLY (SELECT {FinExclusivoSql("p")} AS InicioSiguiente) x
+            WHERE p.EmpresaId = @EmpresaId
+              AND p.BorradoLogico = 0
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND LTRIM(RTRIM(p.Puesto)) = @Puesto
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Nombre, '')))) <> 'LIBRE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) IN ('ACTUAL', 'FUTURO')
+              AND (@Excluir IS NULL OR p.PadronId <> @Excluir)
+            ORDER BY CASE WHEN x.InicioSiguiente IS NULL THEN 0 ELSE 1 END, x.InicioSiguiente DESC, p.PadronId DESC;
             """, connection, tx);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Puesto", puesto.Trim());
         cmd.Parameters.AddWithValue("@Excluir", (object?)excluirPadronId ?? DBNull.Value);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct))
-        {
-            return null;
-        }
-
-        return new ContratoDeTienda(
-            r.GetInt32(0),
-            r.IsDBNull(1) ? null : r.GetInt32(1),
-            r.IsDBNull(2) ? null : r.GetDateTime(2),
-            r.IsDBNull(3) ? null : r.GetDateTime(3),
-            r.GetString(4));
+        return await r.ReadAsync(ct) ? LeerContratoDeTienda(r) : null;
     }
 
     /// <summary>El contrato termina: VENCIDO pero activo, para seguir cobrándole lo que deba.</summary>
@@ -774,7 +806,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 }
 
                 situacion = await SituacionQueQuedaAsync(
-                    connection, tx, empresaId, padronId, guardado, puesto, pedida, model.FechaInicio, model.FechaFin, cancellationToken);
+                    connection, tx, empresaId, padronId, guardado, puesto, pedida, model.FechaInicio, model.FechaFin,
+                    PlazoCreible(model.NumeroMeses), cancellationToken);
             }
 
             await using var command = new SqlCommand(sql, connection, tx);
@@ -805,14 +838,18 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
     /// <summary>Cómo está guardado el contrato antes de editarlo.</summary>
     private sealed record ContratoGuardado(
-        string Puesto, string Situacion, DateTime? FechaInicio, DateTime? FechaFin, string Nombre, string? Activo);
+        string Puesto, string Situacion, DateTime? FechaInicio, DateTime? FechaFin, string Nombre, string? Activo, int NumeroMeses);
+
+    /// <summary>El plazo en meses si es creíble (1 a 1200); si no, 0 (sin plazo).</summary>
+    private static int PlazoCreible(decimal? meses)
+        => meses is { } m && m >= ContratoSiguiente.MesesMinimos && m <= ContratoSiguiente.MesesCreibles ? (int)m : 0;
 
     private static async Task<ContratoGuardado?> LeerContratoAsync(
         SqlConnection connection, SqlTransaction tx, int empresaId, int padronId, CancellationToken ct)
     {
         await using var cmd = new SqlCommand("""
             SELECT LTRIM(RTRIM(ISNULL(Puesto, ''))), UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))), FechaInicio, FechaFin,
-                   LTRIM(RTRIM(ISNULL(Nombre, ''))), NULLIF(LTRIM(RTRIM(Activo)), '')
+                   LTRIM(RTRIM(ISNULL(Nombre, ''))), NULLIF(LTRIM(RTRIM(Activo)), ''), NumeroMeses
             FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
             WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId AND BorradoLogico = 0;
             """, connection, tx);
@@ -827,20 +864,23 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return new ContratoGuardado(
             r.GetString(0), r.GetString(1),
             r.IsDBNull(2) ? null : r.GetDateTime(2), r.IsDBNull(3) ? null : r.GetDateTime(3),
-            r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5));
+            r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5),
+            PlazoCreible(r.IsDBNull(6) ? null : r.GetDecimal(6)));
     }
 
     /// <summary>
     /// Al editar un contrato o cambiar su situación se cuida lo mismo que en el alta: en una tienda no se cruzan las
-    /// fechas de dos contratos vigentes o a futuro, ni hay dos ACTUAL a la vez. Un contrato a futuro sigue FUTURO
-    /// hasta su inicio; si su inicio ya llegó pasa a ACTUAL y deja VENCIDO al anterior. Si no cambian la tienda, las
-    /// fechas ni la situación, no se revisa nada (para no trabar la edición de datos antiguos).
+    /// fechas de dos contratos vigentes o a futuro (contando hasta su primer día libre,
+    /// <see cref="ContratoSiguiente.FinExclusivo"/>), ni hay dos ACTUAL a la vez. Un contrato que empieza después de
+    /// hoy queda FUTURO hasta su inicio, haya o no otro vigente; si su inicio ya llegó pasa a ACTUAL y deja VENCIDO al
+    /// anterior. Si no cambian la tienda, las fechas ni la situación, no se revisa nada (para no trabar la edición de
+    /// datos antiguos).
     /// </summary>
     /// <returns>La situación con que queda el contrato.</returns>
     /// <exception cref="InvalidOperationException">El cambio dejaría dos contratos cruzados o dos vigentes.</exception>
     private static async Task<string> SituacionQueQuedaAsync(
         SqlConnection connection, SqlTransaction tx, int empresaId, int padronId, ContratoGuardado guardado,
-        string puesto, string pedida, DateTime? inicio, DateTime? fin, CancellationToken ct)
+        string puesto, string pedida, DateTime? inicio, DateTime? fin, int meses, CancellationToken ct)
     {
         var mismoPuesto = string.Equals(guardado.Puesto, puesto, StringComparison.OrdinalIgnoreCase);
         if (mismoPuesto && guardado.Situacion == pedida
@@ -849,67 +889,80 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             return pedida;
         }
 
-        await using (var cmd = new SqlCommand("""
-            SELECT TOP 1 Reg, FechaInicio, FechaFin, UPPER(LTRIM(RTRIM(ISNULL(Situacion, ''))))
-            FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
-            WHERE EmpresaId = @EmpresaId
-              AND BorradoLogico = 0
-              AND ISNULL(Activo, '') <> 'N'
-              AND LTRIM(RTRIM(Puesto)) = @Puesto
-              AND PadronId <> @PadronId
-              AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
-              AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) IN ('ACTUAL', 'FUTURO')
-              AND (FechaInicio IS NULL OR @Fin IS NULL OR CAST(FechaInicio AS date) < @Fin)
-              AND (FechaFin IS NULL OR @Inicio IS NULL OR CAST(FechaFin AS date) > @Inicio)
-            ORDER BY FechaInicio;
+        await using (var cmd = new SqlCommand($"""
+            SELECT TOP 1 p.Reg, p.FechaInicio, p.FechaFin, UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), x.InicioSiguiente
+            FROM dbo.Padron p WITH (UPDLOCK, ROWLOCK)
+            CROSS APPLY (SELECT {FinExclusivoSql("p")} AS InicioSiguiente) x
+            WHERE p.EmpresaId = @EmpresaId
+              AND p.BorradoLogico = 0
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND LTRIM(RTRIM(p.Puesto)) = @Puesto
+              AND p.PadronId <> @PadronId
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Nombre, '')))) <> 'LIBRE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) IN ('ACTUAL', 'FUTURO')
+              AND (p.FechaInicio IS NULL OR @FinExclusivo IS NULL OR CAST(p.FechaInicio AS date) < @FinExclusivo)
+              AND (x.InicioSiguiente IS NULL OR @Inicio IS NULL OR x.InicioSiguiente > @Inicio)
+            ORDER BY p.FechaInicio;
             """, connection, tx))
         {
             cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             cmd.Parameters.AddWithValue("@PadronId", padronId);
             cmd.Parameters.AddWithValue("@Puesto", puesto);
             cmd.Parameters.Add("@Inicio", System.Data.SqlDbType.Date).Value = (object?)inicio?.Date ?? DBNull.Value;
-            cmd.Parameters.Add("@Fin", System.Data.SqlDbType.Date).Value = (object?)fin?.Date ?? DBNull.Value;
+            cmd.Parameters.Add("@FinExclusivo", System.Data.SqlDbType.Date).Value =
+                (object?)ContratoSiguiente.FinExclusivo(inicio, meses, fin) ?? DBNull.Value;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (await r.ReadAsync(ct))
             {
                 var reg = r.IsDBNull(0) ? "sin Reg" : r.GetInt32(0).ToString();
                 var desde = r.IsDBNull(1) ? "sin inicio" : r.GetDateTime(1).ToString("dd/MM/yyyy");
                 var hasta = r.IsDBNull(2) ? "sin fin" : r.GetDateTime(2).ToString("dd/MM/yyyy");
+                // Si el otro empezó antes, se dice desde cuándo puede empezar este (con fin «último día», el día siguiente).
+                var libreDesde = !r.IsDBNull(1) && !r.IsDBNull(4) && inicio is { } i && r.GetDateTime(1).Date < i.Date
+                    ? $"; este puede empezar desde el {r.GetDateTime(4):dd/MM/yyyy}"
+                    : string.Empty;
                 throw new ContratoEnConflictoException(
-                    $"Las fechas se cruzan con las del contrato Reg {reg} de la tienda {puesto} ({desde} – {hasta}, {r.GetString(3)}): " +
+                    $"Las fechas se cruzan con las del contrato Reg {reg} de la tienda {puesto} ({desde} – {hasta}, {r.GetString(3)}{libreDesde}): " +
                     "un contrato tiene que empezar cuando termina el otro. Para sumar meses al vigente use «Ampliar o renovar» → «Ampliar este contrato (adenda)».");
             }
         }
 
         var otroActual = await OtroActualDeLaTiendaAsync(connection, tx, empresaId, puesto, padronId, ct);
-        if (pedida == ContratoSiguiente.Futuro || guardado.Situacion == ContratoSiguiente.Futuro)
+        var esFuturo = pedida == ContratoSiguiente.Futuro || guardado.Situacion == ContratoSiguiente.Futuro;
+        if (esFuturo && inicio is null)
         {
-            if (inicio is null)
+            throw new InvalidOperationException("Indique desde qué fecha empieza el contrato a futuro.");
+        }
+
+        // Empieza después de hoy: espera como FUTURO aunque la tienda no tenga otro vigente (si quedara ACTUAL, la
+        // generación del mes le cobraría antes de empezar). Ese día lo pasa a ACTUAL la activación automática.
+        if (inicio is { } inicioFuturo && inicioFuturo.Date > HoraPeru.Hoy())
+        {
+            if (pedida == ContratoSiguiente.Actual && guardado.Situacion != ContratoSiguiente.Actual)
             {
-                throw new InvalidOperationException("Indique desde qué fecha empieza el contrato a futuro.");
+                throw new ContratoEnConflictoException(
+                    $"El contrato empieza el {inicioFuturo:dd/MM/yyyy}: hasta entonces no puede estar vigente. Queda a futuro y ese " +
+                    "día pasa solo a ACTUAL; si tiene que empezar antes, cambie su fecha de inicio.");
             }
 
+            if (otroActual is not null && !(otroActual.InicioSiguiente is { } libreOtro && libreOtro <= inicioFuturo.Date))
+            {
+                throw new ContratoEnConflictoException(YaTieneVigente(puesto, otroActual));
+            }
+
+            return ContratoSiguiente.Futuro;
+        }
+
+        if (esFuturo)
+        {
             if (otroActual is null)
             {
                 // Sin otro vigente en la tienda, este es el vigente.
                 return ContratoSiguiente.Actual;
             }
 
-            if (otroActual.FechaFin is { } finOtro && finOtro.Date <= inicio.Value.Date)
+            if (otroActual.InicioSiguiente is { } libreAnterior && libreAnterior <= inicio!.Value.Date)
             {
-                if (inicio.Value.Date > HoraPeru.Hoy())
-                {
-                    if (pedida == ContratoSiguiente.Actual)
-                    {
-                        throw new ContratoEnConflictoException(
-                            $"El contrato empieza el {inicio:dd/MM/yyyy} y hasta entonces la tienda {puesto} tiene vigente el Reg " +
-                            $"{otroActual.Reg?.ToString() ?? "sin Reg"}: queda a futuro y ese día pasa solo a ACTUAL. Si tiene que " +
-                            "empezar antes, cambie su fecha de inicio.");
-                    }
-
-                    return ContratoSiguiente.Futuro;
-                }
-
                 // Su inicio ya llegó: entra y cierra al anterior, como la activación automática.
                 await CerrarContratoAsync(connection, tx, empresaId, otroActual.PadronId, ct);
                 return ContratoSiguiente.Actual;
@@ -929,36 +982,31 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     private static string YaTieneVigente(string puesto, ContratoDeTienda otro)
         => $"La tienda {puesto} ya tiene un contrato vigente (Reg {otro.Reg?.ToString() ?? "sin Reg"}" +
            $"{(otro.FechaFin is { } f ? $", hasta el {f:dd/MM/yyyy}" : string.Empty)}): no puede haber dos ACTUAL a la vez. " +
-           "Para el contrato siguiente use «Renovar» o regístrelo para que empiece cuando termine el vigente.";
+           "Para el contrato siguiente use «Renovar» o regístrelo para que empiece cuando termine el vigente" +
+           $"{(otro.InicioSiguiente is { } libre ? $" (desde el {libre:dd/MM/yyyy})" : string.Empty)}.";
 
     /// <summary>Otro contrato ACTUAL de la tienda (el que termina último), sin contar el que se edita.</summary>
     private static async Task<ContratoDeTienda?> OtroActualDeLaTiendaAsync(
         SqlConnection connection, SqlTransaction tx, int empresaId, string puesto, int padronId, CancellationToken ct)
     {
-        await using var cmd = new SqlCommand("""
-            SELECT TOP 1 PadronId, Reg, FechaInicio, FechaFin, UPPER(LTRIM(RTRIM(ISNULL(Situacion, ''))))
-            FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
-            WHERE EmpresaId = @EmpresaId
-              AND BorradoLogico = 0
-              AND ISNULL(Activo, '') <> 'N'
-              AND LTRIM(RTRIM(Puesto)) = @Puesto
-              AND PadronId <> @PadronId
-              AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
-              AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'ACTUAL'
-            ORDER BY CASE WHEN FechaFin IS NULL THEN 0 ELSE 1 END, FechaFin DESC, PadronId DESC;
+        await using var cmd = new SqlCommand($"""
+            SELECT TOP 1 p.PadronId, p.Reg, p.FechaInicio, p.FechaFin, UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), x.InicioSiguiente
+            FROM dbo.Padron p WITH (UPDLOCK, ROWLOCK)
+            CROSS APPLY (SELECT {FinExclusivoSql("p")} AS InicioSiguiente) x
+            WHERE p.EmpresaId = @EmpresaId
+              AND p.BorradoLogico = 0
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND LTRIM(RTRIM(p.Puesto)) = @Puesto
+              AND p.PadronId <> @PadronId
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Nombre, '')))) <> 'LIBRE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+            ORDER BY CASE WHEN x.InicioSiguiente IS NULL THEN 0 ELSE 1 END, x.InicioSiguiente DESC, p.PadronId DESC;
             """, connection, tx);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Puesto", puesto);
         cmd.Parameters.AddWithValue("@PadronId", padronId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct))
-        {
-            return null;
-        }
-
-        return new ContratoDeTienda(
-            r.GetInt32(0), r.IsDBNull(1) ? null : r.GetInt32(1),
-            r.IsDBNull(2) ? null : r.GetDateTime(2), r.IsDBNull(3) ? null : r.GetDateTime(3), r.GetString(4));
+        return await r.ReadAsync(ct) ? LeerContratoDeTienda(r) : null;
     }
 
     public async Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
@@ -1110,7 +1158,10 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 throw new InvalidOperationException("La tienda está libre: registre un contrato nuevo en lugar de renovar.");
             }
 
-            var inicio = (solicitud.FechaInicio ?? finAnterior ?? HoraPeru.Hoy()).Date;
+            // Por omisión empieza el primer día libre del anterior: con fin «último día» (31/12) es el 01/01, no el
+            // 31/12, que ya tiene cuota.
+            var inicioSiguiente = ContratoSiguiente.FinExclusivo(inicioAnterior, mesesAnterior, finAnterior);
+            var inicio = (solicitud.FechaInicio ?? inicioSiguiente ?? HoraPeru.Hoy()).Date;
             var meses = solicitud.NumeroMeses ?? mesesAnterior;
             var pago = solicitud.PagoMensual ?? pagoAnterior;
             var moneda = string.IsNullOrWhiteSpace(solicitud.Moneda) ? monedaAnterior : solicitud.Moneda.Trim();
@@ -1128,7 +1179,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
             // El contrato nuevo empieza cuando termina el que se renueva, nunca antes: esos meses ya tienen
             // cuota en el anterior y se cobrarían dos veces.
-            var superposicion = ContratoSiguiente.MotivoSuperposicion(puesto, finAnterior, inicio);
+            var superposicion = ContratoSiguiente.MotivoSuperposicion(puesto, finAnterior, inicioSiguiente, inicio);
             if (superposicion is not null)
             {
                 throw new ContratoEnConflictoException(superposicion);
@@ -1289,7 +1340,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     }
 
     /// <summary>
-    /// Amplía el plazo del mismo contrato con una adenda (no crea otro Reg): suma meses desde su fin, deja el pago
+    /// Amplía el plazo del mismo contrato con una adenda (no crea otro Reg): suma meses desde su última cuota, deja el pago
     /// mensual acordado para ellos, actualiza la fila heredada de SituacionActual y registra la adenda numerada.
     /// Las cuotas de los meses nuevos las genera el servicio con el período que devuelve.
     /// </summary>
@@ -1322,13 +1373,13 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             string puesto, nombre, situacion;
             int? reg;
             string? activo, moneda, piso;
-            DateTime? fin;
+            DateTime? inicio, fin;
             int meses;
             decimal pagoActual;
             await using (var cmd = new SqlCommand("""
                 SELECT LTRIM(RTRIM(Puesto)), Reg, NULLIF(LTRIM(RTRIM(Activo)), ''), LTRIM(RTRIM(ISNULL(Nombre, ''))),
                        UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))), FechaFin, CAST(ISNULL(NumeroMeses, 0) AS int),
-                       CAST(ISNULL(PagoMensual, 0) AS decimal(18,2)), NULLIF(LTRIM(RTRIM(Moneda)), ''), PisoTexto
+                       CAST(ISNULL(PagoMensual, 0) AS decimal(18,2)), NULLIF(LTRIM(RTRIM(Moneda)), ''), PisoTexto, FechaInicio
                 FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
                 WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId AND BorradoLogico = 0;
                 """, connection, tx))
@@ -1351,6 +1402,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 pagoActual = r.GetDecimal(7);
                 moneda = r.IsDBNull(8) ? null : r.GetString(8);
                 piso = r.IsDBNull(9) ? null : r.GetString(9).Trim();
+                inicio = r.IsDBNull(10) ? null : r.GetDateTime(10);
             }
 
             if (string.Equals(activo, "N", StringComparison.OrdinalIgnoreCase))
@@ -1369,14 +1421,43 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                     $"Solo se amplía un contrato vigente o a futuro, y este está {(situacion.Length > 0 ? situacion : "sin situación")}.");
             }
 
-            var (finAnterior, finNuevo, mesesTotal) = ContratoSiguiente.Ampliar(fin, meses, solicitud.MesesAgregados);
+            // Las cuotas nuevas empiezan el mes siguiente a la última del contrato (con fin «último día», 31/12, es el
+            // 01/01): antes empezaban en el fin, la primera caía en un mes ya cobrado y se perdía la última (B-27).
+            var plazo = ContratoSiguiente.Ampliar(inicio, fin, meses, solicitud.MesesAgregados);
+            var (finAnterior, finNuevo, mesesTotal) = (plazo.FinAnterior, plazo.FinNuevo, plazo.MesesTotal);
+            var finCuotas = plazo.InicioCuotas.AddMonths(solicitud.MesesAgregados);
             var pago = solicitud.PagoMensual ?? pagoActual;
             if (pago <= 0m || pago > 999_999.99m)
             {
                 throw new ArgumentException("Indique el pago mensual de los meses que se agregan.");
             }
 
-            // La ampliación no puede cruzarse con un contrato siguiente de la misma tienda (a futuro o ya renovado).
+            // Un doble envío (doble clic, reintento) no deja dos adendas: la misma ampliación repetida en unos segundos se
+            // rechaza (B-33). Para sumar más meses de verdad basta con esperar.
+            await using (var cmd = new SqlCommand("""
+                SELECT TOP 1 Numero, DATEDIFF(second, FechaRegistro, SYSUTCDATETIME())
+                FROM dbo.ContratoAmpliacion
+                WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId AND MesesAgregados = @Meses
+                  AND FechaRegistro >= DATEADD(second, -@Ventana, SYSUTCDATETIME())
+                ORDER BY ContratoAmpliacionId DESC;
+                """, connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@Meses", solicitud.MesesAgregados);
+                cmd.Parameters.AddWithValue("@Ventana", SegundosDobleEnvio);
+                await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (await r.ReadAsync(cancellationToken))
+                {
+                    throw new ContratoEnConflictoException(
+                        $"La adenda Nº {r.GetInt32(0)} de este contrato, por {solicitud.MesesAgregados} mes(es), se registró hace " +
+                        $"{Math.Max(0, r.GetInt32(1))} segundo(s): no se repite por si fue un doble envío. Si de verdad hay que " +
+                        "sumar otros meses, vuelva a intentarlo en unos segundos.");
+                }
+            }
+
+            // La ampliación no puede cruzarse con un contrato siguiente de la misma tienda (a futuro o ya renovado): uno
+            // que empieza después que este y antes de que terminen las cuotas nuevas.
             await using (var cmd = new SqlCommand("""
                 SELECT TOP 1 Reg, FechaInicio
                 FROM dbo.Padron
@@ -1386,16 +1467,17 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                   AND LTRIM(RTRIM(Puesto)) = @Puesto
                   AND PadronId <> @PadronId
                   AND UPPER(LTRIM(RTRIM(ISNULL(Nombre, '')))) <> 'LIBRE'
-                  AND FechaInicio >= @FinAnterior
-                  AND FechaInicio < @FinNuevo
+                  AND FechaInicio > ISNULL(@InicioEste, DATEADD(day, -1, @FinAnterior))
+                  AND FechaInicio < @FinCuotas
                 ORDER BY FechaInicio;
                 """, connection, tx))
             {
                 cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 cmd.Parameters.AddWithValue("@Puesto", puesto);
                 cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.Add("@InicioEste", System.Data.SqlDbType.DateTime2).Value = (object?)inicio ?? DBNull.Value;
                 cmd.Parameters.Add("@FinAnterior", System.Data.SqlDbType.DateTime2).Value = finAnterior;
-                cmd.Parameters.Add("@FinNuevo", System.Data.SqlDbType.DateTime2).Value = finNuevo;
+                cmd.Parameters.Add("@FinCuotas", System.Data.SqlDbType.DateTime2).Value = finCuotas;
                 await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
                 if (await r.ReadAsync(cancellationToken))
                 {
@@ -1471,7 +1553,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
             var periodo = new RenovacionContrato(
                 PadronId: padronId, Puesto: puesto, Reg: reg, Piso: piso, PagoMensual: pago,
-                Moneda: moneda ?? "SOLES", FechaInicio: finAnterior, FechaFin: finNuevo, NumeroMeses: solicitud.MesesAgregados);
+                Moneda: moneda ?? "SOLES", FechaInicio: plazo.InicioCuotas, FechaFin: finNuevo, NumeroMeses: solicitud.MesesAgregados);
             return new AmpliacionRealizada(ampliacionId, numero, periodo, finAnterior, finNuevo, mesesTotal);
         }
         catch
@@ -1522,85 +1604,142 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
     /// en la misma tienda. Lo corre ContratosFuturosHostedService al arrancar y cada hora, en todas las galerías.
     /// Si en una tienda empezaron varios a la vez (la API estuvo apagada), manda el que empezó último: los
     /// anteriores ya terminaron y quedan VENCIDO, para que nunca haya dos ACTUAL.
+    /// <para>Va tienda por tienda y con el candado de la tienda (el mismo del alta, la renovación y la ampliación):
+    /// antes bloqueaba todo el padrón y podía trabar a quien estaba guardando un contrato (B-31). Una tienda con el
+    /// candado tomado se activa en la vuelta siguiente.</para>
     /// </summary>
     public async Task<int> ActivarContratosFuturosAsync(CancellationToken cancellationToken = default)
     {
-        var sql = $"""
-            SET NOCOUNT ON;
-            SET XACT_ABORT ON;
-            DECLARE @Hoy date = {HoraPeru.SqlHoy};
+        var tiendas = new List<(int EmpresaId, string Puesto)>();
+        await using (var connection = CreateConnection())
+        {
+            await connection.OpenAsync(cancellationToken);
+            await using var cmd = new SqlCommand($"""
+                SELECT DISTINCT EmpresaId, LTRIM(RTRIM(ISNULL(Puesto, '')))
+                FROM dbo.Padron
+                WHERE BorradoLogico = 0
+                  AND ISNULL(Activo, '') <> 'N'
+                  AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO'
+                  AND FechaInicio IS NOT NULL
+                  AND CAST(FechaInicio AS date) <= {HoraPeru.SqlHoy};
+                """, connection) { CommandTimeout = 60 };
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                tiendas.Add((r.GetInt32(0), r.GetString(1)));
+            }
+        }
 
-            BEGIN TRANSACTION;
+        var activados = 0;
+        foreach (var (empresaId, puesto) in tiendas)
+        {
+            await using var connection = CreateConnection();
+            await connection.OpenAsync(cancellationToken);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                if (puesto.Length > 0)
+                {
+                    await TomarCandadoAsync(connection, tx, CandadoTienda(empresaId, puesto), cancellationToken);
+                }
 
-            DECLARE @Entran TABLE (PadronId int PRIMARY KEY, EmpresaId int NOT NULL, Puesto nvarchar(100) NOT NULL, Inicio date NOT NULL);
+                await using (var cmd = new SqlCommand(SqlActivarFuturoDeTienda, connection, tx) { CommandTimeout = 60 })
+                {
+                    cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    cmd.Parameters.AddWithValue("@Puesto", puesto);
+                    activados += Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
+                }
 
-            INSERT INTO @Entran (PadronId, EmpresaId, Puesto, Inicio)
-            SELECT x.PadronId, x.EmpresaId, x.Puesto, x.Inicio
-            FROM (
-                SELECT f.PadronId, f.EmpresaId, LTRIM(RTRIM(f.Puesto)) AS Puesto, CAST(f.FechaInicio AS date) AS Inicio,
-                       ROW_NUMBER() OVER (PARTITION BY f.EmpresaId, LTRIM(RTRIM(f.Puesto))
-                                          ORDER BY f.FechaInicio DESC, f.PadronId DESC) AS Orden
-                FROM dbo.Padron f WITH (UPDLOCK, HOLDLOCK)
-                WHERE f.BorradoLogico = 0
-                  AND ISNULL(f.Activo, '') <> 'N'
-                  AND UPPER(LTRIM(RTRIM(ISNULL(f.Situacion, '')))) = 'FUTURO'
-                  AND f.FechaInicio IS NOT NULL
-                  AND CAST(f.FechaInicio AS date) <= @Hoy
-            ) x
-            WHERE x.Orden = 1;
+                await tx.CommitAsync(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                if (tx.Connection is not null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                }
 
-            -- Lo que el contrato que entra reemplaza: el vigente y los a futuro que empezaron antes que él.
-            UPDATE v
-            SET Situacion = 'VENCIDO',
-                EstadoContrato = 'VENCIDO',
-                FechaModificacion = SYSDATETIME()
-            FROM dbo.Padron v
-            JOIN @Entran e ON e.EmpresaId = v.EmpresaId AND LTRIM(RTRIM(v.Puesto)) = e.Puesto
-            WHERE v.BorradoLogico = 0
-              AND v.PadronId <> e.PadronId
-              AND UPPER(LTRIM(RTRIM(ISNULL(v.Situacion, '')))) IN ('ACTUAL', 'FUTURO')
-              AND (v.FechaInicio IS NULL OR CAST(v.FechaInicio AS date) < e.Inicio);
+                // Alguien está guardando un contrato de esa tienda: se activa en la vuelta siguiente.
+                if (ex is not ContratoEnConflictoException)
+                {
+                    throw;
+                }
+            }
+        }
 
-            UPDATE p
-            SET Situacion = 'ACTUAL',
-                EstadoContrato = 'ACTIVO',
-                FechaModificacion = SYSDATETIME()
-            FROM dbo.Padron p
-            JOIN @Entran e ON e.PadronId = p.PadronId;
-
-            DECLARE @Activados int = @@ROWCOUNT;
-            COMMIT TRANSACTION;
-            SELECT @Activados;
-            """;
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-        await using var cmd = new SqlCommand(sql, connection) { CommandTimeout = 60 };
-        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
+        return activados;
     }
 
     /// <summary>
+    /// Activa en una tienda el contrato a futuro que empezó último y deja VENCIDO lo que reemplaza (el vigente y los a
+    /// futuro que empezaron antes). Devuelve cuántos pasaron a ACTUAL (0 o 1).
+    /// </summary>
+    private static readonly string SqlActivarFuturoDeTienda = $"""
+        SET NOCOUNT ON;
+        DECLARE @Hoy date = {HoraPeru.SqlHoy};
+        DECLARE @Entra int, @Inicio date, @Activados int = 0;
+
+        SELECT TOP 1 @Entra = PadronId, @Inicio = CAST(FechaInicio AS date)
+        FROM dbo.Padron WITH (UPDLOCK, ROWLOCK)
+        WHERE EmpresaId = @EmpresaId
+          AND LTRIM(RTRIM(ISNULL(Puesto, ''))) = @Puesto
+          AND BorradoLogico = 0
+          AND ISNULL(Activo, '') <> 'N'
+          AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO'
+          AND FechaInicio IS NOT NULL
+          AND CAST(FechaInicio AS date) <= @Hoy
+        ORDER BY FechaInicio DESC, PadronId DESC;
+
+        IF @Entra IS NOT NULL
+        BEGIN
+            -- Lo que el contrato que entra reemplaza: el vigente y los a futuro que empezaron antes que él.
+            UPDATE dbo.Padron
+            SET Situacion = 'VENCIDO',
+                EstadoContrato = 'VENCIDO',
+                FechaModificacion = SYSDATETIME()
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(ISNULL(Puesto, ''))) = @Puesto
+              AND BorradoLogico = 0
+              AND PadronId <> @Entra
+              AND UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) IN ('ACTUAL', 'FUTURO')
+              AND (FechaInicio IS NULL OR CAST(FechaInicio AS date) < @Inicio
+                   OR (CAST(FechaInicio AS date) = @Inicio AND PadronId < @Entra));
+
+            UPDATE dbo.Padron
+            SET Situacion = 'ACTUAL',
+                EstadoContrato = 'ACTIVO',
+                FechaModificacion = SYSDATETIME()
+            WHERE PadronId = @Entra;
+
+            SET @Activados = @@ROWCOUNT;
+        END
+
+        SELECT @Activados;
+        """;
+
+    /// <summary>
     /// El contrato vigente o a futuro de la tienda que termina último (el que el contrato siguiente tiene que seguir),
-    /// con el nombre del inquilino; null si la tienda no tiene ninguno.
+    /// con el nombre del inquilino y su primer día libre; null si la tienda no tiene ninguno.
     /// </summary>
     public async Task<ContratoVigenteDeTienda?> ObtenerVigenteDeTiendaAsync(
         int empresaId, string puesto, CancellationToken cancellationToken = default)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var cmd = new SqlCommand("""
+        await using var cmd = new SqlCommand($"""
             SELECT TOP 1 p.PadronId, p.Reg,
                    COALESCE(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), LTRIM(RTRIM(ISNULL(p.Nombre, '')))),
-                   UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), p.FechaInicio, p.FechaFin
+                   UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), p.FechaInicio, p.FechaFin, x.InicioSiguiente
             FROM dbo.Padron p
             LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId
+            CROSS APPLY (SELECT {FinExclusivoSql("p")} AS InicioSiguiente) x
             WHERE p.EmpresaId = @EmpresaId
               AND p.BorradoLogico = 0
               AND ISNULL(p.Activo, '') <> 'N'
               AND LTRIM(RTRIM(p.Puesto)) = @Puesto
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Nombre, '')))) <> 'LIBRE'
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) IN ('ACTUAL', 'FUTURO')
-            ORDER BY CASE WHEN p.FechaFin IS NULL THEN 0 ELSE 1 END, p.FechaFin DESC, p.PadronId DESC;
+            ORDER BY CASE WHEN x.InicioSiguiente IS NULL THEN 0 ELSE 1 END, x.InicioSiguiente DESC, p.PadronId DESC;
             """, connection);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Puesto", puesto.Trim());
@@ -1612,7 +1751,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
         return new ContratoVigenteDeTienda(
             r.GetInt32(0), r.IsDBNull(1) ? null : r.GetInt32(1), r.GetString(2), r.GetString(3),
-            r.IsDBNull(4) ? null : r.GetDateTime(4), r.IsDBNull(5) ? null : r.GetDateTime(5));
+            r.IsDBNull(4) ? null : r.GetDateTime(4), r.IsDBNull(5) ? null : r.GetDateTime(5),
+            r.IsDBNull(6) ? null : r.GetDateTime(6));
     }
 
     public async Task<RenovacionContrato?> ObtenerContratoAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
@@ -1744,7 +1884,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 {
                     queda = await SituacionQueQuedaAsync(
                         connection, tx, empresaId, padronId, guardado, guardado.Puesto, pedida,
-                        guardado.FechaInicio, guardado.FechaFin, cancellationToken);
+                        guardado.FechaInicio, guardado.FechaFin, guardado.NumeroMeses, cancellationToken);
                 }
             }
 

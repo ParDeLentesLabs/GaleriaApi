@@ -153,4 +153,50 @@ public sealed class DistribucionPagoCuotasTests
         Assert.Equal(2, r.Count);
         Assert.Equal(200m, r.Sum(x => x.Monto));
     }
+
+    // Sin «aceptar sobrante» (B-10): lo que no cabe en la cuota elegida no queda en el recibo sin aplicar.
+
+    [Fact]
+    public void SinAceptarSobrante_UnaCuotaQueRecibeMasQueSuSaldo_Falla()
+    {
+        var cuotas = new[] { Cuota(1, 1000m), Cuota(2, 1000m) };
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            DistribucionPagoCuotas.Distribuir(cuotas, 1500m, new[] { new PagoCuotaAsignacion(1, 1500m) }, aceptarSobrante: false));
+
+        Assert.Contains("saldo", ex.Message);
+    }
+
+    [Fact]
+    public void SinAceptarSobrante_CuotaYaCobrada_Falla()
+    {
+        // El cobro repetido: la cuota ya no está entre las pendientes de la tienda.
+        Assert.Throws<InvalidOperationException>(() =>
+            DistribucionPagoCuotas.Distribuir(Array.Empty<CuotaSaldo>(), 500m, new[] { new PagoCuotaAsignacion(7, 500m) }, aceptarSobrante: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            DistribucionPagoCuotas.Distribuir(new[] { Cuota(1, 500m) }, 500m, new[] { new PagoCuotaAsignacion(7, 500m) }, aceptarSobrante: false));
+    }
+
+    [Fact]
+    public void SinAceptarSobrante_ElSaldoJustoYElSobranteSinAsignar_SeAceptan()
+    {
+        // El sobrante que no se asigna a ninguna cuota lo confirma la pantalla: no es un error.
+        var cuotas = new[] { Cuota(1, 1000m, pagado: 400m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 900m, new[] { new PagoCuotaAsignacion(1, 600m) }, aceptarSobrante: false);
+
+        var aplicacion = Assert.Single(r);
+        Assert.Equal(600m, aplicacion.Monto);
+        Assert.Equal(0m, aplicacion.SaldoQueda);
+    }
+
+    [Fact]
+    public void ConAceptarSobrante_SigueRecortandoAlSaldo()
+    {
+        var cuotas = new[] { Cuota(1, 1000m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 1500m, new[] { new PagoCuotaAsignacion(1, 1500m) }, aceptarSobrante: true);
+
+        Assert.Equal(1000m, Assert.Single(r).Monto);
+    }
 }

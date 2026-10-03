@@ -149,8 +149,11 @@ public sealed class PadronController : ControllerBase
         {
             var alta = await _padronService.CrearAsync(usuarioId, empresaId, dto, cancellationToken);
             var anterior = alta.RegAnterior is { } reg ? $"el Reg {reg}" : "el contrato vigente";
+            var empieza = alta.FechaInicio is { } inicio ? $"empieza el {inicio:dd/MM/yyyy}" : "empieza en su fecha de inicio";
             var message = alta.Situacion == ContratoSiguiente.Futuro
-                ? $"Contrato registrado a futuro: la tienda sigue con {anterior} hasta el {alta.FinAnterior:dd/MM/yyyy} y ese día este pasa solo a ACTUAL."
+                ? alta.PadronAnteriorId is null
+                    ? $"Contrato registrado a futuro: {empieza} y ese día pasa solo a ACTUAL."
+                    : $"Contrato registrado a futuro: {empieza} y ese día pasa solo a ACTUAL; hasta entonces la tienda sigue con {anterior}."
                 : alta.AnteriorCerrado
                     ? $"Contrato registrado: reemplaza a {anterior}, que quedó VENCIDO."
                     : "Contrato registrado.";
@@ -163,6 +166,7 @@ public sealed class PadronController : ControllerBase
                 regAnterior = alta.RegAnterior,
                 finAnterior = alta.FinAnterior,
                 anteriorCerrado = alta.AnteriorCerrado,
+                fechaInicio = alta.FechaInicio,
                 message,
             });
         }

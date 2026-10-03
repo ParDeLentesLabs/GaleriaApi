@@ -4,6 +4,7 @@ using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Services;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Microsoft.Extensions.Logging;
 
 namespace GaleriaApi.Application.Services;
 
@@ -13,17 +14,20 @@ public sealed class PadronService : IPadronService
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ILocalComercialRepository _localComercialRepository;
     private readonly IDeudaRepository _deudaRepository;
+    private readonly ILogger<PadronService> _logger;
 
     public PadronService(
         IPadronRepository padronRepository,
         IEmpresaRepository empresaRepository,
         ILocalComercialRepository localComercialRepository,
-        IDeudaRepository deudaRepository)
+        IDeudaRepository deudaRepository,
+        ILogger<PadronService> logger)
     {
         _padronRepository = padronRepository;
         _empresaRepository = empresaRepository;
         _localComercialRepository = localComercialRepository;
         _deudaRepository = deudaRepository;
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<PadronDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -91,6 +95,7 @@ public sealed class PadronService : IPadronService
             RegAnterior      = alta.RegAnterior,
             FinAnterior      = alta.FinAnterior,
             AnteriorCerrado  = alta.AnteriorCerrado,
+            FechaInicio      = alta.FechaInicio,
         };
     }
 
@@ -153,8 +158,10 @@ public sealed class PadronService : IPadronService
             {
                 // El contrato ya quedo creado: devolver un error aqui lo haria invisible y el
                 // usuario renovaria otra vez, duplicandolo. Se avisa y se puede reintentar
-                // desde Deuda de Alquiler, que omite las cuotas ya existentes.
-                avisoCuotas = $"El contrato se renovó, pero no se pudieron generar las cuotas: {ex.Message}";
+                // desde Deuda de Alquiler, que omite las cuotas ya existentes. El detalle va al
+                // registro, no al usuario (F-06).
+                _logger.LogError(ex, "No se generaron las cuotas de la renovación del contrato {PadronId}.", contrato.PadronId);
+                avisoCuotas = "El contrato se renovó, pero no se pudieron generar las cuotas. Genérelas desde Deuda de Alquiler (se omiten las que ya existan).";
             }
         }
 
@@ -210,7 +217,9 @@ public sealed class PadronService : IPadronService
         }
         catch (Exception ex)
         {
-            aviso = $"El contrato se amplió, pero no se pudieron generar las cuotas: {ex.Message}";
+            _logger.LogError(ex, "No se generaron las cuotas de la adenda {AmpliacionId} del contrato {PadronId}.",
+                ampliacion.AmpliacionId, periodo.PadronId);
+            aviso = "El contrato se amplió, pero no se pudieron generar las cuotas. Genérelas desde Deuda de Alquiler (se omiten las que ya existan).";
         }
 
         return new AmpliacionResultadoDto
@@ -246,6 +255,7 @@ public sealed class PadronService : IPadronService
             Situacion   = c.Situacion,
             FechaInicio = c.FechaInicio,
             FechaFin    = c.FechaFin,
+            InicioSiguiente = c.InicioSiguiente,
         };
     }
 
@@ -426,6 +436,23 @@ public sealed class PadronService : IPadronService
     {
         var tiendaId = await ResolveTiendaIdAsync(empresaId, dto, cancellationToken);
 
+        // Situaciones conocidas. FUTURO no se elige: el alta y la edición lo deciden por la fecha de inicio (un FUTURO
+        // pedido sin fecha quedaba así para siempre, B-25). Vacío se conserva en los contratos antiguos que lo tienen.
+        var situacion = dto.Situacion?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(situacion) && situacion is not ("ACTUAL" or ContratoSiguiente.Futuro or "VENCIDO" or "LIBRE"))
+        {
+            throw new ArgumentException("Situación inválida. Valores permitidos: ACTUAL, VENCIDO o LIBRE (FUTURO lo pone el sistema según la fecha de inicio).");
+        }
+
+        // Por la API podía llegar el plazo sin la fecha de fin y el contrato quedaba sin fin, lo que rompe el contrato
+        // siguiente y la activación (B-26): el fin sale del inicio y el plazo.
+        var fechaFin = dto.FechaFin;
+        if (fechaFin is null && dto.FechaInicio is { } inicio
+            && dto.NumeroMeses is { } meses && meses >= ContratoSiguiente.MesesMinimos && meses <= ContratoSiguiente.MesesMaximos)
+        {
+            fechaFin = inicio.Date.AddMonths((int)meses);
+        }
+
         return new PadronSaveModel
         {
             Puesto = dto.Puesto,
@@ -433,7 +460,7 @@ public sealed class PadronService : IPadronService
             PisoId = dto.PisoId,
             PisoTexto = dto.PisoTexto,
             Nombre = dto.Nombre,
-            Situacion = dto.Situacion,
+            Situacion = situacion,
             Ruc = dto.Ruc,
             Dni = dto.Dni,
             RepresentanteLegal = dto.RepresentanteLegal,
@@ -449,7 +476,7 @@ public sealed class PadronService : IPadronService
             MontoAlquiler = dto.MontoAlquiler,
             Metraje = dto.Metraje,
             FechaInicio = dto.FechaInicio,
-            FechaFin = dto.FechaFin,
+            FechaFin = fechaFin,
             NumeroMeses = dto.NumeroMeses,
             Orden = dto.Orden,
             OrdenPuesto = dto.OrdenPuesto,
@@ -495,6 +522,15 @@ public sealed class PadronService : IPadronService
             if (tiendaSeleccionada is null || tiendaSeleccionada.EmpresaId != empresaId)
             {
                 throw new InvalidOperationException("La tienda seleccionada no pertenece a la galeria actual.");
+            }
+
+            // El puesto tiene que ser el de la tienda elegida: con otro, la tienda quedaba con dos contratos vigentes
+            // que la regla del contrato siguiente (que mira el puesto) no veía (B-24).
+            var codigo = tiendaSeleccionada.Codigo?.Trim() ?? string.Empty;
+            if (codigo.Length > 0 && !string.Equals(codigo, dto.Puesto?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"La tienda elegida es la {codigo} y el puesto dice {dto.Puesto?.Trim()}: vuelva a elegir la tienda.");
             }
 
             return tiendaSeleccionada.TiendaId;
