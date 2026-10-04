@@ -14,4 +14,6 @@ public sealed class EstadoCuentaLinea
     public string? Piso { get; init; }
     public DateTime? FInicio { get; init; }
     public DateTime? FFinal { get; init; }
+    /// <summary>Cobro anulado (solo viene si se pidieron los anulados): se muestra, pero no suma.</summary>
+    public bool Anulado { get; init; }
 }
