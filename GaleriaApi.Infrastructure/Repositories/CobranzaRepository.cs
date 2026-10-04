@@ -1895,8 +1895,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             }
         }
 
-        // 2. Cobros de Movimiento (FoxPro: SELECT * FROM movim WHERE CODIGO=tienda AND REG=reg AND GRUPO="ALQUILER")
-        const string cobrosSql = """
+        // 2. Cobros de Movimiento (FoxPro: SELECT * FROM movim WHERE CODIGO=tienda AND REG=reg AND GRUPO="ALQUILER").
+        // En FoxPro movim solo tenía recibos; en la web las cuotas también están en Movimiento (sin Serie), así que
+        // hay que pedir Serie: sin ella el sobre listaba las cuotas por cobrar como cobros y sumaba el contrato entero.
+        // Anulado es lo mismo que en la Caja (antes miraba Concepto = 'ANULADO', que la anulación ya no escribe).
+        var cobrosSql = $"""
             SELECT
                 'S'                                             AS Op,
                 m.Codigo                                        AS Tienda,
@@ -1905,19 +1908,21 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 LTRIM(RTRIM(ISNULL(m.Concepto, '')))            AS Concepto,
                 NULL                                            AS Mes,
                 NULL                                            AS Anno,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))          AS Monto,
+                {SqlMontos.ReciboEnSuMoneda("m")}               AS Monto,
                 m.Moneda,
                 m.Piso,
                 m.FInicio,
-                m.FFinal
+                m.FFinal,
+                {SqlMontos.ReciboAnulado("m")}                  AS Anulado
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(m.Codigo)) = @Tienda
               AND m.Reg = @Reg
               AND UPPER(LTRIM(RTRIM(m.Grupo))) = 'ALQUILER'
-              AND m.Op = 'I'
-              AND (@IncluirAnulados = 1 OR UPPER(LTRIM(RTRIM(m.Concepto))) <> 'ANULADO')
-            ORDER BY m.Fecha ASC;
+              AND UPPER(LTRIM(RTRIM(m.Op))) = 'I'
+              AND m.Serie IS NOT NULL
+              AND (@IncluirAnulados = 1 OR {SqlMontos.ReciboAnulado("m")} = 0)
+            ORDER BY m.Fecha ASC, m.MovimientoId ASC;
             """;
 
         var cobros = new List<EstadoCuentaLinea>();
@@ -1944,6 +1949,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     Piso     = r.IsDBNull(9) ? null : r.GetString(9),
                     FInicio  = r.IsDBNull(10) ? null : r.GetDateTime(10),
                     FFinal   = r.IsDBNull(11) ? null : r.GetDateTime(11),
+                    Anulado  = r.GetInt32(12) == 1,
                 });
             }
         }
@@ -1986,11 +1992,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             _           => string.Empty,
         };
 
-        // Un recibo anulado queda con Estado = 0. Como el historial no lo filtraba, el
-        // Detalle de Ingresos sumaba como ingreso plata que ya se habia anulado, y no
-        // cuadraba con Movimiento de Caja, que si excluye los anulados. Solo la pantalla
-        // de Anulacion de Recibos los pide expresamente.
-        var filtroAnulados = incluirAnulados ? string.Empty : "\n              AND ISNULL(m.Estado, 0) = 1";
+        // Un recibo anulado no cuenta. Como el historial no lo filtraba, el Detalle de Ingresos
+        // sumaba como ingreso plata que ya se habia anulado, y no cuadraba con Movimiento de Caja.
+        // Anulado es lo mismo que en la Caja (Estado = 0 o con fecha de anulacion). Solo la
+        // pantalla de Anulacion de Recibos y el Control de Cobranza los piden expresamente.
+        var filtroAnulados = incluirAnulados ? string.Empty : $"\n              AND {SqlMontos.ReciboAnulado("m")} = 0";
+        // Importes de caja por recibo con la regla unica de ingresos (SqlMontos): las pantallas suman
+        // estas columnas y no rehacen la regla (antes cada una decidia la moneda a su manera, I-01).
+        const string esRecibo = "UPPER(LTRIM(RTRIM(m.Op))) = 'I' AND m.Serie IS NOT NULL";
 
         var sql = $"""
             SELECT
@@ -2002,17 +2011,20 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 LTRIM(RTRIM(ISNULL(m.DNI, '')))        AS Dni,
                 LTRIM(RTRIM(ISNULL(m.Concepto, '')))  AS Concepto,
                 LTRIM(RTRIM(ISNULL(m.Grupo, '')))     AS Grupo,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0)) AS Monto,
+                {SqlMontos.ReciboEnSuMoneda("m")}     AS Monto,
                 m.Moneda,
                 LTRIM(RTRIM(ISNULL(m.Piso, '')))      AS Piso,
                 m.Usuario,
-                m.Estado,
+                CAST(1 - {SqlMontos.ReciboAnulado("m")} AS bit) AS Estado,
                 m.Reg,
                 m.FechaCon,
                 NULLIF(LTRIM(RTRIM(m.HoraCon)), '') AS HoraCon,
                 COALESCE(NULLIF(m.T_C, 0), NULLIF(m.TC, 0)) AS TipoCambio,
                 ISNULL(m.Soles, 0)                          AS Soles,
-                NULLIF(LTRIM(RTRIM(m.Neg)), '')             AS Neg
+                NULLIF(LTRIM(RTRIM(m.Neg)), '')             AS Neg,
+                CASE WHEN {esRecibo} THEN {SqlMontos.IngresoSoles("m")} ELSE 0 END           AS IngresoSoles,
+                CASE WHEN {esRecibo} THEN {SqlMontos.IngresoDolares("m")} ELSE 0 END         AS IngresoDolares,
+                CASE WHEN {esRecibo} THEN {SqlMontos.DolaresCobradosEnSoles("m")} ELSE 0 END AS DolaresEnSoles
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
@@ -2069,6 +2081,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 TipoCambio   = reader.IsDBNull(16) ? null : reader.GetDecimal(16),
                 Soles        = reader.GetDecimal(17),
                 Neg          = reader.IsDBNull(18) ? null : reader.GetString(18),
+                IngresoSoles   = reader.GetDecimal(19),
+                IngresoDolares = reader.GetDecimal(20),
+                DolaresEnSoles = reader.GetDecimal(21),
             });
         }
         return items;

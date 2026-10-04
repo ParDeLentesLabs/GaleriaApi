@@ -14,6 +14,12 @@ public sealed class MovimientoCajaDto
     public string? Obs { get; init; }
     public string Afiliado { get; init; } = string.Empty;
     public string Usuario { get; init; } = string.Empty;
+    /// <summary>Soles que el recibo metió a la caja (regla única de ingresos, como Movimiento de Caja).</summary>
+    public decimal IngresoSoles { get; init; }
+    /// <summary>Dólares que el recibo metió a la caja: solo si se pagó en dólares.</summary>
+    public decimal IngresoDolares { get; init; }
+    /// <summary>Dólares de un recibo en dólares pagado en soles (dato; ya cuentan en <see cref="IngresoSoles"/>).</summary>
+    public decimal DolaresEnSoles { get; init; }
 }
 
 /// <summary>
@@ -147,6 +153,11 @@ public sealed class AcumuladoMesDto
     public string Grupo { get; init; } = string.Empty;
     public decimal TotalSoles { get; init; }
     public decimal TotalDolares { get; init; }
+    /// <summary>
+    /// Ingresos: dólares de los recibos en dólares que se pagaron en soles. Ya están en <see cref="TotalSoles"/> por
+    /// los soles que entraron; van aparte solo como dato. En los egresos queda en 0.
+    /// </summary>
+    public decimal DolaresEnSoles { get; init; }
     public int Cantidad { get; init; }
 }
 

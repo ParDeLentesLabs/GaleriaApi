@@ -25,4 +25,10 @@ public sealed class HistorialCobranzaItem
     public decimal  Soles        { get; init; }
     /// <summary>«Neg»: adelanto cobrado sin saldo pendiente.</summary>
     public string?  Neg          { get; init; }
+    /// <summary>Soles que el recibo metió a la caja (regla única de ingresos; 0 si está anulado o no es recibo).</summary>
+    public decimal  IngresoSoles   { get; init; }
+    /// <summary>Dólares que el recibo metió a la caja: solo los recibos en dólares pagados en dólares.</summary>
+    public decimal  IngresoDolares { get; init; }
+    /// <summary>Dólares de un recibo en dólares pagado en soles (dato; ya cuentan en <see cref="IngresoSoles"/>).</summary>
+    public decimal  DolaresEnSoles { get; init; }
 }

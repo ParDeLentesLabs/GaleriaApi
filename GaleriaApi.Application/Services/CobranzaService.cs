@@ -340,6 +340,9 @@ public sealed class CobranzaService : ICobranzaService
             TipoCambio   = i.TipoCambio,
             Soles        = i.Soles,
             Neg          = i.Neg,
+            IngresoSoles   = i.IngresoSoles,
+            IngresoDolares = i.IngresoDolares,
+            DolaresEnSoles = i.DolaresEnSoles,
         }).ToList();
     }
 
@@ -498,5 +501,6 @@ public sealed class CobranzaService : ICobranzaService
         Piso     = l.Piso,
         FInicio  = l.FInicio,
         FFinal   = l.FFinal,
+        Anulado  = l.Anulado,
     };
 }

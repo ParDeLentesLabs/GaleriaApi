@@ -22,6 +22,14 @@ public sealed class HistorialCobranzaItemDto
     /// <summary>Soles entregados por un recibo en dólares (FoxPro: soles dolarizados).</summary>
     public decimal Soles       { get; init; }
     public string? Neg         { get; init; }
+    /// <summary>
+    /// Lo que el recibo metió a la caja, con la regla única de ingresos (la de Movimiento de Caja): las pantallas suman
+    /// estas columnas en vez de decidir la moneda por su cuenta. 0 si está anulado.
+    /// </summary>
+    public decimal IngresoSoles   { get; init; }
+    public decimal IngresoDolares { get; init; }
+    /// <summary>Dólares de un recibo en dólares pagado en soles (dato; ya cuentan en <see cref="IngresoSoles"/>).</summary>
+    public decimal DolaresEnSoles { get; init; }
 }
 
 public sealed class MarcarControlCobranzaDto

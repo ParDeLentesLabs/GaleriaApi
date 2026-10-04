@@ -14,27 +14,31 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     public async Task<IReadOnlyList<MovimientoCajaDto>> ObtenerMovimientoCajaAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, string? grupo, CancellationToken ct = default)
     {
-        var where = "WHERE EmpresaId = @EmpresaId AND Op = 'I' AND ISNULL(Estado,0) = 1 AND Serie IS NOT NULL";
-        if (fechaDesde.HasValue)  where += " AND Fecha >= @FechaDesde";
-        if (fechaHasta.HasValue)  where += " AND Fecha <= @FechaHasta";
-        if (!string.IsNullOrWhiteSpace(grupo)) where += " AND Grupo = @Grupo";
+        // Recibos válidos con la regla de anulados de la Caja; los importes de ingreso, con la regla única (SqlMontos).
+        var where = $"WHERE m.EmpresaId = @EmpresaId AND m.Op = 'I' AND m.Serie IS NOT NULL AND {SqlMontos.ReciboAnulado("m")} = 0";
+        if (fechaDesde.HasValue)  where += " AND m.Fecha >= @FechaDesde";
+        if (fechaHasta.HasValue)  where += " AND m.Fecha <= @FechaHasta";
+        if (!string.IsNullOrWhiteSpace(grupo)) where += " AND m.Grupo = @Grupo";
 
         var sql = $"""
-            SELECT ISNULL(Recibo,'')    AS Recibo,
-                   Fecha,
-                   ISNULL(Op,'')        AS Op,
-                   ISNULL(Codigo,'')    AS Tienda,
-                   ISNULL(Concepto,'') AS Concepto,
-                   ISNULL(Grupo,'')    AS Grupo,
-                   ISNULL(MontoS,0)    AS MontoS,
-                   ISNULL(MontoD,0)    AS MontoD,
-                   ISNULL(Moneda,'')   AS Moneda,
-                   Obs,
-                   ISNULL(Afiliado,'') AS Afiliado,
-                   ISNULL(Usuario,'')  AS Usuario
-            FROM dbo.Movimiento
+            SELECT ISNULL(m.Recibo,'')    AS Recibo,
+                   m.Fecha,
+                   ISNULL(m.Op,'')        AS Op,
+                   ISNULL(m.Codigo,'')    AS Tienda,
+                   ISNULL(m.Concepto,'') AS Concepto,
+                   ISNULL(m.Grupo,'')    AS Grupo,
+                   ISNULL(m.MontoS,0)    AS MontoS,
+                   ISNULL(m.MontoD,0)    AS MontoD,
+                   ISNULL(m.Moneda,'')   AS Moneda,
+                   m.Obs,
+                   ISNULL(m.Afiliado,'') AS Afiliado,
+                   ISNULL(m.Usuario,'')  AS Usuario,
+                   {SqlMontos.IngresoSoles("m")}           AS IngresoSoles,
+                   {SqlMontos.IngresoDolares("m")}         AS IngresoDolares,
+                   {SqlMontos.DolaresCobradosEnSoles("m")} AS DolaresEnSoles
+            FROM dbo.Movimiento m
             {where}
-            ORDER BY Fecha DESC, Recibo DESC;
+            ORDER BY m.Fecha DESC, m.Recibo DESC;
             """;
 
         await using var conn = CreateConnection();
@@ -62,16 +66,18 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                 Obs       = r.IsDBNull(r.GetOrdinal("Obs")) ? null : r.GetString(r.GetOrdinal("Obs")),
                 Afiliado  = r.GetString(r.GetOrdinal("Afiliado")),
                 Usuario   = r.GetString(r.GetOrdinal("Usuario")),
+                IngresoSoles   = r.GetDecimal(r.GetOrdinal("IngresoSoles")),
+                IngresoDolares = r.GetDecimal(r.GetOrdinal("IngresoDolares")),
+                DolaresEnSoles = r.GetDecimal(r.GetOrdinal("DolaresEnSoles")),
             });
         return list;
     }
 
-    /// <summary>Moneda en dólares, escrita como la haya dejado cada pantalla o FoxPro.</summary>
-    private const string SqlEsDolares = """
-        CASE WHEN UPPER(LTRIM(ISNULL({0}.Moneda,''))) LIKE 'D%'
-               OR UPPER(LTRIM(RTRIM(ISNULL({0}.Moneda,'')))) IN ('ME','USD','US$','$')
-             THEN 1 ELSE 0 END
-        """;
+    /// <summary>
+    /// Moneda en dólares, escrita como la haya dejado cada pantalla o FoxPro: la misma expresión que las reglas de
+    /// ingresos de <see cref="SqlMontos"/> (<c>{0}</c> = alias de la tabla).
+    /// </summary>
+    private static readonly string SqlEsDolares = SqlMontos.EsDolares("{0}.Moneda");
 
     /// <summary>
     /// Importe de un egreso o gasto en su moneda. Los de dólares grabados antes del arreglo
@@ -93,7 +99,8 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         // (Op I con Serie) son ingresos; los egresos de caja (EC) y los gastos (E), salidas.
         // Un recibo en dólares que el inquilino pagó en soles (Soles > 0) entra a la caja en
         // soles: en 2025 fue más de la mitad de los recibos en dólares y, contado como dólares,
-        // el arqueo por moneda no cuadraba.
+        // el arqueo por moneda no cuadraba. Los ingresos salen de la regla única de SqlMontos,
+        // la misma del Acumulado de ingresos y del historial de recibos.
         var filtroGrupo    = grupo is null ? "" : "\n          AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,'')))) = @Grupo";
         var filtroConcepto = concepto is null ? "" : "\n          AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto,'')))) = UPPER(@Concepto)";
 
@@ -109,12 +116,14 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                        UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,''))))     AS Grupo,
                        ISNULL(m.Codigo,'')                         AS Tienda,
                        ISNULL(m.Usuario,'')                        AS Usuario,
-                       CASE WHEN ISNULL(m.Estado, 1) = 0 OR m.FechaAnu IS NOT NULL THEN 1 ELSE 0 END AS Anulado,
+                       {SqlMontos.ReciboAnulado("m")}              AS Anulado,
                        {string.Format(SqlEsDolares, "m")}          AS EsDol,
                        ISNULL(m.MontoS, 0)                         AS MontoS,
                        ISNULL(m.MontoD, 0)                         AS MontoD,
-                       ISNULL(m.Soles, 0)                          AS Soles,
-                       COALESCE(NULLIF(m.T_C, 0), NULLIF(m.TC, 0)) AS TipoCambio
+                       COALESCE(NULLIF(m.T_C, 0), NULLIF(m.TC, 0)) AS TipoCambio,
+                       {SqlMontos.IngresoSoles("m")}               AS ReciboSoles,
+                       {SqlMontos.IngresoDolares("m")}             AS ReciboDolares,
+                       {SqlMontos.DolaresCobradosEnSoles("m")}     AS ReciboDolaresEnSoles
                 FROM dbo.Movimiento m
                 WHERE m.EmpresaId = @EmpresaId
                   AND ((UPPER(LTRIM(RTRIM(m.Op))) = 'I' AND m.Serie IS NOT NULL)
@@ -122,15 +131,9 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
             ),
             Montos AS (
                 SELECT b.*,
-                       (1 - b.Anulado) * CASE WHEN b.Op = 'I' AND b.EsDol = 1 AND b.Soles > 0
-                                              THEN b.MontoD ELSE 0 END AS DolaresEnSoles,
-                       (1 - b.Anulado) * CASE WHEN b.Op <> 'I' THEN 0
-                                              WHEN b.EsDol = 0 THEN COALESCE(NULLIF(b.MontoS, 0), b.MontoD)
-                                              WHEN b.Soles > 0 THEN b.Soles
-                                              ELSE 0 END AS IngresoSoles,
-                       (1 - b.Anulado) * CASE WHEN b.Op = 'I' AND b.EsDol = 1 AND b.Soles <= 0
-                                              THEN COALESCE(NULLIF(b.MontoD, 0), b.MontoS)
-                                              ELSE 0 END AS IngresoDolares,
+                       CASE WHEN b.Op = 'I' THEN b.ReciboDolaresEnSoles ELSE 0 END AS DolaresEnSoles,
+                       CASE WHEN b.Op = 'I' THEN b.ReciboSoles ELSE 0 END          AS IngresoSoles,
+                       CASE WHEN b.Op = 'I' THEN b.ReciboDolares ELSE 0 END        AS IngresoDolares,
                        (1 - b.Anulado) * CASE WHEN b.Op <> 'I' AND b.EsDol = 0
                                               THEN COALESCE(NULLIF(b.MontoS, 0), b.MontoD)
                                               ELSE 0 END AS SalidaSoles,
@@ -697,24 +700,27 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
         int empresaId, int anio, CancellationToken ct = default)
     {
-        const string sql = """
+        // Solo recibos (Op I con Serie; las cuotas pendientes son cargos, no ingresos) y sin anular, con
+        // la regla de la Caja. Los importes salen de la regla única de SqlMontos: el recibo en dólares
+        // pagado en soles suma sus soles (antes sumaba sus dólares y el mes no cuadraba con la Caja ni
+        // con el tablero, I-01). Sus dólares van aparte, como dato, en DolaresEnSoles.
+        var sql = $"""
             SELECT
-                YEAR(Fecha)              AS Anio,
-                MONTH(Fecha)             AS Mes,
-                ISNULL(Grupo,'')         AS Grupo,
-                SUM(ISNULL(MontoS,0))    AS TotalSoles,
-                SUM(ISNULL(MontoD,0))    AS TotalDolares,
-                COUNT(*)                 AS Cantidad
-            FROM dbo.Movimiento
-            WHERE EmpresaId = @EmpresaId
-              AND Op = 'I'
-              -- Solo recibos válidos: Estado = 1 y con Serie. Antes se usaba Estado <> 1, que
-              -- excluía los cobros reales y sumaba las cuotas pendientes (cargos) como ingreso.
-              AND ISNULL(Estado,0) = 1
-              AND Serie IS NOT NULL
-              AND YEAR(Fecha) = @Anio
-            GROUP BY YEAR(Fecha), MONTH(Fecha), ISNULL(Grupo,'')
-            ORDER BY Mes, ISNULL(Grupo,'');
+                YEAR(m.Fecha)                                   AS Anio,
+                MONTH(m.Fecha)                                  AS Mes,
+                UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,''))))         AS Grupo,
+                SUM({SqlMontos.IngresoSoles("m")})              AS TotalSoles,
+                SUM({SqlMontos.IngresoDolares("m")})            AS TotalDolares,
+                SUM({SqlMontos.DolaresCobradosEnSoles("m")})    AS DolaresEnSoles,
+                COUNT(*)                                        AS Cantidad
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND UPPER(LTRIM(RTRIM(m.Op))) = 'I'
+              AND m.Serie IS NOT NULL
+              AND {SqlMontos.ReciboAnulado("m")} = 0
+              AND YEAR(m.Fecha) = @Anio
+            GROUP BY YEAR(m.Fecha), MONTH(m.Fecha), UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,''))))
+            ORDER BY Mes, Grupo;
             """;
 
         await using var conn = CreateConnection();
@@ -728,12 +734,13 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         while (await r.ReadAsync(ct))
             list.Add(new AcumuladoMesDto
             {
-                Anio         = r.GetInt32(r.GetOrdinal("Anio")),
-                Mes          = r.GetInt32(r.GetOrdinal("Mes")),
-                Grupo        = r.GetString(r.GetOrdinal("Grupo")),
-                TotalSoles   = r.GetDecimal(r.GetOrdinal("TotalSoles")),
-                TotalDolares = r.GetDecimal(r.GetOrdinal("TotalDolares")),
-                Cantidad     = r.GetInt32(r.GetOrdinal("Cantidad")),
+                Anio           = r.GetInt32(r.GetOrdinal("Anio")),
+                Mes            = r.GetInt32(r.GetOrdinal("Mes")),
+                Grupo          = r.GetString(r.GetOrdinal("Grupo")),
+                TotalSoles     = r.GetDecimal(r.GetOrdinal("TotalSoles")),
+                TotalDolares   = r.GetDecimal(r.GetOrdinal("TotalDolares")),
+                DolaresEnSoles = r.GetDecimal(r.GetOrdinal("DolaresEnSoles")),
+                Cantidad       = r.GetInt32(r.GetOrdinal("Cantidad")),
             });
         return list;
     }
