@@ -632,6 +632,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
     public async Task<int> ActualizarLecturasAguaAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
+        string usuario,
         CancellationToken ct = default)
     {
         const string sqlUpdate = """
@@ -685,6 +686,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
+        await EsquemaFase2.AsegurarAsync(conn, ct);
         await using var tx = conn.BeginTransaction();
         var actualizadas = 0;
         try
@@ -707,6 +709,12 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 merge.Parameters.AddWithValue("@Mes",       mesStr);
                 await merge.ExecuteNonQueryAsync(ct);
             }
+
+            // El factor con que se cobró queda en el histórico si cambió: es el que la pantalla trae la
+            // próxima vez (antes arrancaba en 1.00 y nadie se enteraba, B-51).
+            if (actualizadas > 0)
+                await AnotarFactorAsync(conn, tx, empresaId, ReglasFactorServicio.Agua, factor, usuario, ct);
+
             await tx.CommitAsync(ct);
             return actualizadas;
         }
@@ -715,5 +723,98 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
             await tx.RollbackAsync(ct);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Anota el factor si no es el último del servicio. El último se lee con UPDLOCK/HOLDLOCK: dos guardados a la
+    /// vez con el mismo factor nuevo no dejan dos filas iguales.
+    /// </summary>
+    private static async Task AnotarFactorAsync(
+        SqlConnection conn, SqlTransaction tx, int empresaId, string servicio, decimal factor, string usuario,
+        CancellationToken ct)
+    {
+        const string sqlUltimo = """
+            SELECT TOP 1 Factor
+            FROM dbo.FactorServicio WITH (UPDLOCK, HOLDLOCK)
+            WHERE EmpresaId = @EmpresaId AND Servicio = @Servicio
+            ORDER BY FactorServicioId DESC;
+            """;
+        await using var leer = new SqlCommand(sqlUltimo, conn, tx);
+        leer.Parameters.AddWithValue("@EmpresaId", empresaId);
+        leer.Parameters.AddWithValue("@Servicio",  servicio);
+        var ultimo = await leer.ExecuteScalarAsync(ct) is decimal d ? d : (decimal?)null;
+
+        if (!ReglasFactorServicio.HayQueAnotar(ultimo, factor)) return;
+
+        var sqlInsertar = $"""
+            INSERT INTO dbo.FactorServicio (EmpresaId, Servicio, Factor, Usuario, FechaRegistro)
+            VALUES (@EmpresaId, @Servicio, @Factor, @Usuario, {HoraPeru.SqlAhora});
+            """;
+        await using var insertar = new SqlCommand(sqlInsertar, conn, tx);
+        insertar.Parameters.AddWithValue("@EmpresaId", empresaId);
+        insertar.Parameters.AddWithValue("@Servicio",  servicio);
+        insertar.Parameters.Add("@Factor", System.Data.SqlDbType.Decimal).Value = factor;
+        insertar.Parameters["@Factor"].Precision = 18;
+        insertar.Parameters["@Factor"].Scale = 4;
+        insertar.Parameters.AddWithValue("@Usuario", string.IsNullOrWhiteSpace(usuario) ? DBNull.Value : usuario.Trim());
+        await insertar.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<FactorServicioRegistro>> ObtenerHistorialFactorAsync(
+        int empresaId, string servicio, int maximo, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT TOP (@Maximo) FactorServicioId, Servicio, Factor, Usuario, FechaRegistro
+            FROM dbo.FactorServicio
+            WHERE EmpresaId = @EmpresaId AND Servicio = @Servicio
+            ORDER BY FactorServicioId DESC;
+            """;
+
+        var items = new List<FactorServicioRegistro>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await EsquemaFase2.AsegurarAsync(conn, ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@Maximo",    Math.Max(1, maximo));
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Servicio",  servicio);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new FactorServicioRegistro
+            {
+                Id            = reader.GetInt32(0),
+                Servicio      = reader.GetString(1),
+                Factor        = reader.GetDecimal(2),
+                Usuario       = reader.IsDBNull(3) ? null : reader.GetString(3),
+                FechaRegistro = reader.GetDateTime(4),
+            });
+        }
+        return items;
+    }
+
+    public async Task<IReadOnlyList<(decimal Consumo, decimal Importe)>> ObtenerConsumosAguaAsync(
+        int empresaId, CancellationToken ct = default)
+    {
+        // Las mismas tiendas que muestra la pantalla de agua (padrón activo, situación ACTUAL).
+        const string sql = """
+            SELECT ISNULL(p.ConsumoAgua, 0), ISNULL(p.Agua, 0)
+            FROM dbo.PadronActivo p
+            WHERE p.EmpresaId = @EmpresaId
+              AND ISNULL(p.Activo, '') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
+              AND ISNULL(p.ConsumoAgua, 0) > 0
+              AND ISNULL(p.Agua, 0) > 0;
+            """;
+
+        var items = new List<(decimal, decimal)>();
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            items.Add((reader.GetDecimal(0), reader.GetDecimal(1)));
+        return items;
     }
 }

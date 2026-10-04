@@ -192,11 +192,44 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         }).ToList();
     }
 
-    public Task<int> ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
+    /// <summary>Guarda las lecturas con el factor; si el factor cambió, queda en el histórico con el usuario.</summary>
+    public Task<int> ActualizarLecturasAguaAsync(
+        int empresaId, ActualizarLecturasDto dto, string usuario, CancellationToken ct = default)
     {
         ValidarFactor(dto.Factor);
         ValidarPeriodoYLecturas(dto);
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
-        return _repo.ActualizarLecturasAguaAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, ct);
+        return _repo.ActualizarLecturasAguaAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, usuario, ct);
+    }
+
+    /// <summary>
+    /// El factor con que abre la pantalla: el último del histórico. Sin histórico (lecturas guardadas antes de
+    /// que existiera) se deduce de ellas, para no volver a arrancar en 1.00 (B-51).
+    /// </summary>
+    public async Task<FactorAguaDto> ObtenerFactorAguaAsync(int empresaId, CancellationToken ct = default)
+    {
+        var historial = await _repo.ObtenerHistorialFactorAsync(
+            empresaId, ReglasFactorServicio.Agua, ReglasFactorServicio.MaximoHistorial, ct);
+        var dto = new FactorAguaDto
+        {
+            Historial = historial.Select(h => new FactorServicioDto
+            {
+                Factor        = h.Factor,
+                Usuario       = h.Usuario,
+                FechaRegistro = h.FechaRegistro,
+                Origen        = "HISTORIAL",
+            }).ToList(),
+        };
+
+        if (dto.Historial.Count > 0)
+        {
+            dto.Actual = dto.Historial[0];
+            return dto;
+        }
+
+        var deducido = ReglasFactorServicio.Deducir(await _repo.ObtenerConsumosAguaAsync(empresaId, ct));
+        if (deducido is not null)
+            dto.Actual = new FactorServicioDto { Factor = deducido.Value, Origen = "LECTURAS" };
+        return dto;
     }
 }
