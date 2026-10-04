@@ -5,9 +5,10 @@ namespace GaleriaApi.Infrastructure.Repositories;
 /// <summary>
 /// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
 /// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
-/// la 031, el tipo de cambio del día de la 032 y las ampliaciones de contrato con adenda de la 033.
-/// Las usan Renovar, Ampliar, el historial del cliente, el memorándum e Impuestos, así que cualquiera
-/// de ellos deja el esquema listo aunque las migraciones todavía no se hayan corrido.
+/// la 031, el tipo de cambio del día de la 032, las ampliaciones de contrato con adenda de la 033 y el
+/// histórico del factor del agua de la 035. Las usan Renovar, Ampliar, el historial del cliente, el
+/// memorándum, Impuestos y la deuda de agua, así que cualquiera de ellos deja el esquema listo aunque
+/// las migraciones todavía no se hayan corrido.
 /// </summary>
 internal static class EsquemaFase2
 {
@@ -26,6 +27,21 @@ internal static class EsquemaFase2
             FechaRegistro   datetime2(0)   NOT NULL CONSTRAINT DF_TipoCambioDia_Fecha DEFAULT (SYSDATETIME())
         );
         CREATE INDEX IX_TipoCambioDia_Empresa_Fecha ON dbo.TipoCambioDia (EmpresaId, Fecha, Vigente);
+        """;
+
+    // Migración 035: histórico del factor de los servicios medidos (S/ por m³ del agua). La hora es la de Lima,
+    // como la muestra la pantalla (la API y el SQL Server corren en UTC).
+    private const string SqlFactorServicio = """
+        CREATE TABLE dbo.FactorServicio (
+            FactorServicioId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_FactorServicio PRIMARY KEY,
+            EmpresaId        int            NOT NULL,
+            Servicio         nvarchar(10)   NOT NULL CONSTRAINT CK_FactorServicio_Servicio CHECK (Servicio IN (N'AGUA', N'LUZ')),
+            Factor           decimal(18,4)  NOT NULL CONSTRAINT CK_FactorServicio_Factor CHECK (Factor > 0),
+            Usuario          nvarchar(100)  NULL,
+            FechaRegistro    datetime2(0)   NOT NULL
+                CONSTRAINT DF_FactorServicio_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0)))
+        );
+        CREATE INDEX IX_FactorServicio_Empresa_Servicio ON dbo.FactorServicio (EmpresaId, Servicio, FactorServicioId DESC);
         """;
 
     private const string SqlContratoRenovacion = """
@@ -219,6 +235,8 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlMemorandumCarta, ct);
             if (!await ExisteTablaAsync(conn, "dbo.TipoCambioDia", ct))
                 await EjecutarAsync(conn, SqlTipoCambioDia, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.FactorServicio", ct))
+                await EjecutarAsync(conn, SqlFactorServicio, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);
