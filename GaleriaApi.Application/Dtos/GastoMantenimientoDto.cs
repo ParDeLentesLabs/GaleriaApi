@@ -28,6 +28,29 @@ public sealed class PadronAguaItemDto
     public string  MarcaAgua            { get; set; } = string.Empty;
 }
 
+/// <summary>Un factor del agua (S/ por m³): el último guardado o uno del histórico.</summary>
+public sealed class FactorServicioDto
+{
+    public decimal   Factor        { get; set; }
+    public string?   Usuario       { get; set; }
+
+    /// <summary>Hora de Lima en que se guardó. Null cuando se dedujo de las lecturas.</summary>
+    public DateTime? FechaRegistro { get; set; }
+
+    /// <summary>HISTORIAL: guardado con unas lecturas. LECTURAS: deducido de las ya guardadas (aún sin histórico).</summary>
+    public string    Origen        { get; set; } = string.Empty;
+}
+
+/// <summary>Con qué factor abre la pantalla de agua y los últimos cambios.</summary>
+public sealed class FactorAguaDto
+{
+    /// <summary>El último guardado; sin histórico, el deducido de las lecturas; null si no hay de dónde sacarlo.</summary>
+    public FactorServicioDto? Actual { get; set; }
+
+    /// <summary>Del más reciente al más antiguo.</summary>
+    public List<FactorServicioDto> Historial { get; set; } = [];
+}
+
 public sealed class ActualizarLecturaLineaDto
 {
     public string  Puesto          { get; set; } = string.Empty;

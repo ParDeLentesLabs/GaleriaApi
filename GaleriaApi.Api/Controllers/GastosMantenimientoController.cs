@@ -131,7 +131,21 @@ public sealed class GastosMantenimientoController : ControllerBase
         return Ok(items);
     }
 
-    /// <summary>Actualiza lecturas de agua en dbo.Padron (recalcula ConsumoAgua y Agua).</summary>
+    /// <summary>
+    /// Factor del agua (S/ por m³) con el que abre la pantalla —el último guardado— y sus últimos cambios. Sin
+    /// histórico todavía, se deduce de las lecturas guardadas (importe ÷ consumo).
+    /// </summary>
+    [HttpGet("factor-agua")]
+    public async Task<ActionResult<FactorAguaDto>> GetFactorAgua(CancellationToken ct)
+    {
+        if (!TryGetContext(out var _, out var empresaId, out var error)) return error;
+        return Ok(await _service.ObtenerFactorAguaAsync(empresaId, ct));
+    }
+
+    /// <summary>
+    /// Actualiza lecturas de agua en dbo.Padron (recalcula ConsumoAgua y Agua). Si el factor cambió, queda en el
+    /// histórico con quien guardó.
+    /// </summary>
     [HttpPut("lecturas-agua")]
     public async Task<ActionResult> ActualizarLecturasAgua([FromBody] ActualizarLecturasDto dto, CancellationToken ct)
     {
@@ -139,7 +153,8 @@ public sealed class GastosMantenimientoController : ControllerBase
         if (dto.Lineas.Count == 0) return BadRequest(new { message = "No hay lecturas para guardar." });
         try
         {
-            var guardadas = await _service.ActualizarLecturasAguaAsync(empresaId, dto, ct);
+            var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value ?? "";
+            var guardadas = await _service.ActualizarLecturasAguaAsync(empresaId, dto, usuario, ct);
             if (guardadas == 0)
                 return NotFound(new { message = "Ninguna de las tiendas indicadas existe en el padron: no se guardo ninguna lectura." });
 
