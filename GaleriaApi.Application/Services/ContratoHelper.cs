@@ -1,7 +1,11 @@
+using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Services;
 
 namespace GaleriaApi.Application.Services;
+
+/// <summary>Título y párrafo de apertura del documento (contrato o adenda); las partes van en negrita.</summary>
+public sealed record EncabezadoDocumento(string Titulo, IReadOnlyList<(string Texto, bool Negrita)> Introduccion);
 
 public static class ContratoHelper
 {
@@ -18,14 +22,57 @@ public static class ContratoHelper
     /// </summary>
     public static (string Intro, string Firma) IdentificacionArrendatario(ContratoData d)
     {
+        // Sin documento queda la línea para escribirlo a mano: antes salía «con DNI Nº ,».
         var texto = !string.IsNullOrWhiteSpace(d.Ruc)
             ? $"RUC. Nº {d.Ruc.Trim()}"
-            : $"DNI Nº {(d.Dni ?? "").Trim()}";
+            : $"DNI Nº {(string.IsNullOrWhiteSpace(d.Dni) ? LineaParaLlenar : d.Dni.Trim())}";
         return (texto, texto);
     }
 
+    /// <summary>Espacio para completar a mano un dato que el contrato no tiene (documento, domicilio).</summary>
+    public const string LineaParaLlenar = "____________________";
+
+    /// <summary>Encabezado del contrato de arrendamiento, como el contrato original de la galería.</summary>
+    public static EncabezadoDocumento EncabezadoContrato(ContratoData d) => new(
+        "CONTRATO DE ARRENDAMIENTO",
+        [("Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte ", false),
+         .. Partes(d)]);
+
+    /// <summary>
+    /// Encabezado de la adenda de ampliación de plazo: mismo formato y mismas partes que el contrato, con el número
+    /// de adenda y la tienda.
+    /// </summary>
+    public static EncabezadoDocumento EncabezadoAdenda(ContratoData d, AmpliacionContrato a) => new(
+        $"ADENDA Nº {a.Numero} AL CONTRATO DE ARRENDAMIENTO",
+        [($"Conste por el presente documento privado, la Adenda Nº {a.Numero} de ampliación de plazo del Contrato de " +
+          $"Arrendamiento de la Tienda {d.Puesto}{(a.Reg is { } reg ? $" (Reg {reg})" : string.Empty)}, que celebran de una parte ", false),
+         .. Partes(d)]);
+
+    private static (string Texto, bool Negrita)[] Partes(ContratoData d)
+    {
+        var (idArrendatario, _) = IdentificacionArrendatario(d);
+        return
+        [
+            ($"{d.ArrendadorNombre} con RUC. Nº {d.ArrendadorRuc},", true),
+            ($" domiciliado en {d.ArrendadorDireccion ?? ""}, a quien en adelante se le denominará ", false),
+            ("EL ARRENDADOR", true),
+            (" y de la otra parte ", false),
+            ($"{d.Nombre} con {idArrendatario},", true),
+            ($" con domicilio en {(string.IsNullOrWhiteSpace(d.Direccion) ? LineaParaLlenar : d.Direccion.Trim())}, a quien se denominará ", false),
+            ("EL ARRENDATARIO,", true),
+            (" en los términos y condiciones siguientes:", false),
+        ];
+    }
+
+    /// <summary>
+    /// Los datos con que se imprime la adenda: los del contrato, con el pago mensual y la moneda acordados para
+    /// los meses que se agregan.
+    /// </summary>
+    public static ContratoData DatosDeLaAdenda(ContratoData d, AmpliacionContrato a)
+        => d with { PagoMensual = a.PagoMensual, Moneda = string.IsNullOrWhiteSpace(a.Moneda) ? d.Moneda : a.Moneda };
+
     // ── resolución de placeholders ───────────────────────────────────────────────
-    public static string Resolver(string plantilla, ContratoData d)
+    public static string Resolver(string plantilla, ContratoData d, AmpliacionContrato? adenda = null)
     {
         var esDolares = Monedas.EsDolares(d.Moneda);
 
@@ -33,7 +80,8 @@ public static class ContratoHelper
         var meses    = (int)(d.NumeroMeses ?? 0m);
         var inicio   = d.FechaInicio;
         var fin      = d.FechaFin;
-        var hoy      = DateTime.Now;
+        // La fecha de Lima: el servidor corre en UTC y desde las 19:00 daba la de mañana.
+        var hoy      = HoraPeru.Ahora();
 
         var montoTexto  = MontoTexto(monto);
 
@@ -80,6 +128,20 @@ public static class ContratoHelper
             ["{{FECHA_FIN}}"]    = fin.HasValue    ? FechaLarga(fin.Value)    : "",
             ["{{MESES}}"]        = meses > 0 ? $"{meses:D2} ({NumeroPalabras(meses).ToUpper()})" : "",
         };
+
+        // Adenda de ampliación de plazo: el fin que tenía el contrato, el nuevo, los meses agregados y el plazo total.
+        if (adenda is not null)
+        {
+            var total = adenda.MesesAnteriores + adenda.MesesAgregados;
+            replacements["{{ADENDA_NUMERO}}"]            = adenda.Numero.ToString();
+            replacements["{{ADENDA_FIN_ANTERIOR}}"]      = FechaLarga(adenda.FechaFinAnterior);
+            replacements["{{ADENDA_FIN_NUEVO}}"]         = FechaLarga(adenda.FechaFinNueva);
+            replacements["{{ADENDA_MESES_NUM}}"]         = adenda.MesesAgregados.ToString("D2");
+            replacements["{{ADENDA_MESES_TEXTO}}"]       = NumeroPalabras(adenda.MesesAgregados).ToUpper();
+            replacements["{{ADENDA_PLAZO_TOTAL_NUM}}"]   = total.ToString("D2");
+            replacements["{{ADENDA_PLAZO_TOTAL_TEXTO}}"] = NumeroPalabras(total).ToUpper();
+            replacements["{{ADENDA_FECHA}}"]             = FechaLarga(HoraPeru.Ahora(adenda.FechaRegistroUtc));
+        }
 
         foreach (var (key, value) in replacements)
             plantilla = plantilla.Replace(key, value);
@@ -153,8 +215,10 @@ public static class ContratoHelper
     // ── importe a texto "Mil y 00/100" (la plantilla añade {{MONEDA_NOMBRE}} después) ──
     public static string MontoTexto(decimal monto)
     {
+        // Al céntimo antes de separar: 10,995 era «diez y 100/100» (B-19 del CODIGO 123).
+        monto = Math.Round(monto, 2, MidpointRounding.AwayFromZero);
         var entero   = (int)Math.Truncate(monto);
-        var centavos = (int)Math.Round((monto - entero) * 100);
+        var centavos = (int)((monto - entero) * 100);
         var texto    = NumeroPalabras(entero);
         texto = char.ToUpper(texto[0]) + texto[1..];
         return $"{texto} y {centavos:D2}/100";

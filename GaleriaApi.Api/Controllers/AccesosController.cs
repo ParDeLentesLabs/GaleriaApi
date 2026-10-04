@@ -174,6 +174,8 @@ public sealed class AccesosController : ControllerBase
         [FromQuery] DateTime? hastaUtc = null,
         [FromQuery] int take = 100)
     {
+        // Sin tope, «take=1000000» traía la auditoría entera de una vez (B-21 del CODIGO 123).
+        take = Math.Clamp(take, 1, 500);
         var response = await _accesosService.ListarAuditoriaAsync(actorUsuarioId, accion, desdeUtc, hastaUtc, take);
         return response.Success ? Ok(response) : BadRequest(response);
     }

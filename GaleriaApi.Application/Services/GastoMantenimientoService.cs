@@ -65,8 +65,17 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         if (dto.Lineas.Count == 0)
             throw new ArgumentException("Debe incluir al menos una línea marcada.");
 
-        if (dto.Mes < 1 || dto.Mes > 12)
-            throw new ArgumentException("El mes debe estar entre 1 y 12.");
+        // Sin concepto la consulta de lo ya generado quedaba con «IN ()» y respondía 500 (B-04 del CODIGO 123).
+        if (string.IsNullOrWhiteSpace(dto.CConcepto))
+            throw new ArgumentException("Elija el concepto que se genera.");
+
+        ReglasDeDatos.Exigir(
+            ReglasDeDatos.MotivoMes(dto.Mes),
+            ReglasDeDatos.MotivoAnno(dto.Anno),
+            ReglasDeDatos.MotivoFecha(dto.FechaEmision, "la fecha de emisión"),
+            ReglasDeDatos.MotivoFecha(dto.FechaVencimiento, "la fecha de vencimiento"),
+            ReglasDeDatos.MotivoFecha(dto.LecturaHasta, "la fecha de lectura"),
+            dto.NumeroInicial < 0 ? "El número inicial no puede ser negativo." : null);
 
         // Un cargo en cero no es deuda: no se puede cobrar y ensucia el estado de cuenta.
         var sinImporte = dto.Lineas.Where(l => l.Monto <= 0).Select(l => l.Puesto).ToList();
@@ -141,6 +150,7 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
     public Task<int> ActualizarLecturasAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
     {
         ValidarFactor(dto.Factor);
+        ValidarPeriodoYLecturas(dto);
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
         return _repo.ActualizarLecturasAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, ct);
     }
@@ -155,6 +165,13 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
         if (factor <= 0)
             throw new ArgumentException("El factor debe ser mayor a cero: es el precio por unidad de consumo.");
     }
+
+    /// <summary>Mes −1 o 0, año 0 y lecturas negativas se guardaban tal cual (B-07 del CODIGO 123).</summary>
+    private static void ValidarPeriodoYLecturas(ActualizarLecturasDto dto)
+        => ReglasDeDatos.Exigir(
+            ReglasDeDatos.MotivoMes(dto.Mes),
+            ReglasDeDatos.MotivoAnno(dto.Anno),
+            dto.Lineas.Select(l => ReglasDeDatos.MotivoLectura(l.LecturaActual)).FirstOrDefault(m => m is not null));
 
     public async Task<IReadOnlyList<PadronAguaItemDto>> ObtenerPadronConLecturasAguaAsync(
         int empresaId, CancellationToken ct = default)
@@ -178,6 +195,7 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
     public Task<int> ActualizarLecturasAguaAsync(int empresaId, ActualizarLecturasDto dto, CancellationToken ct = default)
     {
         ValidarFactor(dto.Factor);
+        ValidarPeriodoYLecturas(dto);
         var lineas = dto.Lineas.Select(l => (l.Puesto, l.LecturaActual));
         return _repo.ActualizarLecturasAguaAsync(empresaId, dto.Factor, dto.Anno, dto.Mes, lineas, ct);
     }

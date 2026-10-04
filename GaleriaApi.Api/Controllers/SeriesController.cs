@@ -35,7 +35,9 @@ public sealed class SeriesController : ControllerBase
             var result = await _service.CrearAsync(empresaId, dto, ct);
             return CreatedAtAction(nameof(Listar), new { }, result);
         }
-        catch (Exception ex) { return BadRequest(new { message = ex.Message }); }
+        // Solo los motivos de validación vuelven tal cual; un código repetido o un texto largo los responde el manejador
+        // de errores (409 / 400) sin nombrar la base ni la tabla, como hacía este catch (F-06 del CODIGO 123).
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpPut("{serieId:int}")]

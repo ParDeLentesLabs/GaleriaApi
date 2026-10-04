@@ -8,6 +8,11 @@ public static class NumeroALetras
          "Diez", "Once", "Doce", "Trece", "Catorce", "Quince",
          "Dieciséis", "Diecisiete", "Dieciocho", "Diecinueve"];
 
+    // 21 a 29 se escriben en una palabra («Veintidós», no «Veinte y Dos»: N-09 del 369).
+    private static readonly string[] Veinti =
+        ["Veinte", "Veintiuno", "Veintidós", "Veintitrés", "Veinticuatro", "Veinticinco",
+         "Veintiséis", "Veintisiete", "Veintiocho", "Veintinueve"];
+
     private static readonly string[] Decenas =
         ["", "Diez", "Veinte", "Treinta", "Cuarenta", "Cincuenta",
          "Sesenta", "Setenta", "Ochenta", "Noventa"];
@@ -18,10 +23,13 @@ public static class NumeroALetras
 
     public static string Convertir(decimal numero, string moneda = "S/.")
     {
+        // Primero al céntimo, como se guarda el monto, y después se separa: con 10,995 los céntimos sueltos (99,5) se
+        // redondeaban a 100 y salía «Diez y 100/100» (B-19 del CODIGO 123).
+        numero = Math.Round(numero, 2, MidpointRounding.AwayFromZero);
         if (numero <= 0m) return $"Cero y 00/100 {MonedaNombre(moneda)}";
 
         long entero = (long)Math.Floor(numero);
-        int centavos = (int)Math.Round((numero - entero) * 100);
+        int centavos = (int)((numero - entero) * 100);
 
         if (entero > 999_999) return $"{numero:N2} {MonedaNombre(moneda)}";
 
@@ -37,6 +45,7 @@ public static class NumeroALetras
     {
         if (n == 0) return "";
         if (n < 20) return Unidades[n];
+        if (n < 30) return Veinti[n - 20];
         if (n < 100)
         {
             string dec = Decenas[n / 10];
@@ -68,5 +77,5 @@ public static class NumeroALetras
     private static string MonedaNombre(string moneda)
         => moneda.Contains("US", StringComparison.OrdinalIgnoreCase) || moneda.Contains("$")
             ? "Dólares Americanos"
-            : "Nuevos Soles";
+            : "Soles";
 }

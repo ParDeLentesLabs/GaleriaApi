@@ -20,17 +20,27 @@ public static class WordGenerator
     private const string LineaFirma = "----------------------------------------------------";
 
     public static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas)
+        => Generar(d, clausulas, ContratoHelper.EncabezadoContrato(d), adenda: null);
+
+    /// <summary>La adenda de ampliación de plazo, con el mismo formato que el contrato.</summary>
+    public static byte[] GenerarAdenda(ContratoData d, AmpliacionContrato adenda)
+    {
+        var datos = ContratoHelper.DatosDeLaAdenda(d, adenda);
+        return Generar(datos, PlantillaDefault.ClausulasAdenda(), ContratoHelper.EncabezadoAdenda(datos, adenda), adenda);
+    }
+
+    private static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
     {
         using var mem = new MemoryStream();
         using (var doc = WordprocessingDocument.Create(mem, WordprocessingDocumentType.Document, true))
         {
             var mainPart = doc.AddMainDocumentPart();
-            mainPart.Document = BuildDocument(d, clausulas);
+            mainPart.Document = BuildDocument(d, clausulas, encabezado, adenda);
         }
         return mem.ToArray();
     }
 
-    private static Document BuildDocument(ContratoData d, List<ClausulaContrato> clausulas)
+    private static Document BuildDocument(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
     {
         var body = new Body();
 
@@ -40,35 +50,25 @@ public static class WordGenerator
             new PageMargin { Top = 709, Right = 1418, Bottom = 709, Left = 1418, Header = 709, Footer = 709, Gutter = 0 }
         ));
 
-        var (idArrendatarioIntro, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
+        var (_, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
         var rucArrendador = $"RUC. Nº {d.ArrendadorRuc}";
 
         // ── título ────────────────────────────────────────────────────────────────
         body.InsertBefore(ParrafoRuns(
-            [Run("CONTRATO DE ARRENDAMIENTO", bold: true, underline: true, halfPts: TituloHalf)],
+            [Run(encabezado.Titulo, bold: true, underline: true, halfPts: TituloHalf)],
             centered: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── introducción (nombres, documentos y roles en negrita) ─────────────────
         body.InsertBefore(ParrafoRuns(
-            [
-                Run("Conste por el presente documento privado, el Contrato de Arrendamiento que celebran de una parte "),
-                Run($"{d.ArrendadorNombre} con {rucArrendador},", bold: true),
-                Run($" domiciliado en {d.ArrendadorDireccion ?? ""}, a quien en adelante se le denominará "),
-                Run("EL ARRENDADOR", bold: true),
-                Run(" y de la otra parte "),
-                Run($"{d.Nombre} con {idArrendatarioIntro},", bold: true),
-                Run($" con domicilio en {d.Direccion ?? ""}, a quien se denominará "),
-                Run("EL ARRENDATARIO,", bold: true),
-                Run(" en los términos y condiciones siguientes:"),
-            ],
+            encabezado.Introduccion.Select(p => Run(p.Texto, bold: p.Negrita)).ToArray(),
             justified: true), body.LastChild!);
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── cláusulas ─────────────────────────────────────────────────────────────
         foreach (var c in clausulas)
         {
-            var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d);
+            var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d, adenda);
             body.InsertBefore(ParrafoRuns(
                 [Run($"{c.Numero}.- ", bold: true), Run(cuerpo)],
                 justified: true), body.LastChild!);
@@ -84,6 +84,15 @@ public static class WordGenerator
 
     // ── helpers ──────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Quita los caracteres que el XML del Word no admite (de control, salvo tabulación y saltos): uno copiado y pegado en
+    /// el nombre o la dirección hacía fallar al guardar el contrato (F-15 del CODIGO 123).
+    /// </summary>
+    private static string TextoXml(string? texto)
+        => string.IsNullOrEmpty(texto)
+            ? texto ?? string.Empty
+            : new string(texto.Where(c => c is '\t' or '\n' or '\r' || (c >= ' ' && c != '\uFFFE' && c != '\uFFFF')).ToArray());
+
     private static Run Run(string text, bool bold = false, bool underline = false, int? halfPts = null)
     {
         // El esquema OOXML exige este orden dentro de w:rPr: rFonts, b, sz, szCs, u.
@@ -94,7 +103,7 @@ public static class WordGenerator
         rpr.Append(new FontSize { Val = (halfPts ?? HalfPts).ToString() });
         rpr.Append(new FontSizeComplexScript { Val = (halfPts ?? HalfPts).ToString() });
         if (underline) rpr.Append(new Underline { Val = UnderlineValues.Single });
-        return new Run(rpr, new Text(text) { Space = SpaceProcessingModeValues.Preserve });
+        return new Run(rpr, new Text(TextoXml(text)) { Space = SpaceProcessingModeValues.Preserve });
     }
 
     private static Paragraph ParrafoRuns(Run[] runs, bool centered = false, bool justified = false, int spacingAfter = 200)

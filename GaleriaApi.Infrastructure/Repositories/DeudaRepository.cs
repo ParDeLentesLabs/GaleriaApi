@@ -30,9 +30,10 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND (@Reg IS NULL OR Reg = @Reg)
               AND ISNULL(Activo,'') <> 'N'
-            ORDER BY FechaFin DESC, PadronId DESC;
+            ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, FechaFin DESC, PadronId DESC;
             -- Se ordena por FechaFin y no por EstadoContrato: dbo.PadronActivo es una vista
-            -- SELECT * creada antes de que existiera esa columna, asi que no la expone.
+            -- SELECT * creada antes de que existiera esa columna, asi que no la expone. Sin Reg
+            -- manda el vigente: el firmado a futuro (Situacion FUTURO) va al final.
             """;
 
         // Evita generar dos veces la cuota del mismo mes para el mismo contrato. Antes bastaba
@@ -271,7 +272,7 @@ public sealed class DeudaRepository : BaseRepository, IDeudaRepository
             WHERE p.EmpresaId = c.EmpresaId
               AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(c.Puesto))
               AND (ISNULL(c.Reg, 0) = 0 OR p.Reg = c.Reg)
-            ORDER BY p.PadronId DESC
+            ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, p.PadronId DESC
         ) pn
         WHERE c.EmpresaId = @EmpresaId
           AND {filtro}

@@ -4,6 +4,7 @@ using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Services;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Microsoft.Extensions.Logging;
 
 namespace GaleriaApi.Application.Services;
 
@@ -13,17 +14,20 @@ public sealed class PadronService : IPadronService
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ILocalComercialRepository _localComercialRepository;
     private readonly IDeudaRepository _deudaRepository;
+    private readonly ILogger<PadronService> _logger;
 
     public PadronService(
         IPadronRepository padronRepository,
         IEmpresaRepository empresaRepository,
         ILocalComercialRepository localComercialRepository,
-        IDeudaRepository deudaRepository)
+        IDeudaRepository deudaRepository,
+        ILogger<PadronService> logger)
     {
         _padronRepository = padronRepository;
         _empresaRepository = empresaRepository;
         _localComercialRepository = localComercialRepository;
         _deudaRepository = deudaRepository;
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<PadronDto>> ListarPorEmpresaAsync(int usuarioId, int empresaId, CancellationToken cancellationToken = default)
@@ -79,10 +83,20 @@ public sealed class PadronService : IPadronService
         return item is null ? null : MapToDto(item);
     }
 
-    public async Task<int> CrearAsync(int usuarioId, int empresaId, PadronSaveDto dto, CancellationToken cancellationToken = default)
+    public async Task<AltaContratoDto> CrearAsync(int usuarioId, int empresaId, PadronSaveDto dto, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        return await _padronRepository.CrearAsync(empresaId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
+        var alta = await _padronRepository.CrearAsync(empresaId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
+        return new AltaContratoDto
+        {
+            Id               = alta.PadronId,
+            Situacion        = alta.Situacion,
+            PadronAnteriorId = alta.PadronAnteriorId,
+            RegAnterior      = alta.RegAnterior,
+            FinAnterior      = alta.FinAnterior,
+            AnteriorCerrado  = alta.AnteriorCerrado,
+            FechaInicio      = alta.FechaInicio,
+        };
     }
 
     public async Task<bool> ActualizarAsync(int usuarioId, int empresaId, int padronId, PadronSaveDto dto, CancellationToken cancellationToken = default)
@@ -94,12 +108,14 @@ public sealed class PadronService : IPadronService
     public async Task<bool> SincronizarPagoMensualAsync(int usuarioId, int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        ValidarPagoMensual(pagoMensual);
         return await _padronRepository.ActualizarPagoMensualPorTiendaIdAsync(empresaId, tiendaId, pagoMensual, moneda, cancellationToken);
     }
 
     public async Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        ValidarPagoMensual(pagoMensual);
         return await _padronRepository.ActualizarPagoMensualPorPadronIdAsync(empresaId, padronId, pagoMensual, moneda, cancellationToken);
     }
 
@@ -144,8 +160,10 @@ public sealed class PadronService : IPadronService
             {
                 // El contrato ya quedo creado: devolver un error aqui lo haria invisible y el
                 // usuario renovaria otra vez, duplicandolo. Se avisa y se puede reintentar
-                // desde Deuda de Alquiler, que omite las cuotas ya existentes.
-                avisoCuotas = $"El contrato se renovó, pero no se pudieron generar las cuotas: {ex.Message}";
+                // desde Deuda de Alquiler, que omite las cuotas ya existentes. El detalle va al
+                // registro, no al usuario (F-06).
+                _logger.LogError(ex, "No se generaron las cuotas de la renovación del contrato {PadronId}.", contrato.PadronId);
+                avisoCuotas = "El contrato se renovó, pero no se pudieron generar las cuotas. Genérelas desde Deuda de Alquiler (se omiten las que ya existan).";
             }
         }
 
@@ -164,7 +182,107 @@ public sealed class PadronService : IPadronService
             CuotasGeneradas = generadas,
             TotalGenerado   = generadas * contrato.PagoMensual,
             Aviso           = avisoCuotas,
+            Situacion       = renovacion.SituacionNueva,
+            AnteriorCerrado = renovacion.AnteriorCerrado,
         };
+    }
+
+    /// <summary>
+    /// Amplía el plazo del mismo contrato con una adenda y genera las cuotas de los meses agregados, con la misma
+    /// regla que el alta y la renovación. Si las cuotas fallan, la ampliación queda y se avisa: se pueden generar
+    /// después desde Deuda de Alquiler, que omite las existentes.
+    /// </summary>
+    public async Task<AmpliacionResultadoDto?> AmpliarAsync(
+        int usuarioId, int empresaId, int padronId, AmpliarContratoDto dto, string? usuario,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var ampliacion = await _padronRepository.AmpliarAsync(
+            empresaId, padronId,
+            new AmpliacionSolicitud(dto.MesesAgregados, dto.PagoMensual, dto.Observacion, usuario),
+            cancellationToken);
+        if (ampliacion is null)
+        {
+            return null;
+        }
+
+        var periodo = ampliacion.Periodo;
+        var cuotas = ConstruirCuotasDelContrato(empresaId, periodo);
+        int generadas = 0, omitidas = 0;
+        string? aviso = null;
+        try
+        {
+            var (insertadas, yaExistian, _) = await _deudaRepository.GenerarLoteAsync(empresaId, cuotas, cancellationToken);
+            generadas = insertadas;
+            omitidas = yaExistian;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "No se generaron las cuotas de la adenda {AmpliacionId} del contrato {PadronId}.",
+                ampliacion.AmpliacionId, periodo.PadronId);
+            aviso = "El contrato se amplió, pero no se pudieron generar las cuotas. Genérelas desde Deuda de Alquiler (se omiten las que ya existan).";
+        }
+
+        return new AmpliacionResultadoDto
+        {
+            AmpliacionId     = ampliacion.AmpliacionId,
+            Numero           = ampliacion.Numero,
+            PadronId         = periodo.PadronId,
+            Reg              = periodo.Reg,
+            Tienda           = periodo.Puesto,
+            FechaFinAnterior = ampliacion.FinAnterior,
+            FechaFinNueva    = ampliacion.FinNuevo,
+            MesesAgregados   = periodo.NumeroMeses,
+            NumeroMesesTotal = ampliacion.MesesTotal,
+            PagoMensual      = periodo.PagoMensual,
+            Moneda           = periodo.Moneda,
+            CuotasGeneradas  = generadas,
+            TotalGenerado    = generadas * periodo.PagoMensual,
+            CuotasOmitidas   = omitidas,
+            Aviso            = aviso,
+        };
+    }
+
+    public async Task<ContratoVigenteDeTiendaDto?> ObtenerVigenteDeTiendaAsync(
+        int usuarioId, int empresaId, string puesto, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var c = await _padronRepository.ObtenerVigenteDeTiendaAsync(empresaId, puesto, cancellationToken);
+        return c is null ? null : new ContratoVigenteDeTiendaDto
+        {
+            PadronId    = c.PadronId,
+            Reg         = c.Reg,
+            Nombre      = c.Nombre,
+            Situacion   = c.Situacion,
+            FechaInicio = c.FechaInicio,
+            FechaFin    = c.FechaFin,
+            InicioSiguiente = c.InicioSiguiente,
+        };
+    }
+
+    public async Task<IReadOnlyList<AmpliacionDto>> ListarAmpliacionesAsync(
+        int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var lista = await _padronRepository.ListarAmpliacionesAsync(empresaId, padronId, null, cancellationToken);
+        return lista.Select(a => new AmpliacionDto
+        {
+            AmpliacionId     = a.AmpliacionId,
+            Numero           = a.Numero,
+            PadronId         = a.PadronId,
+            Reg              = a.Reg,
+            Tienda           = a.Tienda,
+            FechaFinAnterior = a.FechaFinAnterior,
+            FechaFinNueva    = a.FechaFinNueva,
+            MesesAnteriores  = a.MesesAnteriores,
+            MesesAgregados   = a.MesesAgregados,
+            PagoMensual      = a.PagoMensual,
+            Moneda           = a.Moneda,
+            Observacion      = a.Observacion,
+            Usuario          = a.Usuario,
+            FechaRegistro    = DateTime.SpecifyKind(a.FechaRegistroUtc, DateTimeKind.Utc),
+        }).ToList();
     }
 
     /// <summary>
@@ -258,12 +376,26 @@ public sealed class PadronService : IPadronService
     public async Task<bool> ActualizarSituacionAsync(int usuarioId, int empresaId, int padronId, string situacion, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        // FUTURO no se pone a mano: lo da el alta o la renovación de un contrato que empieza después de hoy.
         if (!new[] { "ACTUAL", "LIBRE", "VENCIDO" }.Contains(situacion, StringComparer.OrdinalIgnoreCase))
         {
             throw new ArgumentException("Situacion inválida. Valores permitidos: ACTUAL, LIBRE, VENCIDO.");
         }
 
         return await _padronRepository.ActualizarSituacionAsync(empresaId, padronId, situacion.ToUpperInvariant(), cancellationToken);
+    }
+
+    /// <summary>Un pago mensual de −1, 0 o 0,001 se guardaba tal cual (B-07 del CODIGO 123); vacío lo deja sin pago.</summary>
+    private static void ValidarPagoMensual(decimal? pagoMensual)
+    {
+        if (pagoMensual is not { } pago)
+        {
+            return;
+        }
+
+        ReglasDeDatos.Exigir(
+            ReglasDeDatos.MotivoMonto(pago, "El pago mensual"),
+            pago > 999_999.99m ? "El pago mensual no puede pasar de 999 999,99." : null);
     }
 
     private async Task ValidarAccesoEmpresaAsync(int usuarioId, int empresaId)
@@ -319,6 +451,34 @@ public sealed class PadronService : IPadronService
     {
         var tiendaId = await ResolveTiendaIdAsync(empresaId, dto, cancellationToken);
 
+        // Situaciones conocidas. FUTURO no se elige: el alta y la edición lo deciden por la fecha de inicio (un FUTURO
+        // pedido sin fecha quedaba así para siempre, B-25). Vacío se conserva en los contratos antiguos que lo tienen.
+        var situacion = dto.Situacion?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(situacion) && situacion is not ("ACTUAL" or ContratoSiguiente.Futuro or "VENCIDO" or "LIBRE"))
+        {
+            throw new ArgumentException("Situación inválida. Valores permitidos: ACTUAL, VENCIDO o LIBRE (FUTURO lo pone el sistema según la fecha de inicio).");
+        }
+
+        // Fechas absurdas (año 1 o 9999) desbordaban el cálculo del fin (B-07) y un plazo cambiado sin las fechas dejaba
+        // meses sin cuota y corría el contrato siguiente (B-37). Ningún contrato guardado incumple estas reglas (03/10/2026).
+        // Se miran antes de calcular el fin (con un inicio en 9999 el cálculo desbordaba) y otra vez con el fin calculado.
+        var motivo = ContratoSiguiente.MotivoFechasInvalidas(dto.FechaInicio, dto.FechaFin, dto.NumeroMeses);
+
+        // Por la API podía llegar el plazo sin la fecha de fin y el contrato quedaba sin fin, lo que rompe el contrato
+        // siguiente y la activación (B-26): el fin sale del inicio y el plazo.
+        var fechaFin = dto.FechaFin;
+        if (motivo is null && fechaFin is null && dto.FechaInicio is { } inicio
+            && dto.NumeroMeses is { } meses && meses >= ContratoSiguiente.MesesMinimos && meses <= ContratoSiguiente.MesesMaximos)
+        {
+            fechaFin = inicio.Date.AddMonths((int)meses);
+            motivo = ContratoSiguiente.MotivoFechasInvalidas(dto.FechaInicio, fechaFin, dto.NumeroMeses);
+        }
+
+        if (motivo is not null)
+        {
+            throw new ArgumentException(motivo);
+        }
+
         return new PadronSaveModel
         {
             Puesto = dto.Puesto,
@@ -326,7 +486,7 @@ public sealed class PadronService : IPadronService
             PisoId = dto.PisoId,
             PisoTexto = dto.PisoTexto,
             Nombre = dto.Nombre,
-            Situacion = dto.Situacion,
+            Situacion = situacion,
             Ruc = dto.Ruc,
             Dni = dto.Dni,
             RepresentanteLegal = dto.RepresentanteLegal,
@@ -342,7 +502,7 @@ public sealed class PadronService : IPadronService
             MontoAlquiler = dto.MontoAlquiler,
             Metraje = dto.Metraje,
             FechaInicio = dto.FechaInicio,
-            FechaFin = dto.FechaFin,
+            FechaFin = fechaFin,
             NumeroMeses = dto.NumeroMeses,
             Orden = dto.Orden,
             OrdenPuesto = dto.OrdenPuesto,
@@ -388,6 +548,15 @@ public sealed class PadronService : IPadronService
             if (tiendaSeleccionada is null || tiendaSeleccionada.EmpresaId != empresaId)
             {
                 throw new InvalidOperationException("La tienda seleccionada no pertenece a la galeria actual.");
+            }
+
+            // El puesto tiene que ser el de la tienda elegida: con otro, la tienda quedaba con dos contratos vigentes
+            // que la regla del contrato siguiente (que mira el puesto) no veía (B-24).
+            var codigo = tiendaSeleccionada.Codigo?.Trim() ?? string.Empty;
+            if (codigo.Length > 0 && !string.Equals(codigo, dto.Puesto?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"La tienda elegida es la {codigo} y el puesto dice {dto.Puesto?.Trim()}: vuelva a elegir la tienda.");
             }
 
             return tiendaSeleccionada.TiendaId;

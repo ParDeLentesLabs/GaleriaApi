@@ -147,7 +147,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE pa.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(pa.Puesto)) = @Tienda
                   AND ISNULL(pa.Activo,'') <> 'N'
-                ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END, pa.Reg DESC;
+                ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END,
+                         -- Sin Reg, el vigente: el firmado a futuro (FUTURO) tiene un Reg mayor pero aún no empieza.
+                         CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(pa.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, pa.Reg DESC;
                 """;
             await using (var padronCmd = new SqlCommand(padronSql, connection, transaction))
             {
@@ -170,9 +172,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             //  - ALQUILER se cobra en la moneda del contrato; MANTENIMIENTO siempre en soles.
             //    Lo que envíe el cliente HTTP no puede cambiar la moneda del contrato.
             //  - El nombre del recibo es el del inquilino registrado en el padrón.
+            var monedaPedida = NormalizarMoneda(moneda);
             moneda = esAlquiler
                 ? NormalizarMoneda(string.IsNullOrWhiteSpace(monedaContrato) ? moneda : monedaContrato)
                 : "SOLES";
+
+            // El tipo de cambio del día se cargó según la moneda del pedido: si el contrato es de la otra, el recibo quedaba
+            // sin tipo de cambio (o con uno que sobra) y la Situación Actual descontaba montos sin convertir (B-45).
+            if (Monedas.EsDolares(monedaPedida) != Monedas.EsDolares(moneda))
+                throw new InvalidOperationException(
+                    $"{(esAlquiler ? "El contrato" : "El mantenimiento")} se cobra en {(Monedas.EsDolares(moneda) ? "dólares" : "soles")}: " +
+                    "elija esa moneda en el cobro y vuelva a grabarlo.");
             if (!string.IsNullOrWhiteSpace(nombreContrato)) afiliado = nombreContrato.Trim();
             if (string.IsNullOrWhiteSpace(dni) && !string.IsNullOrWhiteSpace(dniContrato)) dni = dniContrato.Trim();
             // El piso es del local, no de quien cobra: se toma del padron y lo que mande el
@@ -264,7 +274,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             var aplicaciones = await ResolverAplicacionesAsync(
                 connection, transaction, empresaId, tienda, reg, grupo, monto,
-                deudaIds, asignaciones, cancellationToken);
+                deudaIds, asignaciones, aceptarSobrante: aceptarSinSaldo, cancellationToken);
 
             foreach (var (cuotaId, montoAplicado, saldoQueda) in aplicaciones)
             {
@@ -406,7 +416,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                           AND LTRIM(RTRIM(p.Puesto)) = @Tienda
                           AND (@Reg IS NULL OR p.Reg = @Reg)
                           AND p.BorradoLogico = 0
-                        ORDER BY CASE WHEN p.Reg = @Reg THEN 0 ELSE 1 END, p.Reg DESC), 0) AS TotalContrato,
+                        ORDER BY CASE WHEN p.Reg = @Reg THEN 0 ELSE 1 END,
+                                 CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, p.Reg DESC), 0) AS TotalContrato,
                 ISNULL((SELECT SUM(CASE WHEN @EsDolares = 1 THEN COALESCE(NULLIF(r.MontoD, 0), r.MontoS, 0)
                                         ELSE COALESCE(NULLIF(r.MontoS, 0), r.MontoD, 0) END)
                         FROM dbo.Movimiento r
@@ -460,6 +471,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         decimal montoCobrado,
         IReadOnlyList<int>? deudaIds,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
+        bool aceptarSobrante,
         CancellationToken cancellationToken)
     {
         if (montoCobrado <= 0) return [];
@@ -469,8 +481,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             ? asignaciones.Select(a => a.CuotaId).Distinct().ToList()
             : (deudaIds?.Distinct().ToList() ?? []);
 
+        if (idsExplicitos.Count > 0)
+        {
+            await RevisarCuotasElegidasAsync(
+                connection, transaction, empresaId, tienda, grupo, idsExplicitos,
+                estricto: !aceptarSobrante, cancellationToken);
+        }
+
+        // Las cuotas elegidas tienen que ser de la tienda y del concepto que se cobra: sin el grupo, un recibo de
+        // mantenimiento en soles podía cancelar cuotas de alquiler en dólares de la misma tienda (B-36).
         var filtro = idsExplicitos.Count > 0
-            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)})"
+            ? $"AND m.MovimientoId IN ({string.Join(",", idsExplicitos)}) AND m.Codigo = @Tienda AND m.Grupo = @Grupo"
             : "AND m.Codigo = @Tienda AND (@Reg IS NULL OR m.Reg = @Reg) AND m.Grupo = @Grupo";
 
         var sql = $"""
@@ -503,7 +524,56 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 cuotas.Add(new CuotaSaldo(r.GetInt32(0), r.GetDecimal(1), r.GetDecimal(2)));
         }
 
-        return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones);
+        return DistribucionPagoCuotas.Distribuir(cuotas, montoCobrado, asignaciones, aceptarSobrante);
+    }
+
+    /// <summary>
+    /// Las cuotas que eligió el cobro (con importe por cuota o solo sus ids):
+    /// <para>· Una de otra tienda o de otro concepto (ALQUILER / MANTENIMIENTO) no se paga nunca (B-36).</para>
+    /// <para>· Sin «aceptar sobrante», una que ya se cobró en otro recibo o que ya no existe frena el cobro: con solo los
+    /// ids (sin importe por cuota) se saltaba en silencio y el recibo quedaba sin aplicarse, como el cobro repetido de
+    /// B-10. Así se mira aunque la cuota no sea de las que reparte el cobro (cargos sin mes).</para>
+    /// </summary>
+    private static async Task RevisarCuotasElegidasAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        string tienda,
+        string grupo,
+        IReadOnlyList<int> ids,
+        bool estricto,
+        CancellationToken cancellationToken)
+    {
+        var sql = $"""
+            SELECT ISNULL(SUM(CASE WHEN LTRIM(RTRIM(ISNULL(m.Codigo, ''))) <> @Tienda
+                                     OR UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) <> @Grupo THEN 1 ELSE 0 END), 0) AS Ajenas,
+                   ISNULL(SUM(CASE WHEN LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Tienda
+                                    AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = @Grupo
+                                    AND (m.Recibo IS NOT NULL OR ISNULL(m.Estado, 0) = 1) THEN 1 ELSE 0 END), 0) AS YaCobradas,
+                   COUNT(*) AS Encontradas
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.MovimientoId IN ({string.Join(",", ids)});
+            """;
+
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", tienda.Trim());
+        cmd.Parameters.AddWithValue("@Grupo", grupo.Trim().ToUpperInvariant());
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await r.ReadAsync(cancellationToken)) return;
+
+        var ajenas = r.GetInt32(0);
+        var yaCobradas = r.GetInt32(1);
+        var encontradas = r.GetInt32(2);
+
+        if (ajenas > 0)
+            throw new InvalidOperationException(
+                $"{ajenas} de las cuotas elegidas no son de la tienda {tienda.Trim()} o no son de {grupo.Trim().ToUpperInvariant()}: " +
+                "actualice la pantalla y vuelva a elegirlas.");
+
+        if (estricto && (yaCobradas > 0 || encontradas < ids.Count))
+            throw new InvalidOperationException(DistribucionPagoCuotas.CuotasYaNoPendientes);
     }
 
     public async Task<IReadOnlyList<Movimiento>> ListarMovimientosAsync(
@@ -1228,6 +1298,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             FROM dbo.Movimiento m
                             WHERE m.EmpresaId = @EmpresaId
                               AND LTRIM(RTRIM(m.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND (m.Reg IS NULL OR p.Reg IS NULL OR m.Reg = p.Reg)
                               AND UPPER(LTRIM(RTRIM(m.Grupo))) = 'ALQUILER'
                               AND m.Op = 'I'
                               AND m.Recibo IS NULL
@@ -1239,6 +1310,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                             FROM dbo.Movimiento m2
                             WHERE m2.EmpresaId = @EmpresaId
                               AND LTRIM(RTRIM(m2.Codigo)) = LTRIM(RTRIM(p.Puesto))
+                              AND (m2.Reg IS NULL OR p.Reg IS NULL OR m2.Reg = p.Reg)
                               AND UPPER(LTRIM(RTRIM(m2.Grupo))) = 'ALQUILER'
                               AND m2.Op = 'I'
                               AND m2.Mes IS NOT NULL
@@ -1733,7 +1805,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
               AND LTRIM(RTRIM(Puesto)) = @Tienda
               AND DNI IS NOT NULL
               AND LTRIM(RTRIM(DNI)) <> ''
-            ORDER BY PadronId DESC;
+            ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, PadronId DESC;
             """;
 
         await using (var cmd = new SqlCommand(sqlPadron, connection))
@@ -1823,8 +1895,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             }
         }
 
-        // 2. Cobros de Movimiento (FoxPro: SELECT * FROM movim WHERE CODIGO=tienda AND REG=reg AND GRUPO="ALQUILER")
-        const string cobrosSql = """
+        // 2. Cobros de Movimiento (FoxPro: SELECT * FROM movim WHERE CODIGO=tienda AND REG=reg AND GRUPO="ALQUILER").
+        // En FoxPro movim solo tenía recibos; en la web las cuotas también están en Movimiento (sin Serie), así que
+        // hay que pedir Serie: sin ella el sobre listaba las cuotas por cobrar como cobros y sumaba el contrato entero.
+        // Anulado es lo mismo que en la Caja (antes miraba Concepto = 'ANULADO', que la anulación ya no escribe).
+        var cobrosSql = $"""
             SELECT
                 'S'                                             AS Op,
                 m.Codigo                                        AS Tienda,
@@ -1833,19 +1908,21 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 LTRIM(RTRIM(ISNULL(m.Concepto, '')))            AS Concepto,
                 NULL                                            AS Mes,
                 NULL                                            AS Anno,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0))          AS Monto,
+                {SqlMontos.ReciboEnSuMoneda("m")}               AS Monto,
                 m.Moneda,
                 m.Piso,
                 m.FInicio,
-                m.FFinal
+                m.FFinal,
+                {SqlMontos.ReciboAnulado("m")}                  AS Anulado
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND LTRIM(RTRIM(m.Codigo)) = @Tienda
               AND m.Reg = @Reg
               AND UPPER(LTRIM(RTRIM(m.Grupo))) = 'ALQUILER'
-              AND m.Op = 'I'
-              AND (@IncluirAnulados = 1 OR UPPER(LTRIM(RTRIM(m.Concepto))) <> 'ANULADO')
-            ORDER BY m.Fecha ASC;
+              AND UPPER(LTRIM(RTRIM(m.Op))) = 'I'
+              AND m.Serie IS NOT NULL
+              AND (@IncluirAnulados = 1 OR {SqlMontos.ReciboAnulado("m")} = 0)
+            ORDER BY m.Fecha ASC, m.MovimientoId ASC;
             """;
 
         var cobros = new List<EstadoCuentaLinea>();
@@ -1872,6 +1949,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     Piso     = r.IsDBNull(9) ? null : r.GetString(9),
                     FInicio  = r.IsDBNull(10) ? null : r.GetDateTime(10),
                     FFinal   = r.IsDBNull(11) ? null : r.GetDateTime(11),
+                    Anulado  = r.GetInt32(12) == 1,
                 });
             }
         }
@@ -1914,11 +1992,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             _           => string.Empty,
         };
 
-        // Un recibo anulado queda con Estado = 0. Como el historial no lo filtraba, el
-        // Detalle de Ingresos sumaba como ingreso plata que ya se habia anulado, y no
-        // cuadraba con Movimiento de Caja, que si excluye los anulados. Solo la pantalla
-        // de Anulacion de Recibos los pide expresamente.
-        var filtroAnulados = incluirAnulados ? string.Empty : "\n              AND ISNULL(m.Estado, 0) = 1";
+        // Un recibo anulado no cuenta. Como el historial no lo filtraba, el Detalle de Ingresos
+        // sumaba como ingreso plata que ya se habia anulado, y no cuadraba con Movimiento de Caja.
+        // Anulado es lo mismo que en la Caja (Estado = 0 o con fecha de anulacion). Solo la
+        // pantalla de Anulacion de Recibos y el Control de Cobranza los piden expresamente.
+        var filtroAnulados = incluirAnulados ? string.Empty : $"\n              AND {SqlMontos.ReciboAnulado("m")} = 0";
+        // Importes de caja por recibo con la regla unica de ingresos (SqlMontos): las pantallas suman
+        // estas columnas y no rehacen la regla (antes cada una decidia la moneda a su manera, I-01).
+        const string esRecibo = "UPPER(LTRIM(RTRIM(m.Op))) = 'I' AND m.Serie IS NOT NULL";
 
         var sql = $"""
             SELECT
@@ -1930,17 +2011,20 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 LTRIM(RTRIM(ISNULL(m.DNI, '')))        AS Dni,
                 LTRIM(RTRIM(ISNULL(m.Concepto, '')))  AS Concepto,
                 LTRIM(RTRIM(ISNULL(m.Grupo, '')))     AS Grupo,
-                ISNULL(m.MontoS, ISNULL(m.MontoD, 0)) AS Monto,
+                {SqlMontos.ReciboEnSuMoneda("m")}     AS Monto,
                 m.Moneda,
                 LTRIM(RTRIM(ISNULL(m.Piso, '')))      AS Piso,
                 m.Usuario,
-                m.Estado,
+                CAST(1 - {SqlMontos.ReciboAnulado("m")} AS bit) AS Estado,
                 m.Reg,
                 m.FechaCon,
                 NULLIF(LTRIM(RTRIM(m.HoraCon)), '') AS HoraCon,
                 COALESCE(NULLIF(m.T_C, 0), NULLIF(m.TC, 0)) AS TipoCambio,
                 ISNULL(m.Soles, 0)                          AS Soles,
-                NULLIF(LTRIM(RTRIM(m.Neg)), '')             AS Neg
+                NULLIF(LTRIM(RTRIM(m.Neg)), '')             AS Neg,
+                CASE WHEN {esRecibo} THEN {SqlMontos.IngresoSoles("m")} ELSE 0 END           AS IngresoSoles,
+                CASE WHEN {esRecibo} THEN {SqlMontos.IngresoDolares("m")} ELSE 0 END         AS IngresoDolares,
+                CASE WHEN {esRecibo} THEN {SqlMontos.DolaresCobradosEnSoles("m")} ELSE 0 END AS DolaresEnSoles
             FROM dbo.Movimiento m
             WHERE m.EmpresaId    = @EmpresaId
               AND UPPER(LTRIM(RTRIM(m.Op))) = @TipoOp
@@ -1997,6 +2081,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 TipoCambio   = reader.IsDBNull(16) ? null : reader.GetDecimal(16),
                 Soles        = reader.GetDecimal(17),
                 Neg          = reader.IsDBNull(18) ? null : reader.GetString(18),
+                IngresoSoles   = reader.GetDecimal(19),
+                IngresoDolares = reader.GetDecimal(20),
+                DolaresEnSoles = reader.GetDecimal(21),
             });
         }
         return items;
@@ -2226,7 +2313,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 SELECT TOP 1 MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
                        Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
                        FInicio, FFinal, Usuario, Estado, FechaCreacion
-                FROM dbo.Movimiento
+                FROM dbo.Movimiento WITH (UPDLOCK, ROWLOCK)
                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo
                 ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
                 """;
@@ -2259,7 +2346,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             await using var updateCmd = new SqlCommand(updateSql, connection, transaction);
             updateCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
             updateCmd.Parameters.AddWithValue("@MovimientoId", mov.MovimientoId);
-            await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+            // Dos anulaciones a la vez: la segunda ya no encuentra el recibo vigente. Antes seguía igual, respondía 200 y
+            // volvía a revertir la Situación Actual (B-14 del CODIGO 123).
+            if (await updateCmd.ExecuteNonQueryAsync(cancellationToken) == 0)
+                throw new InvalidOperationException($"El recibo '{recibo}' ya se encuentra anulado.");
 
             // 2b. Deshacer la aplicación del cobro sobre las cuotas: se anulan sus
             //     asignaciones y vuelven a quedar pendientes las cuotas que recuperan saldo
@@ -2309,7 +2399,16 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
                 if (grupoUp == "ALQUILER")
                 {
-                    var montoD = mov.MontoD ?? 0m;
+                    // Lo mismo que sumó el cobro (ActualizarSituacionActualAsync): dólares a ACuenta y su equivalente en
+                    // soles a SaldoSoles. Antes solo se devolvía MontoD, así que anular un recibo en soles no reponía nada
+                    // (B-15 del CODIGO 123).
+                    var enDolares = Monedas.EsDolares(mov.Moneda);
+                    var tc = mov.TC ?? 0m;
+                    var montoD = enDolares ? mov.MontoD ?? 0m : 0m;
+                    var montoSoles = mov.Soles is > 0m ? mov.Soles.Value
+                        : !enDolares ? mov.MontoS ?? 0m
+                        : tc > 0 ? (mov.MontoD ?? 0m) * tc
+                        : mov.MontoD ?? 0m;
                     // El cobro si filtra por contrato, la reversion no lo hacia: anular un
                     // recibo le devolvia la deuda a TODOS los contratos de la tienda. Con una
                     // tienda renovada varias veces, anular 340 en un contrato le sumaba 340 de
@@ -2317,7 +2416,10 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     const string revAlquiler = """
                         UPDATE dbo.SituacionActual
                         SET ACuenta      = ACuenta      - @MontoPago,
-                            SaldoDolares = SaldoDolares + @MontoPago,
+                            -- La misma cuenta que el cobro (TotalDolares − ACuenta): sumar el monto dejaba saldos que nunca
+                            -- existieron cuando el contrato no tiene total en dólares.
+                            SaldoDolares = CASE WHEN TotalDolares > 0 THEN TotalDolares - (ACuenta - @MontoPago) ELSE SaldoDolares END,
+                            SaldoSoles   = CASE WHEN SaldoSoles IS NOT NULL THEN SaldoSoles + @MontoSoles ELSE NULL END,
                             R1 = CASE WHEN TotalDolares > 0
                                       THEN ROUND((ACuenta - @MontoPago) * Meses / TotalDolares, 4)
                                       ELSE 0 END,
@@ -2333,6 +2435,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     revCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                     revCmd.Parameters.AddWithValue("@Tienda", mov.Codigo.Trim());
                     revCmd.Parameters.AddWithValue("@MontoPago", montoD);
+                    revCmd.Parameters.AddWithValue("@MontoSoles", montoSoles);
                     // Sin Reg (recibos heredados) se mantiene el comportamiento anterior.
                     revCmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);

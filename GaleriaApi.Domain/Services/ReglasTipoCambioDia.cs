@@ -71,4 +71,21 @@ public static class ReglasTipoCambioDia
 
     /// <summary>Equivalente en soles de un importe en dólares, redondeado al céntimo.</summary>
     public static decimal ConvertirASoles(decimal dolares, decimal tipoCambio) => Redondear2(dolares * tipoCambio);
+
+    /// <summary>
+    /// Si los soles que dice haber recibido un cobro en dólares salen de su tipo de cambio. Se admite el redondeo de la
+    /// pantalla cuando se escriben los soles y ella calcula los dólares (S/ 100 a 3,45 = US$ 28,99, que son S/ 100,02):
+    /// medio centavo de dólar por el tipo de cambio, más medio céntimo. Devuelve el motivo para el usuario, o null.
+    /// </summary>
+    public static string? MotivoSolesQueNoCorresponden(decimal dolares, decimal tipoCambio, decimal soles)
+    {
+        if (tipoCambio <= 0 || dolares <= 0 || soles <= 0) return null;
+
+        var esperado = dolares * tipoCambio;
+        var holgura = 0.005m * tipoCambio + 0.005m;
+        return Math.Abs(soles - esperado) <= holgura
+            ? null
+            : $"Los soles recibidos (S/ {soles:N2}) no corresponden a US$ {dolares:N2} con el tipo de cambio del día " +
+              $"({tipoCambio:0.0000}): son S/ {Redondear2(esperado):N2}. Vuelva a calcular los soles con ese tipo de cambio.";
+    }
 }

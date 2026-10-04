@@ -34,7 +34,6 @@ public sealed class ConceptoEgresoController : ControllerBase
             return CreatedAtAction(nameof(Listar), new { }, result);
         }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
-        catch (Exception ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpPut("{id:int}")]

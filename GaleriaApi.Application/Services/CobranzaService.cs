@@ -23,6 +23,9 @@ public sealed class CobranzaService : ICobranzaService
         _tipoCambioDiaRepository = tipoCambioDiaRepository;
     }
 
+    private const decimal MontoMaximo = 99_999_999.99m;
+    private const int CuotasMaximas = 500;
+
     public async Task<CobranzaResultDto> RegistrarPagoAsync(
         int usuarioId,
         int empresaId,
@@ -42,6 +45,13 @@ public sealed class CobranzaService : ICobranzaService
 
         if (dto.Monto <= 0)
             throw new ArgumentException("El monto del pago debe ser mayor a cero.");
+
+        // Un monto enorme desbordaba la conversión a soles (500, B-44) y una lista sin fin de cuotas armaba consultas
+        // gigantes mientras se tiene tomada la numeración de recibos (B-46). Ningún cobro real se acerca a esto.
+        if (dto.Monto > MontoMaximo || dto.MontoSoles > MontoMaximo)
+            throw new ArgumentException($"El monto del pago no puede pasar de {MontoMaximo:N2}.");
+        if ((dto.DeudaIds?.Count ?? 0) > CuotasMaximas || (dto.PagosCuota?.Count ?? 0) > CuotasMaximas)
+            throw new ArgumentException($"Un cobro aplica como mucho {CuotasMaximas} cuotas.");
 
         var grupoValido = dto.Grupo?.ToUpperInvariant();
         if (grupoValido != "ALQUILER" && grupoValido != "MANTENIMIENTO")
@@ -68,6 +78,11 @@ public sealed class CobranzaService : ICobranzaService
             montoSoles = dto.MontoSoles > 0
                 ? ReglasTipoCambioDia.Redondear2(dto.MontoSoles)
                 : 0m;
+
+            // Y tiene que salir del tipo de cambio del dia: antes se grababa lo que mandara la pantalla (US$ 10 = S/ 1,00).
+            // Se admite el redondeo de pasar soles a dolares (medio centavo de dolar por el tipo de cambio) (B-06).
+            if (montoSoles > 0 && ReglasTipoCambioDia.MotivoSolesQueNoCorresponden(dto.Monto, tipoCambio, montoSoles) is { } motivo)
+                throw new ArgumentException(motivo);
         }
 
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null;
@@ -325,6 +340,9 @@ public sealed class CobranzaService : ICobranzaService
             TipoCambio   = i.TipoCambio,
             Soles        = i.Soles,
             Neg          = i.Neg,
+            IngresoSoles   = i.IngresoSoles,
+            IngresoDolares = i.IngresoDolares,
+            DolaresEnSoles = i.DolaresEnSoles,
         }).ToList();
     }
 
@@ -483,5 +501,6 @@ public sealed class CobranzaService : ICobranzaService
         Piso     = l.Piso,
         FInicio  = l.FInicio,
         FFinal   = l.FFinal,
+        Anulado  = l.Anulado,
     };
 }

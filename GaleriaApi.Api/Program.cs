@@ -13,14 +13,23 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
     serverOptions.Limits.MaxRequestBodySize = maxMB * 1024L * 1024L;
 });
 
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<GaleriaApi.Api.Filters.EstadoUsuarioCache>();
+
 builder.Services.AddControllers(options =>
 {
+    // Una cuenta dada de baja deja de operar aunque su token siga vigente (va primero: responde 401).
+    options.Filters.Add<GaleriaApi.Api.Filters.EstadoUsuarioFilter>();
+
     // La matriz de modulos manda tambien en la API, no solo en el menu.
     options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
 
     // Los roles de consulta no escriben: se rechaza en la API, no solo en la interfaz.
     options.Filters.Add<GaleriaApi.Api.Filters.SoloLecturaFilter>();
-});
+})
+// Datos que no se pueden leer o que no caben: un 400 con «message» en español en vez del texto técnico en inglés (I-02).
+.ConfigureApiBehaviorOptions(options =>
+    options.InvalidModelStateResponseFactory = GaleriaApi.Api.Errores.ErroresDeModelo.Respuesta);
 builder.Services.AddOpenApi();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
@@ -29,6 +38,8 @@ builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.Auth.RolesS
 builder.Services.AddSingleton<GaleriaApi.Infrastructure.Repositories.EsquemaSeeder>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBaseDatosHostedService>();
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
+// Los contratos firmados por adelantado (FUTURO) pasan a ACTUAL el día en que empiezan.
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.ContratosFuturosHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration
@@ -128,6 +139,38 @@ app.UseExceptionHandler(errorApp =>
 
         // Codigo corto que ve el usuario y que permite ubicar el error en el log.
         var referencia = context.TraceIdentifier;
+
+        // Las validaciones de los servicios lanzan ArgumentException con el motivo para el usuario: si un controlador no
+        // la atrapa, es un 400 y no un 500 (B-07 del CODIGO 123). Las subclases (ArgumentNullException,
+        // ArgumentOutOfRangeException) y las que lanzan .NET o las librerias (por ejemplo System.Xml) siguen siendo 500
+        // con referencia: su texto es tecnico y en ingles (F-15).
+        if (GaleriaApi.Api.Errores.ErrorDeDatos.EsValidacionDelSistema(ex))
+        {
+            // Con la excepción: si la validación salió de un lugar inesperado, la traza dice de dónde (M-14).
+            logger.LogWarning(ex, "[VALIDACION] Ref {Referencia} | {Method} {Path} | {Message}",
+                referencia, context.Request.Method, context.Request.Path, ex.Message);
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { message = ex.Message, referencia });
+            return;
+        }
+
+        // Un texto o un numero fuera de medida, una fecha fuera de rango o un repetido llegan como error de SQL: son
+        // datos del pedido, no fallas del servidor (B-04 del CODIGO 123).
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is Microsoft.Data.SqlClient.SqlException sql
+                && GaleriaApi.Api.Errores.ErrorDeDatos.Traducir(sql.Number, sql.Message) is { } datos)
+            {
+                logger.LogWarning(ex,
+                    "[DATOS FUERA DE MEDIDA] Ref {Referencia} | {Method} {Path} | SQL {Numero} -> {Estado}",
+                    referencia, context.Request.Method, context.Request.Path, sql.Number, datos.Estado);
+                context.Response.StatusCode = datos.Estado;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsJsonAsync(new { message = datos.Mensaje, referencia });
+                return;
+            }
+        }
 
         logger.LogError(ex,
             "[EXCEPCION NO MANEJADA] Ref {Referencia} | {Method} {Path}{QueryString} | Tipo: {ExceptionType} | Mensaje: {Message}",
