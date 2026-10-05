@@ -65,6 +65,15 @@ public sealed class AccesosAlcanceTests
         {
             var datos = new Dictionary<string, string?>();
             for (var i = 0; i < superAdminsPermitidos.Length; i++) datos[$"Seguridad:SuperAdminsPermitidos:{i}"] = superAdminsPermitidos[i];
+            Armar(datos);
+        }
+
+        /// <summary>La lista como llega al servidor: una sola variable de entorno con los correos separados por coma.</summary>
+        public void ArmarConVariable(string valor) =>
+            Armar(new Dictionary<string, string?> { ["Seguridad:SuperAdminsPermitidos"] = valor });
+
+        private void Armar(Dictionary<string, string?> datos)
+        {
             var configuracion = new ConfigurationBuilder().AddInMemoryCollection(datos).Build();
 
             Sesiones = new SesionService(SesionesBase, new SesionCache(Reloj), Reloj, configuracion);
@@ -135,6 +144,24 @@ public sealed class AccesosAlcanceTests
     public async Task ConListaAutorizada_SoloEsosCorreosPuedenSerSuperAdmin()
     {
         var e = new Entorno("autorizado@galeria.test");
+        var intruso = e.NuevoUsuario(2, "intruso@galeria.test");
+        var autorizado = e.NuevoUsuario(3, "autorizado@galeria.test");
+
+        var no = await e.Servicio.AsignarRolAUsuarioAsync(intruso.UsuarioId, RolSuperAdmin, e.Super);
+        var si = await e.Servicio.AsignarRolAUsuarioAsync(autorizado.UsuarioId, RolSuperAdmin, e.Super);
+
+        Assert.False(no.Success);
+        Assert.Contains("lista", no.Message);
+        Assert.True(si.Success);
+    }
+
+    [Theory]
+    [InlineData("autorizado@galeria.test,otro@galeria.test")]
+    [InlineData(" otro@galeria.test ; AUTORIZADO@galeria.test ")]
+    public async Task LaListaPuedeVenirEnUnaSolaVariableDeEntorno_SeparadaPorComaOPuntoYComa(string valor)
+    {
+        var e = new Entorno();
+        e.ArmarConVariable(valor);
         var intruso = e.NuevoUsuario(2, "intruso@galeria.test");
         var autorizado = e.NuevoUsuario(3, "autorizado@galeria.test");
 

@@ -10,8 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/constantes")]
 [Authorize(Policy = "AccessToken")]
-// Constantes del sistema: las lee todo el mundo, las cambia el SuperAdmin.
-[LecturaLibre]
+// Constantes del sistema (tarifas, factores, topes): configuración que solo ve y cambia el SuperAdmin. Ninguna otra pantalla las
+// lee, y una constante puede guardar un dato que no conviene mostrar a cualquier sesión (F-05).
 [Modulo(16)]
 public sealed class ConstantesController : ControllerBase
 {

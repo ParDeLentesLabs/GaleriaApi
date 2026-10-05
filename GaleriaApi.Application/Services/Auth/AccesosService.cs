@@ -1219,12 +1219,18 @@ public sealed class AccesosService : IAccesosService
             : "Ese usuario no pertenece a ninguna de sus galerías.";
     }
 
-    private IReadOnlyCollection<string> CorreosSuperAdminPermitidos() =>
-        _configuration.GetSection("Seguridad:SuperAdminsPermitidos").GetChildren()
+    // La lista va como arreglo en appsettings.json o, en el servidor, en una sola variable de entorno
+    // (Seguridad__SuperAdminsPermitidos) con los correos separados por coma o punto y coma.
+    private IReadOnlyCollection<string> CorreosSuperAdminPermitidos()
+    {
+        var lista = _configuration.GetSection("Seguridad:SuperAdminsPermitidos");
+        return lista.GetChildren()
             .Select(c => c.Value)
+            .Append(lista.Value)
             .Where(v => !string.IsNullOrWhiteSpace(v))
-            .Select(v => v!.Trim())
+            .SelectMany(v => v!.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .ToList();
+    }
 
     private async Task<string?> MotivoParaNoDarSuperAdminAsync(string? correo, bool yaTieneElRol)
     {

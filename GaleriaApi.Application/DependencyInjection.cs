@@ -22,6 +22,7 @@ public static class DependencyInjection
         services.AddScoped<ISituacionActualService, SituacionActualService>();
         services.AddScoped<ICobranzaService, CobranzaService>();
         services.AddScoped<IPadronService, PadronService>();
+        services.AddScoped<IHistorialService, HistorialService>();
         services.AddScoped<IMemorandumService, MemorandumService>();
         services.AddScoped<IRecibosMantenimientoService, RecibosMantenimientoService>();
         services.AddScoped<IInquilinoService, InquilinoService>();

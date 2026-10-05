@@ -11,8 +11,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/locales-comerciales")]
 [Authorize(Policy = "AccessToken")]
-// Locales y propietarios, dato de apoyo del padron.
-[LecturaLibre]
+// Tiendas: sus propietarios y documentos son de la pantalla de Tiendas (5013). El catálogo (código, piso, metraje, quién la
+// tiene) también lo leen Ver Padrón (13) y Contratos (5014) para elegir tienda; ningún otro rol lo necesita (F-05).
 [Modulo(5013)]
 public sealed class LocalesComercialesController : ControllerBase
 {
@@ -23,6 +23,7 @@ public sealed class LocalesComercialesController : ControllerBase
         _service = service;
     }
 
+    [Modulo(13, 5013, 5014)]
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<LocalComercialDto>>> GetAll(CancellationToken cancellationToken)
     {
@@ -40,6 +41,7 @@ public sealed class LocalesComercialesController : ControllerBase
         }
     }
 
+    [Modulo(13, 5013, 5014)]
     [HttpGet("piso/{pisoId:int}")]
     public async Task<ActionResult<IReadOnlyList<LocalComercialDto>>> GetByPiso(int pisoId, CancellationToken cancellationToken)
     {
@@ -57,6 +59,7 @@ public sealed class LocalesComercialesController : ControllerBase
         }
     }
 
+    [Modulo(13, 5013, 5014)]
     [HttpGet("verificar-codigo")]
     public async Task<ActionResult<LocalComercialDto?>> VerificarCodigo(
         [FromQuery] string? codigo,
@@ -80,6 +83,7 @@ public sealed class LocalesComercialesController : ControllerBase
         }
     }
 
+    [Modulo(13, 5013, 5014)]
     [HttpGet("{id:int}")]
     public async Task<ActionResult<LocalComercialDto>> GetById(int id, CancellationToken cancellationToken)
     {

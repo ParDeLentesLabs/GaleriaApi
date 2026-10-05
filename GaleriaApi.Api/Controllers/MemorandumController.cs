@@ -50,6 +50,8 @@ public sealed class MemorandumController : ControllerBase
     }
 
     /// <summary>Vista previa de las cartas. No gasta número ni guarda nada.</summary>
+    // La vista previa viaja por POST porque el cuerpo es largo, pero no graba nada: el rol de consulta también la ve (B-49).
+    [ConsultaPorPost]
     [HttpPost("preview")]
     public async Task<ActionResult<MemorandumDocumentoDto>> Preview([FromBody] MemorandumPreviewRequestDto request, CancellationToken cancellationToken)
     {

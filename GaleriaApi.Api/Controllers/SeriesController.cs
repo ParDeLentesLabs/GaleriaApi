@@ -9,8 +9,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/series")]
 [Authorize(Policy = "AccessToken")]
-// Las series numeran los recibos que emite cualquier cobro.
-[LecturaLibre]
+// Las series numeran los recibos que emite cualquier cobro, pero la lista y su mantenimiento son configuración del SuperAdmin:
+// el servidor toma la serie al emitir el recibo, ninguna pantalla de cobro la lee (F-05).
 [Modulo(21)]
 public sealed class SeriesController : ControllerBase
 {

@@ -1045,46 +1045,442 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return rows > 0;
     }
 
-    public async Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
-    {
-        const string sql = """
-            UPDATE dbo.Padron
-            SET PagoMensual = @PagoMensual,
-                Moneda = @Moneda
-            WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId;
-            """;
+    // ── N-01: anular un contrato ─────────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Lo que pasaría si se anula el contrato: las cuotas y cargos pendientes que se quitarían, los cobros que lo
+    /// impiden y qué queda de la tienda. null si el contrato no existe.
+    /// </summary>
+    public async Task<ResumenAnulacionContrato?> ObtenerResumenAnulacionAsync(
+        int empresaId, int padronId, CancellationToken cancellationToken = default)
+    {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@PadronId", padronId);
-        command.Parameters.AddWithValue("@PagoMensual", (object?)pagoMensual ?? DBNull.Value);
-        command.Parameters.AddWithValue("@Moneda", (object?)moneda ?? DBNull.Value);
-
-        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
-        return rows > 0;
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(connection, cancellationToken);
+        return await LeerResumenAnulacionAsync(connection, null, empresaId, padronId, bloquear: false, cancellationToken);
     }
 
-    public async Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Anula el contrato en un solo paso: quita sus cuotas y cargos pendientes, lo da de baja (ANULADO) y deja el
+    /// registro de quién, cuándo y por qué, con el detalle de lo que se quitó. Si tiene cobros, pagos a cuenta o
+    /// descuentos no se anula. Va bajo el candado de la tienda, como el alta y la renovación.
+    /// </summary>
+    /// <exception cref="ContratoNoAnulableException">Tiene cobros o ya está anulado.</exception>
+    public async Task<AnulacionRealizada?> AnularAsync(
+        int empresaId, int padronId, string motivo, string? usuario, CancellationToken cancellationToken = default)
     {
-        const string sql = """
-            UPDATE dbo.Padron
-            SET BorradoLogico = 1,
-                FechaBorrado  = GETUTCDATE()
-            WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
-            """;
-
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+        await EsquemaDescuentos.AsegurarAsync(connection, cancellationToken);
 
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@PadronId", padronId);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            // El candado se toma por tienda: hay que saber cuál es antes de leer el resto.
+            string? puesto;
+            await using (var cmd = new SqlCommand(
+                "SELECT LTRIM(RTRIM(ISNULL(Puesto, ''))) FROM dbo.Padron WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;",
+                connection, tx))
+            {
+                cmd.Parameters.AddWithValue("@PadronId", padronId);
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                puesto = await cmd.ExecuteScalarAsync(cancellationToken) as string;
+            }
 
-        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
-        return rows > 0;
+            if (puesto is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+
+            if (puesto.Length > 0)
+            {
+                await TomarCandadoAsync(connection, tx, CandadoTienda(empresaId, puesto), cancellationToken);
+            }
+
+            var resumen = await LeerResumenAnulacionAsync(connection, tx, empresaId, padronId, bloquear: true, cancellationToken);
+            if (resumen is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+
+            var evaluacion = ReglasAnulacionContrato.Evaluar(resumen);
+            if (!evaluacion.PuedeAnular)
+            {
+                throw new ContratoNoAnulableException("No se anuló nada. " + string.Join(" ", evaluacion.Impedimentos));
+            }
+
+            // 1. Las cuotas pendientes (con las de mantenimiento enlazadas a los cargos de la cuenta corriente).
+            const int PorLote = 400;
+            var cuotaIds = resumen.Cuotas.Select(c => c.MovimientoId).Distinct().ToList();
+            for (var i = 0; i < cuotaIds.Count; i += PorLote)
+            {
+                var lote = cuotaIds.Skip(i).Take(PorLote).ToList();
+                var parametros = lote.Select((_, n) => $"@C{n}").ToArray();
+                await using var borrar = new SqlCommand($"""
+                    DELETE FROM dbo.Movimiento
+                    WHERE EmpresaId = @EmpresaId
+                      AND MovimientoId IN ({string.Join(',', parametros)})
+                      AND Op = 'I' AND Serie IS NULL AND ISNULL(Estado, 0) = 0
+                      AND NULLIF(LTRIM(RTRIM(ISNULL(Recibo, ''))), '') IS NULL;
+                    """, connection, tx);
+                borrar.Parameters.AddWithValue("@EmpresaId", empresaId);
+                for (var n = 0; n < lote.Count; n++) borrar.Parameters.AddWithValue(parametros[n], lote[n]);
+                if (await borrar.ExecuteNonQueryAsync(cancellationToken) != lote.Count)
+                {
+                    throw new ContratoNoAnulableException("El contrato cambió mientras se anulaba (alguien cobró o cambió una cuota). Vuelva a abrirlo.");
+                }
+            }
+
+            // 2. Los cargos de la cuenta corriente que ya no tienen contrato.
+            var cargoIds = resumen.CargosCuentaCorriente.ToList();
+            for (var i = 0; i < cargoIds.Count; i += PorLote)
+            {
+                var lote = cargoIds.Skip(i).Take(PorLote).ToList();
+                var parametros = lote.Select((_, n) => $"@G{n}").ToArray();
+                await using var borrar = new SqlCommand(
+                    $"DELETE FROM dbo.CtaCte WHERE EmpresaId = @EmpresaId AND CtaCteId IN ({string.Join(',', parametros)});", connection, tx);
+                borrar.Parameters.AddWithValue("@EmpresaId", empresaId);
+                for (var n = 0; n < lote.Count; n++) borrar.Parameters.AddWithValue(parametros[n], lote[n]);
+                await borrar.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // 3. Su fila de Situación Actual y la renovación que lo originó (para poder renovar de nuevo al anterior).
+            if (resumen.Reg is { } reg)
+            {
+                await using var situacion = new SqlCommand("""
+                    DELETE FROM dbo.SituacionActual
+                    WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Tienda)) = @Puesto AND Reg = @Reg;
+                    """, connection, tx);
+                situacion.Parameters.AddWithValue("@EmpresaId", empresaId);
+                situacion.Parameters.AddWithValue("@Puesto", puesto);
+                situacion.Parameters.AddWithValue("@Reg", reg);
+                await situacion.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (var renovacion = new SqlCommand(
+                "DELETE FROM dbo.ContratoRenovacion WHERE EmpresaId = @EmpresaId AND PadronNuevoId = @PadronId;", connection, tx))
+            {
+                renovacion.Parameters.AddWithValue("@EmpresaId", empresaId);
+                renovacion.Parameters.AddWithValue("@PadronId", padronId);
+                await renovacion.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // 4. El contrato: dado de baja y marcado ANULADO. El registro conserva lo que era y lo que se quitó.
+            await using (var baja = new SqlCommand("""
+                UPDATE dbo.Padron
+                SET BorradoLogico     = 1,
+                    FechaBorrado      = GETUTCDATE(),
+                    Situacion         = 'ANULADO',
+                    EstadoContrato    = 'ANULADO',
+                    FechaModificacion = SYSDATETIME()
+                WHERE PadronId = @PadronId AND EmpresaId = @EmpresaId;
+                """, connection, tx))
+            {
+                baja.Parameters.AddWithValue("@PadronId", padronId);
+                baja.Parameters.AddWithValue("@EmpresaId", empresaId);
+                await baja.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            var soles = resumen.Cuotas.Where(c => !Monedas.EsDolares(c.Moneda)).Sum(c => c.Importe);
+            var dolares = resumen.Cuotas.Where(c => Monedas.EsDolares(c.Moneda)).Sum(c => c.Importe);
+            var detalle = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                cuotas = resumen.Cuotas.Select(c => new { c.MovimientoId, c.Grupo, c.Mes, c.Anno, c.Importe, c.Moneda }),
+                cargosCuentaCorriente = cargoIds,
+                renovadoDe = resumen.RegRenovadoDe,
+                adendas = resumen.Adendas,
+            });
+
+            await using (var registro = new SqlCommand("""
+                INSERT INTO dbo.ContratoAnulacion
+                    (EmpresaId, PadronId, Reg, Tienda, Inquilino, SituacionAnterior, FechaInicio, FechaFin, PagoMensual, Moneda,
+                     Motivo, CuotasQuitadas, CargosQuitados, TotalSoles, TotalDolares, Detalle, Usuario)
+                VALUES
+                    (@EmpresaId, @PadronId, @Reg, @Tienda, @Inquilino, @Situacion, @Inicio, @Fin, @Pago, @Moneda,
+                     @Motivo, @Cuotas, @Cargos, @Soles, @Dolares, @Detalle, @Usuario);
+                """, connection, tx))
+            {
+                registro.Parameters.AddWithValue("@EmpresaId", empresaId);
+                registro.Parameters.AddWithValue("@PadronId", padronId);
+                registro.Parameters.AddWithValue("@Reg", (object?)resumen.Reg ?? DBNull.Value);
+                registro.Parameters.AddWithValue("@Tienda", Corto(resumen.Tienda, 40));
+                registro.Parameters.AddWithValue("@Inquilino", (object?)Corto(resumen.Inquilino, 200) ?? DBNull.Value);
+                registro.Parameters.AddWithValue("@Situacion", (object?)Corto(resumen.Situacion, 20) ?? DBNull.Value);
+                registro.Parameters.Add("@Inicio", System.Data.SqlDbType.Date).Value = (object?)resumen.FechaInicio?.Date ?? DBNull.Value;
+                registro.Parameters.Add("@Fin", System.Data.SqlDbType.Date).Value = (object?)resumen.FechaFin?.Date ?? DBNull.Value;
+                registro.Parameters.AddWithValue("@Pago", resumen.PagoMensual);
+                registro.Parameters.AddWithValue("@Moneda", (object?)Corto(resumen.Moneda, 20) ?? DBNull.Value);
+                registro.Parameters.AddWithValue("@Motivo", Corto(motivo, 400)!);
+                registro.Parameters.AddWithValue("@Cuotas", resumen.Cuotas.Count);
+                registro.Parameters.AddWithValue("@Cargos", cargoIds.Count);
+                registro.Parameters.AddWithValue("@Soles", soles);
+                registro.Parameters.AddWithValue("@Dolares", dolares);
+                registro.Parameters.AddWithValue("@Detalle", detalle);
+                registro.Parameters.AddWithValue("@Usuario", (object?)Corto(usuario, 100) ?? DBNull.Value);
+                await registro.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return new AnulacionRealizada(padronId, resumen.Reg, resumen.Tienda, resumen.Cuotas.Count, cargoIds.Count, soles, dolares);
+        }
+        catch
+        {
+            if (tx.Connection is not null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+            }
+
+            throw;
+        }
+    }
+
+    private static string? Corto(string? texto, int largo)
+    {
+        var limpio = texto?.Trim();
+        if (string.IsNullOrEmpty(limpio)) return null;
+        return limpio.Length <= largo ? limpio : limpio[..largo];
+    }
+
+    /// <summary>Cuotas pendientes de un contrato: sin recibo, sin pagos a cuenta y sin descuentos.</summary>
+    private const string FiltroCuotaPendiente = """
+        m.EmpresaId = @EmpresaId AND m.Op = 'I' AND m.Serie IS NULL AND m.Mes IS NOT NULL
+        AND NULLIF(LTRIM(RTRIM(ISNULL(m.Recibo, ''))), '') IS NULL
+        AND ISNULL(m.Estado, 0) = 0 AND m.FechaAnu IS NULL
+        """;
+
+    private const string ExistePagoACuenta = """
+        EXISTS (SELECT 1 FROM dbo.PagoCuota pc WHERE pc.EmpresaId = m.EmpresaId AND pc.CuotaId = m.MovimientoId AND pc.Anulado = 0)
+        """;
+
+    private const string ExisteDescuento = """
+        EXISTS (SELECT 1 FROM dbo.DescuentoCuota dc WHERE dc.EmpresaId = m.EmpresaId AND dc.CuotaId = m.MovimientoId AND dc.Anulado = 0)
+        """;
+
+    private static async Task<ResumenAnulacionContrato?> LeerResumenAnulacionAsync(
+        SqlConnection conn, SqlTransaction? tx, int empresaId, int padronId, bool bloquear, CancellationToken ct)
+    {
+        var hint = bloquear ? " WITH (UPDLOCK, ROWLOCK)" : string.Empty;
+
+        // 1. El contrato.
+        int? reg;
+        string puesto, inquilino, situacion, moneda;
+        DateTime? inicio, fin;
+        decimal pago;
+        bool anulado;
+        await using (var cmd = new SqlCommand($"""
+            SELECT p.Reg, LTRIM(RTRIM(ISNULL(p.Puesto, ''))),
+                   ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), LTRIM(RTRIM(ISNULL(p.Nombre, '')))),
+                   UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))), p.FechaInicio, p.FechaFin,
+                   ISNULL(p.PagoMensual, 0), ISNULL(p.Moneda, ''), CAST(ISNULL(p.BorradoLogico, 0) AS bit)
+            FROM dbo.Padron p{hint}
+            LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId
+            WHERE p.PadronId = @PadronId AND p.EmpresaId = @EmpresaId;
+            """, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@PadronId", padronId);
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (!await r.ReadAsync(ct)) return null;
+            reg = r.IsDBNull(0) ? null : r.GetInt32(0);
+            puesto = r.GetString(1);
+            inquilino = r.GetString(2);
+            situacion = r.GetString(3);
+            inicio = r.IsDBNull(4) ? null : r.GetDateTime(4);
+            fin = r.IsDBNull(5) ? null : r.GetDateTime(5);
+            pago = r.GetDecimal(6);
+            moneda = r.GetString(7);
+            anulado = r.GetBoolean(8);
+        }
+
+        var cuotas = new List<CuotaPorQuitar>();
+        var cargos = new List<int>();
+        int recibos = 0, cobradas = 0, conPago = 0, conDescuento = 0;
+        decimal recibosSoles = 0m, recibosDolares = 0m;
+
+        if (reg is { } contratoReg)
+        {
+            // 2. Cuotas pendientes del contrato (clave: tienda + Reg).
+            await using (var cmd = new SqlCommand($"""
+                SELECT m.MovimientoId, ISNULL(m.Grupo, ''), TRY_CAST(m.Mes AS int), m.Anno, {SqlMontos.Cuota("m")}, m.Moneda
+                FROM dbo.Movimiento m{hint}
+                WHERE {FiltroCuotaPendiente}
+                  AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Puesto AND m.Reg = @Reg
+                  AND NOT {ExistePagoACuenta} AND NOT {ExisteDescuento}
+                ORDER BY m.Anno, TRY_CAST(m.Mes AS int), m.MovimientoId;
+                """, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@Puesto", puesto);
+                cmd.Parameters.AddWithValue("@Reg", contratoReg);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    cuotas.Add(new CuotaPorQuitar(
+                        r.GetInt32(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetInt32(2), r.IsDBNull(3) ? null : r.GetInt32(3),
+                        r.GetDecimal(4), Monedas.Normalizar(r.IsDBNull(5) ? null : r.GetString(5))));
+                }
+            }
+
+            // 3. Lo que impide anular: recibos vigentes, cuotas cobradas, con pagos a cuenta o con descuento.
+            await using (var cmd = new SqlCommand($"""
+                SELECT
+                  (SELECT COUNT(*) FROM dbo.Movimiento r
+                    WHERE r.EmpresaId = @EmpresaId AND r.Op = 'I' AND r.Serie IS NOT NULL
+                      AND {SqlMontos.ReciboAnulado("r")} = 0
+                      AND LTRIM(RTRIM(ISNULL(r.Codigo, ''))) = @Puesto AND r.Reg = @Reg),
+                  (SELECT ISNULL(SUM(CASE WHEN {SqlMontos.EsDolares("r.Moneda")} = 0 THEN {SqlMontos.ReciboEnSuMoneda("r")} ELSE 0 END), 0)
+                    FROM dbo.Movimiento r
+                    WHERE r.EmpresaId = @EmpresaId AND r.Op = 'I' AND r.Serie IS NOT NULL
+                      AND {SqlMontos.ReciboAnulado("r")} = 0
+                      AND LTRIM(RTRIM(ISNULL(r.Codigo, ''))) = @Puesto AND r.Reg = @Reg),
+                  (SELECT ISNULL(SUM(CASE WHEN {SqlMontos.EsDolares("r.Moneda")} = 1 THEN {SqlMontos.ReciboEnSuMoneda("r")} ELSE 0 END), 0)
+                    FROM dbo.Movimiento r
+                    WHERE r.EmpresaId = @EmpresaId AND r.Op = 'I' AND r.Serie IS NOT NULL
+                      AND {SqlMontos.ReciboAnulado("r")} = 0
+                      AND LTRIM(RTRIM(ISNULL(r.Codigo, ''))) = @Puesto AND r.Reg = @Reg),
+                  (SELECT COUNT(*) FROM dbo.Movimiento m
+                    WHERE m.EmpresaId = @EmpresaId AND m.Op = 'I' AND m.Serie IS NULL AND m.Mes IS NOT NULL AND m.FechaAnu IS NULL
+                      AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Puesto AND m.Reg = @Reg
+                      AND (ISNULL(m.Estado, 0) = 1 OR NULLIF(LTRIM(RTRIM(ISNULL(m.Recibo, ''))), '') IS NOT NULL)),
+                  (SELECT COUNT(*) FROM dbo.Movimiento m
+                    WHERE {FiltroCuotaPendiente} AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Puesto AND m.Reg = @Reg AND {ExistePagoACuenta}),
+                  (SELECT COUNT(*) FROM dbo.Movimiento m
+                    WHERE {FiltroCuotaPendiente} AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Puesto AND m.Reg = @Reg AND {ExisteDescuento});
+                """, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@Puesto", puesto);
+                cmd.Parameters.AddWithValue("@Reg", contratoReg);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    recibos = r.GetInt32(0);
+                    recibosSoles = r.GetDecimal(1);
+                    recibosDolares = r.GetDecimal(2);
+                    cobradas = r.GetInt32(3);
+                    conPago = r.GetInt32(4);
+                    conDescuento = r.GetInt32(5);
+                }
+            }
+
+            // 4. Cargos sin cobrar de la cuenta corriente (mantenimiento, luz, agua): se enlazan con su cuota por tienda,
+            //    concepto, mes y año, como Eliminación de Recibos Generados. Si su cuota ya está cobrada, con pagos o con
+            //    descuento, el contrato no se anula; si está pendiente, se quita con el cargo.
+            await using (var cmd = new SqlCommand($"""
+                SELECT c.CtaCteId, q.MovimientoId, ISNULL(q.Cobrada, 0), ISNULL(q.ConPago, 0), ISNULL(q.ConDescuento, 0),
+                       ISNULL(q.Grupo, ''), TRY_CAST(c.Mes AS int), c.Anno, {SqlMontos.Cuota("q")}, q.Moneda
+                FROM dbo.CtaCte c{hint}
+                OUTER APPLY (
+                    SELECT TOP 1 m.MovimientoId, m.Grupo, m.MontoS, m.MontoD, m.Moneda,
+                           CAST(CASE WHEN ISNULL(m.Estado, 0) = 1 OR NULLIF(LTRIM(RTRIM(ISNULL(m.Recibo, ''))), '') IS NOT NULL THEN 1 ELSE 0 END AS int) AS Cobrada,
+                           CAST(CASE WHEN {ExistePagoACuenta} THEN 1 ELSE 0 END AS int) AS ConPago,
+                           CAST(CASE WHEN {ExisteDescuento} THEN 1 ELSE 0 END AS int) AS ConDescuento
+                    FROM dbo.Movimiento m
+                    WHERE m.EmpresaId = c.EmpresaId AND m.Op = 'I' AND m.Serie IS NULL AND m.FechaAnu IS NULL
+                      AND UPPER(LTRIM(RTRIM(ISNULL(c.Grupo, '')))) = 'MANTENIMIENTO'
+                      AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = 'MANTENIMIENTO'
+                      AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = LTRIM(RTRIM(c.Puesto))
+                      AND UPPER(LTRIM(RTRIM(ISNULL(m.Concepto, '')))) = UPPER(LTRIM(RTRIM(ISNULL(c.Concepto, ''))))
+                      AND TRY_CAST(m.Mes AS int) = TRY_CAST(c.Mes AS int) AND m.Anno = c.Anno
+                      AND (ISNULL(c.Reg, 0) = 0 OR m.Reg IS NULL OR m.Reg = c.Reg)
+                    ORDER BY m.MovimientoId DESC
+                ) q
+                WHERE c.EmpresaId = @EmpresaId AND LTRIM(RTRIM(ISNULL(c.Puesto, ''))) = @Puesto AND c.Reg = @Reg
+                  AND NULLIF(LTRIM(RTRIM(ISNULL(c.ReciboCan, ''))), '') IS NULL;
+                """, conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                cmd.Parameters.AddWithValue("@Puesto", puesto);
+                cmd.Parameters.AddWithValue("@Reg", contratoReg);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                var yaVistas = cuotas.Select(c => c.MovimientoId).ToHashSet();
+                while (await r.ReadAsync(ct))
+                {
+                    cargos.Add(r.GetInt32(0));
+                    if (r.IsDBNull(1)) continue;
+                    var cuotaId = r.GetInt32(1);
+                    if (r.GetInt32(2) == 1) cobradas++;
+                    else if (r.GetInt32(3) == 1) conPago++;
+                    else if (r.GetInt32(4) == 1) conDescuento++;
+                    else if (yaVistas.Add(cuotaId))
+                    {
+                        cuotas.Add(new CuotaPorQuitar(
+                            cuotaId, r.GetString(5), r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetInt32(7),
+                            r.GetDecimal(8), Monedas.Normalizar(r.IsDBNull(9) ? null : r.GetString(9))));
+                    }
+                }
+            }
+        }
+
+        // 5. Contexto: adendas, renovaciones y el otro contrato de la tienda.
+        int adendas = 0;
+        int? renovadoDe = null, renovadoPor = null, regOtro = null;
+        string? situacionOtro = null;
+        DateTime? inicioOtro = null;
+        await using (var cmd = new SqlCommand("""
+            SELECT (SELECT COUNT(*) FROM dbo.ContratoAmpliacion WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId),
+                   (SELECT TOP 1 RegAnterior FROM dbo.ContratoRenovacion WHERE EmpresaId = @EmpresaId AND PadronNuevoId = @PadronId ORDER BY ContratoRenovacionId DESC),
+                   (SELECT TOP 1 RegNuevo FROM dbo.ContratoRenovacion WHERE EmpresaId = @EmpresaId AND PadronAnteriorId = @PadronId ORDER BY ContratoRenovacionId DESC);
+
+            SELECT TOP 1 p2.Reg, UPPER(LTRIM(RTRIM(ISNULL(p2.Situacion, '')))), p2.FechaInicio
+            FROM dbo.Padron p2
+            WHERE p2.EmpresaId = @EmpresaId AND LTRIM(RTRIM(ISNULL(p2.Puesto, ''))) = @Puesto AND p2.PadronId <> @PadronId
+              AND ISNULL(p2.BorradoLogico, 0) = 0 AND ISNULL(p2.Activo, '') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p2.Nombre, '')))) <> 'LIBRE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(p2.Situacion, '')))) IN ('ACTUAL', 'FUTURO')
+            ORDER BY CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p2.Situacion, '')))) = 'ACTUAL' THEN 0 ELSE 1 END, p2.FechaInicio, p2.PadronId;
+            """, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@PadronId", padronId);
+            cmd.Parameters.AddWithValue("@Puesto", puesto);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                adendas = r.GetInt32(0);
+                renovadoDe = r.IsDBNull(1) ? null : r.GetInt32(1);
+                renovadoPor = r.IsDBNull(2) ? null : r.GetInt32(2);
+            }
+
+            if (await r.NextResultAsync(ct) && await r.ReadAsync(ct))
+            {
+                regOtro = r.IsDBNull(0) ? null : r.GetInt32(0);
+                situacionOtro = r.GetString(1);
+                inicioOtro = r.IsDBNull(2) ? null : r.GetDateTime(2);
+            }
+        }
+
+        return new ResumenAnulacionContrato
+        {
+            PadronId = padronId,
+            Reg = reg,
+            Tienda = puesto,
+            Inquilino = inquilino,
+            Situacion = situacion,
+            FechaInicio = inicio,
+            FechaFin = fin,
+            PagoMensual = pago,
+            Moneda = moneda,
+            YaAnulado = anulado,
+            Cuotas = cuotas,
+            CargosCuentaCorriente = cargos,
+            RecibosVigentes = recibos,
+            RecibosSoles = recibosSoles,
+            RecibosDolares = recibosDolares,
+            CuotasCobradas = cobradas,
+            CuotasConPagoACuenta = conPago,
+            CuotasConDescuento = conDescuento,
+            Adendas = adendas,
+            RegRenovadoDe = renovadoDe,
+            RegRenovadoPor = renovadoPor,
+            RegOtroContrato = regOtro,
+            SituacionOtroContrato = situacionOtro,
+            InicioOtroContrato = inicioOtro,
+        };
     }
 
     /// <summary>

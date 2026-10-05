@@ -10,8 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/inquilinos")]
 [Authorize(Policy = "AccessToken")]
-// El nombre del inquilino sale en recibos y contratos.
-[LecturaLibre]
+// Los datos del inquilino (documento, teléfonos, dirección) los leen Inquilinos (1016), Contratos (5014) y Ver Padrón (13) para
+// elegirlo; escribir es de Inquilinos. Los demás roles no los necesitan (F-05).
 [Modulo(1016)]
 public sealed class InquilinosController : ControllerBase
 {
@@ -22,6 +22,7 @@ public sealed class InquilinosController : ControllerBase
         _inquilinoService = inquilinoService;
     }
 
+    [Modulo(13, 1016, 5014)]
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<InquilinoDto>>> GetByEmpresa(CancellationToken cancellationToken)
     {
@@ -39,6 +40,7 @@ public sealed class InquilinosController : ControllerBase
         }
     }
 
+    [Modulo(13, 1016, 5014)]
     [HttpGet("{inquilinoId:int}")]
     public async Task<ActionResult<InquilinoDto>> GetById(int inquilinoId, CancellationToken cancellationToken)
     {

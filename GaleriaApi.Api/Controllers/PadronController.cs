@@ -1,3 +1,4 @@
+using GaleriaApi.Domain.Entities;
 using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
@@ -11,11 +12,14 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron")]
 [Authorize(Policy = "AccessToken")]
-// El padron es el maestro de contratos: se consulta desde todas partes.
-[LecturaLibre]
+// El padrón es el maestro de contratos. La lista completa la leen las pantallas que eligen tienda (Ver Padrón 13, Cobranzas 30,
+// Deuda de Alquiler 25, Egreso de Caja 31, Cuenta Corriente 33, Ocupación 40 y Contratos 5014); lo demás, Padrón y Contratos.
+// Antes cualquier sesión lo leía, también quien no tenía ninguna de esas pantallas (F-05).
 [Modulo(13)]
 public sealed class PadronController : ControllerBase
 {
+    private const string MensajeAnular = "Anular un contrato lo hace la administración: el administrador de la galería o el SuperAdmin.";
+
     private readonly IPadronService _padronService;
 
     public PadronController(IPadronService padronService)
@@ -23,6 +27,7 @@ public sealed class PadronController : ControllerBase
         _padronService = padronService;
     }
 
+    [Modulo(13, 25, 30, 31, 33, 40, 1014, 5014)]
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<PadronDto>>> GetByEmpresa(CancellationToken cancellationToken)
     {
@@ -42,6 +47,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("paged")]
     public async Task<ActionResult<PadronPagedResponseDto>> GetPaged(
         [FromQuery] string? busqueda,
@@ -80,6 +86,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("buscar-pendiente")]
     public async Task<ActionResult<PadronDto?>> GetPendiente([FromQuery] string puesto, [FromQuery] string dni, CancellationToken cancellationToken)
     {
@@ -108,6 +115,7 @@ public sealed class PadronController : ControllerBase
     /// El contrato vigente (o a futuro) de la tienda que termina último: al registrar otro contrato en la misma tienda,
     /// el nuevo tiene que empezar el día en que este termina. <c>contrato</c> es null si la tienda está libre.
     /// </summary>
+    [Modulo(13, 5014)]
     [HttpGet("vigente-de-tienda")]
     public async Task<ActionResult> GetVigenteDeTienda([FromQuery] string? puesto, CancellationToken cancellationToken)
     {
@@ -229,8 +237,14 @@ public sealed class PadronController : ControllerBase
         }
     }
 
-    [HttpDelete("{padronId:int}")]
-    public async Task<ActionResult> Delete(int padronId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Qué pasaría al anular el contrato: las cuotas y cargos pendientes que se quitan, los cobros que lo impiden y qué
+    /// queda de la tienda. La pantalla lo muestra antes de pedir el motivo (N-01).
+    /// </summary>
+    [Modulo(13, 5014)]
+    [SoloAdministracion(MensajeAnular)]
+    [HttpGet("{padronId:int}/anulacion")]
+    public async Task<ActionResult> GetAnulacion(int padronId, CancellationToken cancellationToken)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
         {
@@ -239,19 +253,69 @@ public sealed class PadronController : ControllerBase
 
         try
         {
-            var deleted = await _padronService.EliminarAsync(usuarioId, empresaId, padronId, cancellationToken);
-            if (!deleted)
-            {
-                return NotFound(new { message = "Registro no encontrado." });
-            }
-
-            return Ok(new { success = true });
+            var resumen = await _padronService.ResumenAnulacionAsync(usuarioId, empresaId, padronId, cancellationToken);
+            return resumen is null ? NotFound(new { message = "Registro no encontrado." }) : Ok(resumen);
         }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
         }
     }
+
+    /// <summary>
+    /// Anula el contrato con su motivo: quita sus cuotas y cargos pendientes en el mismo acto y lo deja registrado (quién,
+    /// cuándo y por qué). Un contrato con cobros no se anula (409). Reemplaza al borrado directo, que dejaba las cuotas
+    /// pendientes sin contrato (N-01).
+    /// </summary>
+    [Modulo(13, 5014)]
+    [SoloAdministracion(MensajeAnular)]
+    [HttpPost("{padronId:int}/anular")]
+    public async Task<ActionResult> Anular(int padronId, [FromBody] AnularContratoDto? dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value;
+
+        try
+        {
+            var hecho = await _padronService.AnularAsync(usuarioId, empresaId, padronId, dto?.Motivo ?? string.Empty, usuario, cancellationToken);
+            if (hecho is null)
+            {
+                return NotFound(new { message = "Registro no encontrado." });
+            }
+
+            var quito = hecho.CuotasQuitadas > 0 || hecho.CargosQuitados > 0
+                ? $" Se quitaron {hecho.CuotasQuitadas} cuota(s) pendiente(s)" + (hecho.CargosQuitados > 0 ? $" y {hecho.CargosQuitados} cargo(s) de la cuenta corriente." : ".")
+                : " No tenía deuda pendiente.";
+            return Ok(new { success = true, anulacion = hecho, message = $"Contrato anulado.{quito}" });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ContratoNoAnulableException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// El borrado directo ya no existe: dejaba las cuotas pendientes sin contrato. Un contrato se anula con su motivo
+    /// (<c>POST api/padron/{id}/anular</c>) y antes se puede ver qué pasaría (<c>GET api/padron/{id}/anulacion</c>).
+    /// </summary>
+    [SoloAdministracion(MensajeAnular)]
+    [HttpDelete("{padronId:int}")]
+    public ActionResult Delete(int padronId) => StatusCode(StatusCodes.Status410Gone, new
+    {
+        message = "Un contrato ya no se elimina: se anula con su motivo (POST api/padron/{id}/anular), y antes se puede ver qué pasaría (GET api/padron/{id}/anulacion).",
+    });
 
     /// <summary>
     /// Genera la deuda de alquiler del contrato. El alta no la genera sola: la pantalla
@@ -406,6 +470,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("para-gestionar")]
     public async Task<ActionResult<IReadOnlyList<PadronGestionItemDto>>> GetParaGestionar(CancellationToken cancellationToken)
     {
@@ -418,30 +483,6 @@ public sealed class PadronController : ControllerBase
         {
             var items = await _padronService.ListarParaGestionAsync(usuarioId, empresaId, cancellationToken);
             return Ok(items);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Forbid();
-        }
-    }
-
-    [HttpPatch("{padronId:int}/pago-mensual")]
-    public async Task<ActionResult> UpdatePagoMensual(int padronId, [FromBody] PadronPagoMensualDto dto, CancellationToken cancellationToken)
-    {
-        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
-        {
-            return error;
-        }
-
-        try
-        {
-            var updated = await _padronService.ActualizarPagoMensualAsync(usuarioId, empresaId, padronId, dto.PagoMensual, dto.Moneda, cancellationToken);
-            if (!updated)
-            {
-                return NotFound(new { message = "Registro no encontrado." });
-            }
-
-            return Ok(new { success = true });
         }
         catch (UnauthorizedAccessException)
         {
