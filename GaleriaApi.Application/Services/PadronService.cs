@@ -112,13 +112,6 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.ActualizarPagoMensualPorTiendaIdAsync(empresaId, tiendaId, pagoMensual, moneda, cancellationToken);
     }
 
-    public async Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
-    {
-        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        ValidarPagoMensual(pagoMensual);
-        return await _padronRepository.ActualizarPagoMensualPorPadronIdAsync(empresaId, padronId, pagoMensual, moneda, cancellationToken);
-    }
-
     public async Task<AnulacionContratoDto?> ResumenAnulacionAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);

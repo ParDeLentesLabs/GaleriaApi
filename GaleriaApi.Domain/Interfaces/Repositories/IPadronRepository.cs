@@ -19,7 +19,6 @@ public interface IPadronRepository
     Task<AltaContrato> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarAsync(int empresaId, int padronId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
-    Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     /// <summary>
     /// Lo que pasaría si se anula el contrato: cuotas y cargos que se quitarían, cobros que lo impiden y qué queda de la
     /// tienda (N-01). Null si el contrato no existe.

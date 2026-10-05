@@ -10,8 +10,8 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/configuracion-galeria")]
 [Authorize(Policy = "AccessToken")]
-// Datos de la galeria que se imprimen en cada comprobante.
-[LecturaLibre]
+// Datos de la galería que se imprimen en cada comprobante: los toma el servidor al imprimir; leerlos y cambiarlos es de la
+// configuración del sistema (F-05).
 [Modulo(16)]
 public sealed class ConfiguracionGaleriaController : ControllerBase
 {

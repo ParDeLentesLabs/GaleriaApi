@@ -20,6 +20,14 @@ public sealed class ModuloAttribute : Attribute
 public sealed class AccesoLibreAttribute : Attribute;
 
 /// <summary>
+/// Un POST que solo consulta: la vista previa de un memorándum manda su cuerpo por POST (es largo) pero no graba nada. El rol de
+/// consulta puede hacerlo: <c>SoloLecturaFilter</c> lo deja pasar. Se pone solo donde la acción de verdad no escribe; las demás
+/// reglas (módulo, administración) siguen valiendo igual.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+public sealed class ConsultaPorPostAttribute : Attribute;
+
+/// <summary>
 /// Datos de apoyo que cualquier pantalla necesita leer (pisos, tipo de cambio, el
 /// padron para elegir una tienda...). Las consultas quedan abiertas dentro de las
 /// galerias del usuario; para modificarlos si hace falta tener el modulo.

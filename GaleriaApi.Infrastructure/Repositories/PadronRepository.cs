@@ -1045,28 +1045,6 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         return rows > 0;
     }
 
-    public async Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default)
-    {
-        const string sql = """
-            UPDATE dbo.Padron
-            SET PagoMensual = @PagoMensual,
-                Moneda = @Moneda
-            WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId;
-            """;
-
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
-
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@PadronId", padronId);
-        command.Parameters.AddWithValue("@PagoMensual", (object?)pagoMensual ?? DBNull.Value);
-        command.Parameters.AddWithValue("@Moneda", (object?)moneda ?? DBNull.Value);
-
-        var rows = await command.ExecuteNonQueryAsync(cancellationToken);
-        return rows > 0;
-    }
-
     // ── N-01: anular un contrato ─────────────────────────────────────────────────────────────────────
 
     /// <summary>

@@ -12,8 +12,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/padron")]
 [Authorize(Policy = "AccessToken")]
-// El padron es el maestro de contratos: se consulta desde todas partes.
-[LecturaLibre]
+// El padrón es el maestro de contratos. La lista completa la leen las pantallas que eligen tienda (Ver Padrón 13, Cobranzas 30,
+// Deuda de Alquiler 25, Egreso de Caja 31, Cuenta Corriente 33, Ocupación 40 y Contratos 5014); lo demás, Padrón y Contratos.
+// Antes cualquier sesión lo leía, también quien no tenía ninguna de esas pantallas (F-05).
 [Modulo(13)]
 public sealed class PadronController : ControllerBase
 {
@@ -26,6 +27,7 @@ public sealed class PadronController : ControllerBase
         _padronService = padronService;
     }
 
+    [Modulo(13, 25, 30, 31, 33, 40, 1014, 5014)]
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<PadronDto>>> GetByEmpresa(CancellationToken cancellationToken)
     {
@@ -45,6 +47,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("paged")]
     public async Task<ActionResult<PadronPagedResponseDto>> GetPaged(
         [FromQuery] string? busqueda,
@@ -83,6 +86,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("buscar-pendiente")]
     public async Task<ActionResult<PadronDto?>> GetPendiente([FromQuery] string puesto, [FromQuery] string dni, CancellationToken cancellationToken)
     {
@@ -111,6 +115,7 @@ public sealed class PadronController : ControllerBase
     /// El contrato vigente (o a futuro) de la tienda que termina último: al registrar otro contrato en la misma tienda,
     /// el nuevo tiene que empezar el día en que este termina. <c>contrato</c> es null si la tienda está libre.
     /// </summary>
+    [Modulo(13, 5014)]
     [HttpGet("vigente-de-tienda")]
     public async Task<ActionResult> GetVigenteDeTienda([FromQuery] string? puesto, CancellationToken cancellationToken)
     {
@@ -236,6 +241,7 @@ public sealed class PadronController : ControllerBase
     /// Qué pasaría al anular el contrato: las cuotas y cargos pendientes que se quitan, los cobros que lo impiden y qué
     /// queda de la tienda. La pantalla lo muestra antes de pedir el motivo (N-01).
     /// </summary>
+    [Modulo(13, 5014)]
     [SoloAdministracion(MensajeAnular)]
     [HttpGet("{padronId:int}/anulacion")]
     public async Task<ActionResult> GetAnulacion(int padronId, CancellationToken cancellationToken)
@@ -261,6 +267,7 @@ public sealed class PadronController : ControllerBase
     /// cuándo y por qué). Un contrato con cobros no se anula (409). Reemplaza al borrado directo, que dejaba las cuotas
     /// pendientes sin contrato (N-01).
     /// </summary>
+    [Modulo(13, 5014)]
     [SoloAdministracion(MensajeAnular)]
     [HttpPost("{padronId:int}/anular")]
     public async Task<ActionResult> Anular(int padronId, [FromBody] AnularContratoDto? dto, CancellationToken cancellationToken)
@@ -463,6 +470,7 @@ public sealed class PadronController : ControllerBase
         }
     }
 
+    [Modulo(13, 5014)]
     [HttpGet("para-gestionar")]
     public async Task<ActionResult<IReadOnlyList<PadronGestionItemDto>>> GetParaGestionar(CancellationToken cancellationToken)
     {
@@ -475,30 +483,6 @@ public sealed class PadronController : ControllerBase
         {
             var items = await _padronService.ListarParaGestionAsync(usuarioId, empresaId, cancellationToken);
             return Ok(items);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Forbid();
-        }
-    }
-
-    [HttpPatch("{padronId:int}/pago-mensual")]
-    public async Task<ActionResult> UpdatePagoMensual(int padronId, [FromBody] PadronPagoMensualDto dto, CancellationToken cancellationToken)
-    {
-        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
-        {
-            return error;
-        }
-
-        try
-        {
-            var updated = await _padronService.ActualizarPagoMensualAsync(usuarioId, empresaId, padronId, dto.PagoMensual, dto.Moneda, cancellationToken);
-            if (!updated)
-            {
-                return NotFound(new { message = "Registro no encontrado." });
-            }
-
-            return Ok(new { success = true });
         }
         catch (UnauthorizedAccessException)
         {

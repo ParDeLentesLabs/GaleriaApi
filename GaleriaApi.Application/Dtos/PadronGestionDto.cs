@@ -14,9 +14,3 @@ public sealed class PadronSituacionUpdateDto
 {
     public string Situacion { get; init; } = string.Empty;
 }
-
-public sealed class PadronPagoMensualDto
-{
-    public decimal? PagoMensual { get; init; }
-    public string? Moneda { get; init; }
-}
