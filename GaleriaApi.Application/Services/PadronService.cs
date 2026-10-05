@@ -119,10 +119,30 @@ public sealed class PadronService : IPadronService
         return await _padronRepository.ActualizarPagoMensualPorPadronIdAsync(empresaId, padronId, pagoMensual, moneda, cancellationToken);
     }
 
-    public async Task<bool> EliminarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
+    public async Task<AnulacionContratoDto?> ResumenAnulacionAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
-        return await _padronRepository.EliminarAsync(empresaId, padronId, cancellationToken);
+        var resumen = await _padronRepository.ObtenerResumenAnulacionAsync(empresaId, padronId, cancellationToken);
+        return resumen is null ? null : AnulacionContratoDto.Desde(resumen, ReglasAnulacionContrato.Evaluar(resumen));
+    }
+
+    public async Task<AnulacionRealizada?> AnularAsync(
+        int usuarioId, int empresaId, int padronId, string motivo, string? usuario, CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        var limpio = (motivo ?? string.Empty).Trim();
+        if (limpio.Length < ReglasAnulacionContrato.MotivoMinimo)
+        {
+            throw new ArgumentException($"Escriba el motivo de la anulación (al menos {ReglasAnulacionContrato.MotivoMinimo} caracteres): queda registrado.");
+        }
+
+        if (limpio.Length > ReglasAnulacionContrato.MotivoMaximo)
+        {
+            throw new ArgumentException($"El motivo es muy largo (como máximo {ReglasAnulacionContrato.MotivoMaximo} caracteres).");
+        }
+
+        return await _padronRepository.AnularAsync(empresaId, padronId, limpio, usuario, cancellationToken);
     }
 
     public async Task<RenovacionResultadoDto?> RenovarAsync(

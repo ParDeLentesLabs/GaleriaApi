@@ -1,3 +1,4 @@
+using GaleriaApi.Domain.Entities;
 using GaleriaApi.Api.Authorization;
 using System.Security.Claims;
 using GaleriaApi.Application.Dtos;
@@ -16,6 +17,8 @@ namespace GaleriaApi.Api.Controllers;
 [Modulo(13)]
 public sealed class PadronController : ControllerBase
 {
+    private const string MensajeAnular = "Anular un contrato lo hace la administración: el administrador de la galería o el SuperAdmin.";
+
     private readonly IPadronService _padronService;
 
     public PadronController(IPadronService padronService)
@@ -229,8 +232,13 @@ public sealed class PadronController : ControllerBase
         }
     }
 
-    [HttpDelete("{padronId:int}")]
-    public async Task<ActionResult> Delete(int padronId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Qué pasaría al anular el contrato: las cuotas y cargos pendientes que se quitan, los cobros que lo impiden y qué
+    /// queda de la tienda. La pantalla lo muestra antes de pedir el motivo (N-01).
+    /// </summary>
+    [SoloAdministracion(MensajeAnular)]
+    [HttpGet("{padronId:int}/anulacion")]
+    public async Task<ActionResult> GetAnulacion(int padronId, CancellationToken cancellationToken)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
         {
@@ -239,19 +247,68 @@ public sealed class PadronController : ControllerBase
 
         try
         {
-            var deleted = await _padronService.EliminarAsync(usuarioId, empresaId, padronId, cancellationToken);
-            if (!deleted)
-            {
-                return NotFound(new { message = "Registro no encontrado." });
-            }
-
-            return Ok(new { success = true });
+            var resumen = await _padronService.ResumenAnulacionAsync(usuarioId, empresaId, padronId, cancellationToken);
+            return resumen is null ? NotFound(new { message = "Registro no encontrado." }) : Ok(resumen);
         }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
         }
     }
+
+    /// <summary>
+    /// Anula el contrato con su motivo: quita sus cuotas y cargos pendientes en el mismo acto y lo deja registrado (quién,
+    /// cuándo y por qué). Un contrato con cobros no se anula (409). Reemplaza al borrado directo, que dejaba las cuotas
+    /// pendientes sin contrato (N-01).
+    /// </summary>
+    [SoloAdministracion(MensajeAnular)]
+    [HttpPost("{padronId:int}/anular")]
+    public async Task<ActionResult> Anular(int padronId, [FromBody] AnularContratoDto? dto, CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+        {
+            return error;
+        }
+
+        var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value;
+
+        try
+        {
+            var hecho = await _padronService.AnularAsync(usuarioId, empresaId, padronId, dto?.Motivo ?? string.Empty, usuario, cancellationToken);
+            if (hecho is null)
+            {
+                return NotFound(new { message = "Registro no encontrado." });
+            }
+
+            var quito = hecho.CuotasQuitadas > 0 || hecho.CargosQuitados > 0
+                ? $" Se quitaron {hecho.CuotasQuitadas} cuota(s) pendiente(s)" + (hecho.CargosQuitados > 0 ? $" y {hecho.CargosQuitados} cargo(s) de la cuenta corriente." : ".")
+                : " No tenía deuda pendiente.";
+            return Ok(new { success = true, anulacion = hecho, message = $"Contrato anulado.{quito}" });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ContratoNoAnulableException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// El borrado directo ya no existe: dejaba las cuotas pendientes sin contrato. Un contrato se anula con su motivo
+    /// (<c>POST api/padron/{id}/anular</c>) y antes se puede ver qué pasaría (<c>GET api/padron/{id}/anulacion</c>).
+    /// </summary>
+    [SoloAdministracion(MensajeAnular)]
+    [HttpDelete("{padronId:int}")]
+    public ActionResult Delete(int padronId) => StatusCode(StatusCodes.Status410Gone, new
+    {
+        message = "Un contrato ya no se elimina: se anula con su motivo (POST api/padron/{id}/anular), y antes se puede ver qué pasaría (GET api/padron/{id}/anulacion).",
+    });
 
     /// <summary>
     /// Genera la deuda de alquiler del contrato. El alta no la genera sola: la pantalla

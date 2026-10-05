@@ -1,3 +1,4 @@
+using GaleriaApi.Domain.Entities;
 using GaleriaApi.Application.Dtos;
 
 namespace GaleriaApi.Application.Interfaces;
@@ -21,7 +22,11 @@ public interface IPadronService
     Task<bool> ActualizarAsync(int usuarioId, int empresaId, int padronId, PadronSaveDto dto, CancellationToken cancellationToken = default);
     Task<bool> SincronizarPagoMensualAsync(int usuarioId, int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualAsync(int usuarioId, int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
-    Task<bool> EliminarAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default);
+    /// <summary>Qué pasaría al anular el contrato (N-01): lo que se quita, lo que lo impide y qué queda de la tienda.</summary>
+    Task<AnulacionContratoDto?> ResumenAnulacionAsync(int usuarioId, int empresaId, int padronId, CancellationToken cancellationToken = default);
+
+    /// <summary>Anula el contrato con su motivo. Null si no existe.</summary>
+    Task<AnulacionRealizada?> AnularAsync(int usuarioId, int empresaId, int padronId, string motivo, string? usuario, CancellationToken cancellationToken = default);
     Task<RenovacionResultadoDto?> RenovarAsync(int usuarioId, int empresaId, int padronId, RenovarContratoDto? dto, string? usuario, CancellationToken cancellationToken = default);
 
     /// <summary>Genera la deuda de alquiler del contrato: una cuota por mes del plazo.</summary>
