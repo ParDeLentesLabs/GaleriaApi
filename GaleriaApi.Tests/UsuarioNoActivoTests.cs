@@ -58,7 +58,7 @@ public sealed class UsuarioNoActivoTests
     {
         var (servicio, _, _) = Armar(estado);
 
-        var r = await servicio.ConfirmarEmpresaAsync(new ConfirmarEmpresaRequestDto { UsuarioId = 7, EmpresaId = 3 });
+        var r = await servicio.ConfirmarEmpresaAsync(new ConfirmarEmpresaRequestDto { UsuarioId = 7, EmpresaId = 3 }, new ContextoDeSesion(null, null, null));
 
         Assert.False(r.Success);
         Assert.Null(r.Token);
@@ -69,7 +69,7 @@ public sealed class UsuarioNoActivoTests
     {
         var (servicio, _, _) = Armar("Activo");
 
-        var r = await servicio.ConfirmarEmpresaAsync(new ConfirmarEmpresaRequestDto { UsuarioId = 7, EmpresaId = 3 });
+        var r = await servicio.ConfirmarEmpresaAsync(new ConfirmarEmpresaRequestDto { UsuarioId = 7, EmpresaId = 3 }, new ContextoDeSesion(null, null, null));
 
         Assert.True(r.Success);
         Assert.Equal("access", r.Token);
@@ -163,9 +163,13 @@ public sealed class UsuarioNoActivoTests
     {
         var usuarios = new UsuariosFalsos(estado);
         var auditoria = new AuditoriaFalsa();
+        var reloj = new RelojDePrueba();
+        var configuracion = new ConfigurationBuilder().Build();
+        var sesiones = new SesionService(new SesionesEnMemoria(), new SesionCache(reloj), reloj, configuracion);
         var servicio = new AuthService(
             usuarios, new RolesFalsos(), new ModulosFalsos(), new EmpresasFalsas(), new ClaveSiempreValida(),
-            new TokensFalsos(), auditoria, NullLogger<AuthService>.Instance, new ConfigurationBuilder().Build());
+            new TokensFalsos(), auditoria, new BloqueosEnMemoria(), new AvisosEnMemoria(), sesiones, reloj,
+            NullLogger<AuthService>.Instance, configuracion);
         return (servicio, usuarios, auditoria);
     }
 
@@ -261,8 +265,8 @@ public sealed class UsuarioNoActivoTests
     {
         public (string token, DateTime expiration) GeneratePreAuthToken(Usuario usuario) => ("pre", DateTime.UtcNow.AddMinutes(5));
         public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles) => ("access", DateTime.UtcNow.AddHours(12));
-        public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null)
-            => ("access", DateTime.UtcNow.AddHours(12));
+        public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null, Guid? sesionId = null, DateTime? venceUtc = null)
+            => ("access", venceUtc ?? DateTime.UtcNow.AddHours(12));
         public ClaimsPrincipal? ValidateToken(string token) => null;
     }
 

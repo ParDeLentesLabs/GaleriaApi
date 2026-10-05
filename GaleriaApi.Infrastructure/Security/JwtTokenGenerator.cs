@@ -34,16 +34,17 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         return GenerateToken(usuario, roles, null, null);
     }
 
-    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null)
+    public (string token, DateTime expiration) GenerateToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null, Guid? sesionId = null, DateTime? venceUtc = null)
     {
-        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access", soloLectura, moduloIds);
+        return BuildToken(usuario, roles, empresaId, empresaNombre, _expirationMinutes, "access", soloLectura, moduloIds, sesionId, venceUtc);
     }
 
-    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null)
+    private (string token, DateTime expiration) BuildToken(Usuario usuario, List<string> roles, int? empresaId, string? empresaNombre, int expirationMinutes, string tokenType, bool soloLectura = false, IReadOnlyCollection<int>? moduloIds = null, Guid? sesionId = null, DateTime? venceUtc = null)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_secretKey);
-        var expiration = DateTime.UtcNow.AddMinutes(expirationMinutes);
+        // Con una sesión del servidor, el token vence cuando ella: cambiar de galería no lo alarga (F-02).
+        var expiration = venceUtc ?? DateTime.UtcNow.AddMinutes(expirationMinutes);
 
         var claims = new List<Claim>
         {
@@ -60,6 +61,12 @@ public sealed class JwtTokenGenerator : IJwtTokenGenerator
         if (!string.IsNullOrWhiteSpace(usuario.NombreUsuario))
         {
             claims.Add(new Claim("username", usuario.NombreUsuario));
+        }
+
+        // Sesión del servidor a la que pertenece este token. Sin ella (o con una cerrada) el token no sirve (S-11).
+        if (sesionId.HasValue)
+        {
+            claims.Add(new Claim("sid", sesionId.Value.ToString()));
         }
 
         // Marca del administrador supremo. Va aparte del rol porque el rol se puede

@@ -22,24 +22,13 @@ public sealed class ActualizarUsuarioRequestDto
 }
 
 /// <summary>
-/// Restablecimiento hecho por el administrador supremo. Si no manda una clave, se
+/// Restablecimiento hecho por la administración (SuperAdmin o administrador de la galería). Si no manda una clave, se
 /// genera una temporal y se devuelve una sola vez para que se la entregue a la persona.
 /// </summary>
 public sealed class RestablecerPasswordRequestDto
 {
     [MinLength(8)]
     public string? Password { get; set; }
-}
-
-/// <summary>El usuario se cambia su propia clave; para eso tiene que saber la actual.</summary>
-public sealed class CambiarPasswordRequestDto
-{
-    [Required]
-    public string PasswordActual { get; set; } = string.Empty;
-
-    [Required]
-    [MinLength(8)]
-    public string PasswordNueva { get; set; } = string.Empty;
 }
 
 /// <summary>Resultado de un restablecimiento: la clave temporal solo viaja aqui.</summary>
