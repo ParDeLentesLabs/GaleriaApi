@@ -21,6 +21,16 @@ Todo valor sensible o de entorno debe inyectarse por variables de entorno al eje
 
 Puede agregarse `Cors__AllowedOrigins__N` para mas origenes.
 
+## Variables opcionales
+
+- `Seguridad__SuperAdminsPermitidos`: correos que pueden tener el rol SuperAdmin, separados por coma
+  (`uno@x.com,dos@x.com`). Los workflows de develop y release la llenan desde la variable `SUPERADMINS_PERMITIDOS`
+  del repositorio (Settings → Secrets and variables → Actions → Variables) y, si no existe, con los correos por
+  defecto del propio workflow. Sin lista, igual rige el maximo de 3 SuperAdmin; con lista, solo esos correos pueden serlo.
+  En local se usa el arreglo `Seguridad:SuperAdminsPermitidos` de `appsettings.json`.
+- `Seguridad__IngresosPorMinuto` (30 por defecto): ingresos por minuto que acepta cada IP en el login.
+- `Sesion__InactividadMinutos` (30 por defecto): minutos sin actividad antes de cerrar la sesion.
+
 ## Origenes CORS usados actualmente
 
 - `http://38.250.161.89:3001` (frontend develop)

@@ -17,6 +17,9 @@ public sealed class ImpuestosController : ControllerBase
     public ImpuestosController(IImpuestosService service) => _service = service;
 
     // ── Constantes ────────────────────────────────────────────────────────
+    // Las constantes son configuración del sistema (Impuestos → Constantes, 4018); Datos SUNAT (4021) las lee. Antes bastaba el 42 y un
+    // administrador o un contador podían cambiarlas (A5 del CODIGO 123).
+    [Modulo(4018, 4021)]
     [HttpGet("constantes")]
     public async Task<ActionResult<ConstanteImpuestoDto>> ObtenerConstantes(CancellationToken ct)
     {
@@ -24,6 +27,7 @@ public sealed class ImpuestosController : ControllerBase
         return Ok(await _service.ObtenerConstantesAsync(empresaId, ct));
     }
 
+    [Modulo(4018)]
     [HttpPut("constantes")]
     public async Task<ActionResult<ConstanteImpuestoDto>> GuardarConstantes(
         [FromBody] ActualizarConstanteImpuestoDto dto, CancellationToken ct)

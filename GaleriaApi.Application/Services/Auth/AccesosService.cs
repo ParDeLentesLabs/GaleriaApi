@@ -1,7 +1,10 @@
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces.Auth;
 using GaleriaApi.Application.Interfaces.Security;
+using GaleriaApi.Domain.Entities.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using GaleriaApi.Domain.Services;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace GaleriaApi.Application.Services.Auth;
@@ -10,12 +13,20 @@ public sealed class AccesosService : IAccesosService
 {
     private static readonly HashSet<string> EstadosValidos = ["Activo", "Inactivo", "Eliminado"];
 
+    // Dar el rol SuperAdmin cuenta y compara: una sola persona a la vez para que dos pedidos no pasen el tope juntos.
+    private static readonly SemaphoreSlim CandadoSuperAdmin = new(1, 1);
+
     private readonly IRolRepository _rolRepository;
     private readonly IUsuarioRepository _usuarioRepository;
     private readonly IEmpresaRepository _empresaRepository;
     private readonly IModuloRepository _moduloRepository;
     private readonly IAuditoriaSeguridadRepository _auditoriaSeguridadRepository;
     private readonly IPasswordHasher _passwordHasher;
+    private readonly IControlAccesosRepository _control;
+    private readonly IBloqueoIngresoRepository _bloqueos;
+    private readonly IAvisoSeguridadRepository _avisos;
+    private readonly ISesionService _sesiones;
+    private readonly IConfiguration _configuration;
     private readonly ILogger<AccesosService> _logger;
 
     /// <summary>
@@ -32,6 +43,11 @@ public sealed class AccesosService : IAccesosService
         IModuloRepository moduloRepository,
         IAuditoriaSeguridadRepository auditoriaSeguridadRepository,
         IPasswordHasher passwordHasher,
+        IControlAccesosRepository control,
+        IBloqueoIngresoRepository bloqueos,
+        IAvisoSeguridadRepository avisos,
+        ISesionService sesiones,
+        IConfiguration configuration,
         ILogger<AccesosService> logger)
     {
         _rolRepository = rolRepository;
@@ -40,25 +56,22 @@ public sealed class AccesosService : IAccesosService
         _moduloRepository = moduloRepository;
         _auditoriaSeguridadRepository = auditoriaSeguridadRepository;
         _passwordHasher = passwordHasher;
+        _control = control;
+        _bloqueos = bloqueos;
+        _avisos = avisos;
+        _sesiones = sesiones;
+        _configuration = configuration;
         _logger = logger;
     }
+
+    // ── Roles y módulos (solo SuperAdmin) ──────────────────────────────────────────────────────────
 
     public async Task<ApiResponse<List<RolAccesoDto>>> ListarRolesAsync()
     {
         try
         {
             var roles = await _rolRepository.ListarAsync();
-            var data = roles.Select(x => new RolAccesoDto
-            {
-                RoleId = x.RoleId,
-                Name = x.Name,
-                Description = x.Description,
-                IsSystemRole = x.IsSystemRole,
-                Activo = x.Activo,
-                SoloLectura = x.SoloLectura,
-            }).ToList();
-
-            return ApiResponse<List<RolAccesoDto>>.SuccessResponse(data);
+            return ApiResponse<List<RolAccesoDto>>.SuccessResponse(roles.Select(MapRol).ToList());
         }
         catch (Exception ex)
         {
@@ -67,71 +80,36 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<List<UsuarioDto>>> ListarUsuariosAsync()
+    /// <summary>
+    /// Los roles que se pueden dar al crear o editar un usuario: los activos. Un administrador de galería no ve el de
+    /// SuperAdmin, porque no puede darlo.
+    /// </summary>
+    public async Task<ApiResponse<List<RolAccesoDto>>> ListarRolesAsignablesAsync(ActorAccesos actor)
     {
         try
         {
-            var usuarios = await _usuarioRepository.ListarAsync();
-
-            // Una sola consulta con todos los pares usuario-rol: antes se preguntaba
-            // usuario por usuario y la pantalla tardaba segundos en abrir.
-            var rolesPorUsuario = await _rolRepository.ListarRolesDeTodosAsync();
-
-            var resultado = usuarios.Select(usuario =>
-            {
-                var roles = rolesPorUsuario.TryGetValue(usuario.UsuarioId, out var r) ? r : [];
-                var isSuperAdminByRole = roles.Any(n => string.Equals(n, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
-                return new UsuarioDto
-                {
-                    UsuarioId = usuario.UsuarioId,
-                    Nombre = usuario.Nombre,
-                    Apellido = usuario.Apellido,
-                    Email = usuario.Email,
-                    NombreUsuario = usuario.NombreUsuario,
-                    ImagenPerfil = usuario.ImagenPerfil,
-                    Telefono = usuario.Telefono,
-                    Estado = usuario.Estado,
-                    IsSuperAdmin = usuario.IsSuperAdmin || isSuperAdminByRole,
-                    IsProtectedSystemUser = usuario.IsProtectedSystemUser,
-                    FechaCreacion = usuario.FechaCreacion,
-                    Roles = roles.ToList()
-                };
-            }).ToList();
-
-            return ApiResponse<List<UsuarioDto>>.SuccessResponse(resultado);
+            var roles = (await _rolRepository.ListarAsync())
+                .Where(r => r.Activo && (actor.EsSuperAdmin || !ReglasSuperAdmin.EsElRolSuperAdmin(r.Name)))
+                .Select(MapRol)
+                .ToList();
+            return ApiResponse<List<RolAccesoDto>>.SuccessResponse(roles);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error listando usuarios de accesos");
-            return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ErrorInesperado]);
+            _logger.LogError(ex, "Error listando roles asignables");
+            return ApiResponse<List<RolAccesoDto>>.ErrorResponse("Error listando roles", [ErrorInesperado]);
         }
     }
 
-    public async Task<ApiResponse<List<EmpresaDto>>> ListarEmpresasActivasAsync()
+    private static RolAccesoDto MapRol(Rol x) => new()
     {
-        try
-        {
-            var empresas = await _empresaRepository.ListarActivasAsync();
-            var data = empresas.Select(e => new EmpresaDto
-            {
-                EmpresaId = e.EmpresaId,
-                RazonSocial = e.RazonSocial,
-                NombreComercial = e.NombreComercial,
-                Ruc = e.Ruc,
-                Direccion = e.Direccion,
-                Telefono = e.Telefono,
-                Email = e.Email,
-                Logo = e.Logo
-            }).ToList();
-
-            return ApiResponse<List<EmpresaDto>>.SuccessResponse(data);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error listando empresas activas");
-            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando empresas", [ErrorInesperado]);
-        }
-    }
+        RoleId = x.RoleId,
+        Name = x.Name,
+        Description = x.Description,
+        IsSystemRole = x.IsSystemRole,
+        Activo = x.Activo,
+        SoloLectura = x.SoloLectura,
+    };
 
     public async Task<ApiResponse<List<ModuloAccesoDto>>> ListarModulosCatalogoAsync()
     {
@@ -169,7 +147,7 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<List<int>>.ErrorResponse("Rol no encontrado");
             }
 
-            if (string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
+            if (ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name))
             {
                 var catalogo = await _moduloRepository.ListarCatalogoAsync();
                 var todosLosModulos = catalogo.Select(x => x.ModuloId).Distinct().ToList();
@@ -186,17 +164,22 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<string>> ReemplazarModulosPorRolAsync(int rolId, IReadOnlyCollection<int> moduloIds, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> ReemplazarModulosPorRolAsync(int rolId, IReadOnlyCollection<int> moduloIds, ActorAccesos actor)
     {
         try
         {
+            if (!actor.EsSuperAdmin)
+            {
+                return ApiResponse<string>.SinAlcance("La matriz de módulos de los roles solo la cambia un SuperAdmin.");
+            }
+
             var rol = await _rolRepository.ObtenerPorIdAsync(rolId);
             if (rol is null)
             {
                 return ApiResponse<string>.ErrorResponse("Rol no encontrado");
             }
 
-            if (string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
+            if (ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name))
             {
                 return ApiResponse<string>.ErrorResponse("SuperAdmin tiene acceso global a todos los modulos y no puede limitarse");
             }
@@ -220,11 +203,15 @@ public sealed class AccesosService : IAccesosService
             await _moduloRepository.ReemplazarModulosPorRolAsync(rolId, ids);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.ROL.MODULOS.REEMPLAZAR",
                 "Rol",
                 rolId.ToString(),
                 $"ModuloIds=[{string.Join(',', ids)}]");
+
+            // Los módulos viajan en el token: quienes tienen este rol vuelven a ingresar para recibir los nuevos (S-11).
+            var afectados = await _control.ListarUsuarioIdsPorRolAsync(rolId);
+            await _sesiones.CerrarDeUsuariosAsync(afectados, MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Visibilidad de modulos actualizada para el rol");
         }
@@ -235,8 +222,89 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<UsuarioDto>> CrearUsuarioAsync(CrearUsuarioAccesoRequestDto request, int? actorUsuarioId = null)
+    // ── Usuarios ───────────────────────────────────────────────────────────────────────────────────
+
+    public async Task<ApiResponse<List<UsuarioDto>>> ListarUsuariosAsync(ActorAccesos actor)
     {
+        try
+        {
+            var usuarios = await _usuarioRepository.ListarAsync();
+
+            // Una sola consulta con todos los pares usuario-rol: antes se preguntaba
+            // usuario por usuario y la pantalla tardaba segundos en abrir.
+            var rolesPorUsuario = await _rolRepository.ListarRolesDeTodosAsync();
+            var seguridad = await _bloqueos.ListarAsync();
+            var ahora = DateTimeOffset.UtcNow;
+
+            IEnumerable<Usuario> visibles = usuarios;
+            if (!actor.EsSuperAdmin)
+            {
+                // Un administrador de galería ve a los usuarios de sus galerías, y a ningún SuperAdmin.
+                var galerias = await GaleriasDelActorAsync(actor);
+                var deSusGalerias = await _control.ListarUsuarioIdsDeGaleriasAsync(galerias);
+                var superAdmins = await _control.ListarIdsSuperAdminAsync();
+                visibles = usuarios.Where(u => deSusGalerias.Contains(u.UsuarioId) && !superAdmins.Contains(u.UsuarioId));
+            }
+
+            var resultado = visibles.Select(usuario =>
+            {
+                var roles = rolesPorUsuario.TryGetValue(usuario.UsuarioId, out var r) ? r : [];
+                var isSuperAdminByRole = roles.Any(ReglasSuperAdmin.EsElRolSuperAdmin);
+                seguridad.TryGetValue(usuario.UsuarioId, out var info);
+                var bloqueo = info?.Bloqueo ?? EstadoBloqueo.Limpio;
+                return new UsuarioDto
+                {
+                    UsuarioId = usuario.UsuarioId,
+                    Nombre = usuario.Nombre,
+                    Apellido = usuario.Apellido,
+                    Email = usuario.Email,
+                    NombreUsuario = usuario.NombreUsuario,
+                    ImagenPerfil = usuario.ImagenPerfil,
+                    Telefono = usuario.Telefono,
+                    Estado = usuario.Estado,
+                    IsSuperAdmin = usuario.IsSuperAdmin || isSuperAdminByRole,
+                    IsProtectedSystemUser = usuario.IsProtectedSystemUser,
+                    FechaCreacion = usuario.FechaCreacion,
+                    Roles = roles.ToList(),
+                    Bloqueada = bloqueo.CuentaBloqueada,
+                    BloqueadaHasta = ReglasBloqueoIngreso.EstaBloqueadaPorTiempo(bloqueo, ahora) ? bloqueo.BloqueadoHasta : null,
+                    UltimoIngresoUtc = info?.UltimoIngresoUtc,
+                };
+            }).ToList();
+
+            return ApiResponse<List<UsuarioDto>>.SuccessResponse(resultado);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando usuarios de accesos");
+            return ApiResponse<List<UsuarioDto>>.ErrorResponse("Error listando usuarios", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<List<EmpresaDto>>> ListarEmpresasActivasAsync(ActorAccesos actor)
+    {
+        try
+        {
+            var empresas = await _empresaRepository.ListarActivasAsync();
+            if (!actor.EsSuperAdmin)
+            {
+                // Un administrador de galería solo puede dar las galerías que él tiene.
+                var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
+                empresas = empresas.Where(e => propias.Contains(e.EmpresaId)).ToList();
+            }
+
+            return ApiResponse<List<EmpresaDto>>.SuccessResponse(empresas.Select(MapEmpresa).ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando empresas activas");
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("Error listando empresas", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<UsuarioDto>> CrearUsuarioAsync(CrearUsuarioAccesoRequestDto request, ActorAccesos actor)
+    {
+        var tomoElCandado = false;
         try
         {
             var email = request.Email.Trim();
@@ -263,7 +331,31 @@ public sealed class AccesosService : IAccesosService
                 .Distinct()
                 .ToList();
 
-            var isSuperAdminRole = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+            var isSuperAdminRole = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
+
+            // F-03: el rol SuperAdmin solo lo da un SuperAdmin, y hay un máximo de cuentas.
+            if (isSuperAdminRole)
+            {
+                if (!actor.EsSuperAdmin)
+                {
+                    return ApiResponse<UsuarioDto>.SinAlcance("Solo un SuperAdmin puede crear a otro SuperAdmin.");
+                }
+
+                await CandadoSuperAdmin.WaitAsync();
+                tomoElCandado = true;
+                var motivo = await MotivoParaNoDarSuperAdminAsync(email, yaTieneElRol: false);
+                if (motivo is not null) return ApiResponse<UsuarioDto>.ErrorResponse(motivo);
+            }
+
+            if (!actor.EsSuperAdmin)
+            {
+                var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
+                if (empresaIds.Any(id => !propias.Contains(id)))
+                {
+                    return ApiResponse<UsuarioDto>.SinAlcance("Solo puede asignar galerías suyas.");
+                }
+            }
+
             if (!isSuperAdminRole)
             {
                 if (empresaIds.Count == 0)
@@ -315,7 +407,7 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.CREAR",
                 "Usuario",
                 usuarioId.ToString(),
@@ -347,10 +439,15 @@ public sealed class AccesosService : IAccesosService
             _logger.LogError(ex, "Error creando usuario desde modulo de accesos");
             return ApiResponse<UsuarioDto>.ErrorResponse("Error creando usuario", [ErrorInesperado]);
         }
+        finally
+        {
+            if (tomoElCandado) CandadoSuperAdmin.Release();
+        }
     }
 
-    public async Task<ApiResponse<string>> AsignarRolAUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> AsignarRolAUsuarioAsync(int usuarioId, int rolId, ActorAccesos actor)
     {
+        var tomoElCandado = false;
         try
         {
             // Un rol archivado no se le pone a nadie mas: son los heredados que quedaron
@@ -374,19 +471,42 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Rol no encontrado");
             }
 
-            if (usuario.IsProtectedSystemUser && !string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase))
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
+            var esRolSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
+
+            if (usuario.IsProtectedSystemUser && !esRolSuperAdmin)
             {
                 return ApiResponse<string>.ErrorResponse("El usuario protegido solo puede mantener rol SuperAdmin");
+            }
+
+            // F-03: el rol SuperAdmin solo lo da un SuperAdmin, a quien figura en la lista autorizada y mientras haya lugar.
+            if (esRolSuperAdmin)
+            {
+                if (!actor.EsSuperAdmin)
+                {
+                    return ApiResponse<string>.SinAlcance("Solo un SuperAdmin puede dar el rol SuperAdmin.");
+                }
+
+                await CandadoSuperAdmin.WaitAsync();
+                tomoElCandado = true;
+                var yaLoTiene = (await _rolRepository.ListarPorUsuarioAsync(usuarioId)).Any(r => r.RoleId == rolId);
+                var motivo = await MotivoParaNoDarSuperAdminAsync(usuario.Email, yaLoTiene || usuario.IsSuperAdmin);
+                if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
             }
 
             await _rolRepository.AsignarRolAUsuarioAsync(usuarioId, rolId);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.ROL.ASIGNAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"RolId={rolId}");
+
+            // Los roles viajan en el token: vuelve a ingresar para recibir los nuevos permisos.
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Rol asignado correctamente");
         }
@@ -395,9 +515,13 @@ public sealed class AccesosService : IAccesosService
             _logger.LogError(ex, "Error asignando rol a usuario {UsuarioId}", usuarioId);
             return ApiResponse<string>.ErrorResponse("Error asignando rol", [ErrorInesperado]);
         }
+        finally
+        {
+            if (tomoElCandado) CandadoSuperAdmin.Release();
+        }
     }
 
-    public async Task<ApiResponse<string>> RevocarRolDeUsuarioAsync(int usuarioId, int rolId, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> RevocarRolDeUsuarioAsync(int usuarioId, int rolId, ActorAccesos actor)
     {
         try
         {
@@ -413,6 +537,9 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Rol no encontrado");
             }
 
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
             var rolesActuales = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
             var roleExists = rolesActuales.Any(r => r.RoleId == rolId);
             if (!roleExists)
@@ -420,10 +547,21 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("El usuario no tiene asignado ese rol");
             }
 
-            var esSuperAdmin = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+            var esSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
             if (usuario.IsProtectedSystemUser && esSuperAdmin)
             {
                 return ApiResponse<string>.ErrorResponse("No se puede revocar rol SuperAdmin a un usuario protegido");
+            }
+
+            if (esSuperAdmin)
+            {
+                if (actor.UsuarioId == usuarioId)
+                {
+                    return ApiResponse<string>.ErrorResponse("No puede quitarse a sí mismo el rol SuperAdmin: lo hace otro SuperAdmin.");
+                }
+
+                var motivo = await MotivoParaNoQuedarSinSuperAdminAsync(usuario);
+                if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
             }
 
             var ok = await _rolRepository.RevocarRolDeUsuarioAsync(usuarioId, rolId);
@@ -433,11 +571,13 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.ROL.REVOCAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"RolId={rolId}");
+
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Rol revocado correctamente");
         }
@@ -448,8 +588,9 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<string>> ActualizarEstadoUsuarioAsync(int usuarioId, string estado, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> ActualizarEstadoUsuarioAsync(int usuarioId, string estado, ActorAccesos actor)
     {
+        var tomoElCandado = false;
         try
         {
             if (!EstadosValidos.Contains(estado))
@@ -463,9 +604,38 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
             }
 
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
             if (usuario.IsProtectedSystemUser && !string.Equals(estado, "Activo", StringComparison.OrdinalIgnoreCase))
             {
                 return ApiResponse<string>.ErrorResponse("No se puede desactivar/eliminar el usuario protegido");
+            }
+
+            var esSuperAdmin = await EsSuperAdminAsync(usuario);
+            var seDaDeBaja = !string.Equals(estado, "Activo", StringComparison.OrdinalIgnoreCase);
+            if (esSuperAdmin)
+            {
+                if (actor.UsuarioId == usuarioId && !string.Equals(estado, usuario.Estado, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ApiResponse<string>.ErrorResponse("No puede cambiar su propio estado: lo hace otro SuperAdmin.");
+                }
+
+                if (seDaDeBaja)
+                {
+                    var motivo = await MotivoParaNoQuedarSinSuperAdminAsync(usuario);
+                    if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
+                }
+
+                // Un SuperAdmin eliminado no cuenta para el tope: volver a activarlo lo vuelve a contar.
+                if (string.Equals(usuario.Estado, "Eliminado", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(estado, "Eliminado", StringComparison.OrdinalIgnoreCase))
+                {
+                    await CandadoSuperAdmin.WaitAsync();
+                    tomoElCandado = true;
+                    var motivo = await MotivoParaNoDarSuperAdminAsync(usuario.Email, yaTieneElRol: false);
+                    if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
+                }
             }
 
             var actualizado = await _usuarioRepository.ActualizarEstadoAsync(usuarioId, estado);
@@ -475,11 +645,16 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.ESTADO.ACTUALIZAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"Estado={estado}");
+
+            if (seDaDeBaja)
+            {
+                await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Estado, actor.SesionId);
+            }
 
             return ApiResponse<string>.SuccessResponse("OK", "Estado actualizado correctamente");
         }
@@ -487,6 +662,10 @@ public sealed class AccesosService : IAccesosService
         {
             _logger.LogError(ex, "Error actualizando estado para usuario {UsuarioId}", usuarioId);
             return ApiResponse<string>.ErrorResponse("Error actualizando estado", [ErrorInesperado]);
+        }
+        finally
+        {
+            if (tomoElCandado) CandadoSuperAdmin.Release();
         }
     }
 
@@ -496,7 +675,7 @@ public sealed class AccesosService : IAccesosService
     /// historial de esa persona.
     /// </summary>
     public async Task<ApiResponse<UsuarioDto>> ActualizarUsuarioAsync(
-        int usuarioId, ActualizarUsuarioRequestDto request, int? actorUsuarioId = null)
+        int usuarioId, ActualizarUsuarioRequestDto request, ActorAccesos actor)
     {
         try
         {
@@ -505,6 +684,9 @@ public sealed class AccesosService : IAccesosService
             {
                 return ApiResponse<UsuarioDto>.ErrorResponse("Usuario no encontrado");
             }
+
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<UsuarioDto>.SinAlcance(alcance);
 
             var email = request.Email.Trim();
             var emailNormalizado = email.ToUpperInvariant();
@@ -517,6 +699,17 @@ public sealed class AccesosService : IAccesosService
             // El correo es con lo que se inicia sesion: cambiarlo se audita aparte.
             var cambioCorreo = !string.Equals(usuario.Email, email, StringComparison.OrdinalIgnoreCase);
 
+            // Cambiar el correo de un SuperAdmin por uno fuera de la lista autorizada lo dejaría fuera de las reglas de F-03.
+            if (cambioCorreo && await EsSuperAdminAsync(usuario))
+            {
+                var permitidos = CorreosSuperAdminPermitidos();
+                if (permitidos.Count > 0 && !permitidos.Contains(email, StringComparer.OrdinalIgnoreCase))
+                {
+                    return ApiResponse<UsuarioDto>.ErrorResponse(
+                        "Ese correo no está en la lista de SuperAdmin autorizados del servidor.");
+                }
+            }
+
             await _usuarioRepository.ActualizarAsync(
                 usuarioId,
                 request.Nombre.Trim(),
@@ -527,7 +720,7 @@ public sealed class AccesosService : IAccesosService
                 usuario.Estado);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.ACTUALIZAR",
                 "Usuario",
                 usuarioId.ToString(),
@@ -556,11 +749,12 @@ public sealed class AccesosService : IAccesosService
     }
 
     /// <summary>
-    /// Restablecimiento por el administrador supremo. Si no llega una clave se genera
-    /// una temporal y se devuelve una unica vez, para entregarsela a la persona.
+    /// La clave de un usuario la pone y la cambia solo la administración: nadie se la cambia a sí mismo (M-10 y S-19). Si
+    /// no llega una clave se genera una temporal y se devuelve una única vez, para entregársela a la persona en privado.
+    /// Cierra las sesiones abiertas de esa persona.
     /// </summary>
     public async Task<ApiResponse<PasswordRestablecidaDto>> RestablecerPasswordAsync(
-        int usuarioId, string? password, int? actorUsuarioId = null)
+        int usuarioId, string? password, ActorAccesos actor)
     {
         try
         {
@@ -569,6 +763,9 @@ public sealed class AccesosService : IAccesosService
             {
                 return ApiResponse<PasswordRestablecidaDto>.ErrorResponse("Usuario no encontrado");
             }
+
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<PasswordRestablecidaDto>.SinAlcance(alcance);
 
             var generada = string.IsNullOrWhiteSpace(password);
             var clave = generada ? GenerarPasswordTemporal() : password!.Trim();
@@ -586,11 +783,14 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.PASSWORD.RESTABLECER",
                 "Usuario",
                 usuarioId.ToString(),
                 generada ? "Clave temporal generada por el sistema" : "Clave definida por el administrador");
+
+            // Con la clave nueva, las sesiones abiertas con la anterior terminan (S-11).
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Clave, actor.SesionId);
 
             return ApiResponse<PasswordRestablecidaDto>.SuccessResponse(new PasswordRestablecidaDto
             {
@@ -598,8 +798,8 @@ public sealed class AccesosService : IAccesosService
                 Email = usuario.Email ?? string.Empty,
                 PasswordTemporal = generada ? clave : null,
             }, generada
-                ? "Contraseña temporal generada. Entréguesela a la persona; solo se muestra una vez."
-                : "Contraseña restablecida correctamente.");
+                ? "Contraseña temporal generada. Entréguesela a la persona en privado; solo se muestra una vez."
+                : "Contraseña restablecida correctamente. Entréguesela a la persona en privado.");
         }
         catch (Exception ex)
         {
@@ -624,7 +824,9 @@ public sealed class AccesosService : IAccesosService
         return $"{Tomar(letras, 2)}{Tomar(minusculas, 5)}{Tomar(digitos, 3)}!";
     }
 
-    public async Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId)
+    // ── Galerías de un usuario ─────────────────────────────────────────────────────────────────────
+
+    public async Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId, ActorAccesos actor)
     {
         try
         {
@@ -634,7 +836,10 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<List<EmpresaDto>>.ErrorResponse("Usuario no encontrado");
             }
 
-            List<Domain.Entities.Auth.Empresa> empresas;
+            var alcance = await ValidarAlcanceAsync(actor, usuario, permitirAUnoMismo: true);
+            if (alcance is not null) return ApiResponse<List<EmpresaDto>>.SinAlcance(alcance);
+
+            List<Empresa> empresas;
             if (usuario.IsSuperAdmin)
             {
                 empresas = await _empresaRepository.ListarActivasAsync();
@@ -644,19 +849,13 @@ public sealed class AccesosService : IAccesosService
                 empresas = await _empresaRepository.ListarPorUsuarioAsync(usuarioId);
             }
 
-            var dto = empresas.Select(e => new EmpresaDto
+            if (!actor.EsSuperAdmin)
             {
-                EmpresaId = e.EmpresaId,
-                RazonSocial = e.RazonSocial,
-                NombreComercial = e.NombreComercial,
-                Ruc = e.Ruc,
-                Direccion = e.Direccion,
-                Telefono = e.Telefono,
-                Email = e.Email,
-                Logo = e.Logo
-            }).ToList();
+                var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
+                empresas = empresas.Where(e => propias.Contains(e.EmpresaId)).ToList();
+            }
 
-            return ApiResponse<List<EmpresaDto>>.SuccessResponse(dto);
+            return ApiResponse<List<EmpresaDto>>.SuccessResponse(empresas.Select(MapEmpresa).ToList());
         }
         catch (Exception ex)
         {
@@ -665,7 +864,7 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, ActorAccesos actor)
     {
         try
         {
@@ -674,6 +873,9 @@ public sealed class AccesosService : IAccesosService
             {
                 return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
             }
+
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
 
             if (usuario.IsSuperAdmin)
             {
@@ -690,14 +892,29 @@ public sealed class AccesosService : IAccesosService
                 }
             }
 
+            if (!actor.EsSuperAdmin)
+            {
+                // Un administrador de galería solo da y quita las suyas: las demás galerías de esa persona se conservan.
+                var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
+                if (ids.Any(id => !propias.Contains(id)))
+                {
+                    return ApiResponse<string>.SinAlcance("Solo puede asignar galerías suyas.");
+                }
+
+                var actuales = (await _empresaRepository.ListarPorUsuarioAsync(usuarioId)).Select(e => e.EmpresaId);
+                ids = actuales.Where(id => !propias.Contains(id)).Concat(ids).Distinct().ToList();
+            }
+
             await _empresaRepository.ReemplazarEmpresasDeUsuarioAsync(usuarioId, ids);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.GALERIAS.REEMPLAZAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"EmpresaIds=[{string.Join(',', ids)}]");
+
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Galerias actualizadas correctamente");
         }
@@ -708,7 +925,7 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, ActorAccesos actor)
     {
         try
         {
@@ -718,9 +935,17 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
             }
 
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
             if (usuario.IsSuperAdmin)
             {
                 return ApiResponse<string>.ErrorResponse("No se deben administrar galerias manualmente para SuperAdmin");
+            }
+
+            if (!actor.EsSuperAdmin && !(await GaleriasDelActorAsync(actor)).Contains(empresaId))
+            {
+                return ApiResponse<string>.SinAlcance("Solo puede asignar galerías suyas.");
             }
 
             var empresa = await _empresaRepository.ObtenerPorIdAsync(empresaId);
@@ -736,11 +961,13 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.GALERIA.ASIGNAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"EmpresaId={empresaId}");
+
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Galeria asignada correctamente");
         }
@@ -751,7 +978,7 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
-    public async Task<ApiResponse<string>> RevocarGaleriaDeUsuarioAsync(int usuarioId, int empresaId, int? actorUsuarioId = null)
+    public async Task<ApiResponse<string>> RevocarGaleriaDeUsuarioAsync(int usuarioId, int empresaId, ActorAccesos actor)
     {
         try
         {
@@ -761,9 +988,17 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
             }
 
+            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
             if (usuario.IsSuperAdmin)
             {
                 return ApiResponse<string>.ErrorResponse("No se deben administrar galerias manualmente para SuperAdmin");
+            }
+
+            if (!actor.EsSuperAdmin && !(await GaleriasDelActorAsync(actor)).Contains(empresaId))
+            {
+                return ApiResponse<string>.SinAlcance("Solo puede quitar galerías suyas.");
             }
 
             var ok = await _empresaRepository.RevocarUsuarioDeEmpresaAsync(usuarioId, empresaId);
@@ -773,11 +1008,13 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
-                actorUsuarioId,
+                actor.UsuarioId,
                 "ACCESOS.USUARIO.GALERIA.REVOCAR",
                 "Usuario",
                 usuarioId.ToString(),
                 $"EmpresaId={empresaId}");
+
+            await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
             return ApiResponse<string>.SuccessResponse("OK", "Galeria revocada correctamente");
         }
@@ -787,6 +1024,243 @@ public sealed class AccesosService : IAccesosService
             return ApiResponse<string>.ErrorResponse("Error revocando galeria", [ErrorInesperado]);
         }
     }
+
+    // ── Sesiones y cuentas bloqueadas ──────────────────────────────────────────────────────────────
+
+    public async Task<ApiResponse<string>> CerrarSesionesDeUsuarioAsync(int usuarioId, ActorAccesos actor)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null)
+            {
+                return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
+            }
+
+            // Un SuperAdmin puede cerrarse sus otras sesiones; un administrador de galería, solo las de su gente.
+            var alcance = await ValidarAlcanceAsync(actor, usuario, permitirAUnoMismo: actor.EsSuperAdmin);
+            if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
+
+            var cerradas = await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Administrador, actor.SesionId);
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actor.UsuarioId,
+                "ACCESOS.USUARIO.SESIONES.CERRAR",
+                "Usuario",
+                usuarioId.ToString(),
+                $"Sesiones cerradas: {cerradas}");
+
+            return ApiResponse<string>.SuccessResponse("OK",
+                cerradas == 0 ? "No tenía sesiones abiertas." : $"Se cerró {(cerradas == 1 ? "1 sesión" : $"{cerradas} sesiones")}.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error cerrando las sesiones del usuario {UsuarioId}", usuarioId);
+            return ApiResponse<string>.ErrorResponse("Error cerrando sesiones", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<string>> DesbloquearUsuarioAsync(int usuarioId, ActorAccesos actor)
+    {
+        try
+        {
+            if (!actor.EsSuperAdmin)
+            {
+                return ApiResponse<string>.SinAlcance("Las cuentas bloqueadas las desbloquea un SuperAdmin.");
+            }
+
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null)
+            {
+                return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
+            }
+
+            var reiniciada = await _bloqueos.ReiniciarAsync(usuarioId);
+            await _avisos.AtenderDeUsuarioAsync(usuarioId, AvisoSeguridad.TipoCuentaBloqueada, actor.UsuarioId);
+
+            if (!reiniciada)
+            {
+                return ApiResponse<string>.SuccessResponse("OK", "La cuenta no estaba bloqueada.");
+            }
+
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actor.UsuarioId,
+                "ACCESOS.USUARIO.DESBLOQUEAR",
+                "Usuario",
+                usuarioId.ToString(),
+                $"Cuenta desbloqueada: {usuario.Email}");
+
+            return ApiResponse<string>.SuccessResponse("OK", "Cuenta desbloqueada: ya puede ingresar con su clave.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error desbloqueando al usuario {UsuarioId}", usuarioId);
+            return ApiResponse<string>.ErrorResponse("Error desbloqueando la cuenta", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<List<AvisoSeguridadDto>>> ListarAvisosAsync()
+    {
+        try
+        {
+            var avisos = await _avisos.ListarPendientesAsync(50);
+            return ApiResponse<List<AvisoSeguridadDto>>.SuccessResponse(avisos.Select(a => new AvisoSeguridadDto
+            {
+                AvisoSeguridadId = a.AvisoSeguridadId,
+                Tipo = a.Tipo,
+                UsuarioId = a.UsuarioId,
+                Titulo = a.Titulo,
+                Detalle = a.Detalle,
+                FechaUtc = a.FechaUtc,
+            }).ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando los avisos de seguridad");
+            return ApiResponse<List<AvisoSeguridadDto>>.ErrorResponse("Error listando avisos", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<string>> AtenderAvisoAsync(int avisoId, ActorAccesos actor)
+    {
+        try
+        {
+            var ok = await _avisos.AtenderAsync(avisoId, actor.UsuarioId);
+            return ok
+                ? ApiResponse<string>.SuccessResponse("OK", "Aviso atendido.")
+                : ApiResponse<string>.ErrorResponse("El aviso no existe o ya estaba atendido.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error atendiendo el aviso {AvisoId}", avisoId);
+            return ApiResponse<string>.ErrorResponse("Error atendiendo el aviso", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<List<SesionActivaDto>>> ListarSesionesAsync()
+    {
+        try
+        {
+            var sesiones = await _sesiones.ListarActivasAsync();
+            return ApiResponse<List<SesionActivaDto>>.SuccessResponse(sesiones.Select(s => new SesionActivaDto
+            {
+                SesionId = s.Sesion.SesionId,
+                UsuarioId = s.Sesion.UsuarioId,
+                Email = s.Email,
+                Nombre = s.Nombre,
+                Galeria = s.Galeria,
+                InicioUtc = s.Sesion.InicioUtc,
+                UltimaActividadUtc = s.Sesion.UltimaActividadUtc,
+                ExpiraEnUtc = s.Sesion.ExpiraEnUtc,
+                Ip = s.Sesion.Ip,
+                Navegador = s.Sesion.Navegador,
+            }).ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando las sesiones abiertas");
+            return ApiResponse<List<SesionActivaDto>>.ErrorResponse("Error listando sesiones", [ErrorInesperado]);
+        }
+    }
+
+    public async Task<ApiResponse<string>> CerrarSesionAsync(Guid sesionId, ActorAccesos actor)
+    {
+        try
+        {
+            if (!actor.EsSuperAdmin)
+            {
+                return ApiResponse<string>.SinAlcance("Las sesiones abiertas las cierra un SuperAdmin.");
+            }
+
+            await _sesiones.CerrarAsync(sesionId, MotivosCierreSesion.Administrador);
+            await _auditoriaSeguridadRepository.RegistrarAsync(
+                actor.UsuarioId, "ACCESOS.SESION.CERRAR", "Sesion", sesionId.ToString(), null);
+            return ApiResponse<string>.SuccessResponse("OK", "Sesión cerrada.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error cerrando la sesión {SesionId}", sesionId);
+            return ApiResponse<string>.ErrorResponse("Error cerrando la sesión", [ErrorInesperado]);
+        }
+    }
+
+    // ── Reglas de alcance y de SuperAdmin ──────────────────────────────────────────────────────────
+
+    private async Task<List<int>> GaleriasDelActorAsync(ActorAccesos actor)
+    {
+        if (actor.UsuarioId is null) return [];
+        return (await _empresaRepository.ListarPorUsuarioAsync(actor.UsuarioId.Value)).Select(e => e.EmpresaId).ToList();
+    }
+
+    private async Task<bool> EsSuperAdminAsync(Usuario usuario)
+    {
+        if (usuario.IsSuperAdmin) return true;
+        return (await _rolRepository.ListarPorUsuarioAsync(usuario.UsuarioId)).Any(r => ReglasSuperAdmin.EsElRolSuperAdmin(r.Name));
+    }
+
+    /// <summary>
+    /// null si <paramref name="actor"/> puede cambiar a ese usuario. Un SuperAdmin puede con todos; un administrador de
+    /// galería solo con los de sus galerías, y nunca con un SuperAdmin ni con él mismo (eso lo hace un SuperAdmin).
+    /// </summary>
+    private async Task<string?> ValidarAlcanceAsync(ActorAccesos actor, Usuario destino, bool permitirAUnoMismo = false)
+    {
+        if (actor.EsSuperAdmin) return null;
+        if (actor.UsuarioId is null) return "No se pudo saber quién hace el cambio.";
+        if (await EsSuperAdminAsync(destino)) return "Un SuperAdmin solo lo administra otro SuperAdmin.";
+        if (actor.UsuarioId == destino.UsuarioId)
+        {
+            return permitirAUnoMismo ? null : "No puede cambiar su propio usuario: pídaselo a un SuperAdmin.";
+        }
+
+        var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
+        var delDestino = await _empresaRepository.ListarPorUsuarioAsync(destino.UsuarioId);
+        return delDestino.Any(e => propias.Contains(e.EmpresaId))
+            ? null
+            : "Ese usuario no pertenece a ninguna de sus galerías.";
+    }
+
+    // La lista va como arreglo en appsettings.json o, en el servidor, en una sola variable de entorno
+    // (Seguridad__SuperAdminsPermitidos) con los correos separados por coma o punto y coma.
+    private IReadOnlyCollection<string> CorreosSuperAdminPermitidos()
+    {
+        var lista = _configuration.GetSection("Seguridad:SuperAdminsPermitidos");
+        return lista.GetChildren()
+            .Select(c => c.Value)
+            .Append(lista.Value)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .SelectMany(v => v!.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .ToList();
+    }
+
+    private async Task<string?> MotivoParaNoDarSuperAdminAsync(string? correo, bool yaTieneElRol)
+    {
+        var actuales = await _control.ContarSuperAdminsAsync(soloActivas: false);
+        return ReglasSuperAdmin.MotivoParaNoDarElRol(correo, yaTieneElRol, actuales, CorreosSuperAdminPermitidos());
+    }
+
+    /// <summary>Siempre tiene que quedar al menos un SuperAdmin activo: quien lo sería si no se hace este cambio no puede irse.</summary>
+    private async Task<string?> MotivoParaNoQuedarSinSuperAdminAsync(Usuario destino)
+    {
+        var esActivo = string.Equals(destino.Estado?.Trim(), "Activo", StringComparison.OrdinalIgnoreCase);
+        if (!esActivo) return null;
+
+        var activos = await _control.ContarSuperAdminsAsync(soloActivas: true);
+        return activos <= 1 ? "Tiene que quedar al menos un SuperAdmin activo." : null;
+    }
+
+    private static EmpresaDto MapEmpresa(Empresa e) => new()
+    {
+        EmpresaId = e.EmpresaId,
+        RazonSocial = e.RazonSocial,
+        NombreComercial = e.NombreComercial,
+        Ruc = e.Ruc,
+        Direccion = e.Direccion,
+        Telefono = e.Telefono,
+        Email = e.Email,
+        Logo = e.Logo
+    };
+
+    // ── Matriz y auditoría (solo SuperAdmin) ───────────────────────────────────────────────────────
 
     public async Task<ApiResponse<List<RolMatrizDto>>> ObtenerMatrizModulosAsync()
     {
@@ -800,7 +1274,7 @@ public sealed class AccesosService : IAccesosService
 
             var resultado = roles.Select(rol =>
             {
-                var esSuperAdmin = string.Equals(rol.Name, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+                var esSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
                 var moduloIds = esSuperAdmin
                     ? todosIds
                     : (porRol.TryGetValue(rol.RoleId, out var ids) ? ids.Distinct().ToList() : []);

@@ -19,8 +19,17 @@ public interface IPadronRepository
     Task<AltaContrato> CrearAsync(int empresaId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarAsync(int empresaId, int padronId, PadronSaveModel model, CancellationToken cancellationToken = default);
     Task<bool> ActualizarPagoMensualPorTiendaIdAsync(int empresaId, int tiendaId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
-    Task<bool> ActualizarPagoMensualPorPadronIdAsync(int empresaId, int padronId, decimal? pagoMensual, string? moneda, CancellationToken cancellationToken = default);
-    Task<bool> EliminarAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Lo que pasaría si se anula el contrato: cuotas y cargos que se quitarían, cobros que lo impiden y qué queda de la
+    /// tienda (N-01). Null si el contrato no existe.
+    /// </summary>
+    Task<ResumenAnulacionContrato?> ObtenerResumenAnulacionAsync(int empresaId, int padronId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Anula el contrato en un solo paso, con su registro (quién, cuándo y por qué). Null si no existe.
+    /// </summary>
+    /// <exception cref="ContratoNoAnulableException">Tiene cobros, pagos a cuenta o descuentos, o ya está anulado.</exception>
+    Task<AnulacionRealizada?> AnularAsync(int empresaId, int padronId, string motivo, string? usuario, CancellationToken cancellationToken = default);
     /// <summary>Renueva el contrato: el nuevo queda ACTUAL y el anterior VENCIDO. Null si el contrato no existe.</summary>
     Task<RenovacionRealizada?> RenovarAsync(int empresaId, int padronId, RenovacionSolicitud solicitud, CancellationToken cancellationToken = default);
 

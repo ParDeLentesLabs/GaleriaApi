@@ -126,6 +126,8 @@ public sealed class RolesSeeder : BaseRepository
             await SembrarMatrizAsync(cn, "Lector", ModulosDeSistema, cancellationToken, excluir: true);
             await SembrarMatrizAsync(cn, "Cobranzas", ModulosCobranzas, cancellationToken);
             await SembrarMatrizAsync(cn, "Contabilidad", ModulosContabilidad, cancellationToken);
+
+            await SembrarModuloHistorialAsync(cn, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -133,6 +135,29 @@ public sealed class RolesSeeder : BaseRepository
             _logger.LogError(ex, "No se pudieron sembrar los roles operativos.");
         }
     }
+
+    /// <summary>
+    /// El modulo «Historial» (historial de un cliente o de una tienda): raiz directa del menu, con el mismo Id en todas las
+    /// bases porque el controlador lo pide por Id (5013 Tiendas y 5014 Contratos son sus vecinos). Se crea una sola vez y,
+    /// con el, se reparte a los roles que ya ven el padron (modulo 13); desde entonces manda la pantalla de Accesos: si un
+    /// rol lo pierde, no se le vuelve a dar.
+    ///
+    /// Equivale a Database/migrations/038_modulo_historial.sql. Cualquier cambio va en los dos sitios.
+    /// </summary>
+    private static Task SembrarModuloHistorialAsync(SqlConnection cn, CancellationToken ct) => EjecutarAsync(cn, """
+        IF NOT EXISTS (SELECT 1 FROM dbo.Modulos WHERE ModuloId = 5016 OR Url = N'/historial')
+        BEGIN
+            SET IDENTITY_INSERT dbo.Modulos ON;
+            INSERT INTO dbo.Modulos (ModuloId, Nombre, ParentModuloId, Url, Icono, Orden, IsClickable, Habilitado)
+            VALUES (5016, N'Historial', NULL, N'/historial', N'bi-clock-history', 5, 1, 1);
+            SET IDENTITY_INSERT dbo.Modulos OFF;
+
+            INSERT INTO dbo.RoleModulos (RoleId, ModuloId, PermiteVer, FechaAsignacion)
+            SELECT DISTINCT rm.RoleId, 5016, 1, SYSUTCDATETIME()
+            FROM dbo.RoleModulos rm
+            WHERE rm.ModuloId = 13;
+        END
+        """, ct);
 
     /// <summary>
     /// Rellena la matriz de un rol solo si esta vacia. <paramref name="modulos"/> nulo

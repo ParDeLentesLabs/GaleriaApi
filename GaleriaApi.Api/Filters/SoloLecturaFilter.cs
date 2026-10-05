@@ -1,3 +1,4 @@
+using GaleriaApi.Api.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
@@ -20,7 +21,8 @@ public sealed class SoloLecturaFilter : IAsyncAuthorizationFilter
 
         if (VerbosDeLectura.Contains(request.Method, StringComparer.OrdinalIgnoreCase)
             || !context.HttpContext.User.HasClaim("solo_lectura", "true")
-            || EsRutaDeAutenticacion(request.Path))
+            || EsRutaDeAutenticacion(request.Path)
+            || EsConsultaPorPost(context))
         {
             return Task.CompletedTask;
         }
@@ -35,6 +37,10 @@ public sealed class SoloLecturaFilter : IAsyncAuthorizationFilter
         };
         return Task.CompletedTask;
     }
+
+    /// <summary>Un POST marcado como de solo consulta (B-49 del CODIGO 123: la vista previa del memorándum).</summary>
+    private static bool EsConsultaPorPost(AuthorizationFilterContext context) =>
+        context.ActionDescriptor.EndpointMetadata?.OfType<ConsultaPorPostAttribute>().Any() == true;
 
     /// <summary>Login, elegir galeria y cerrar sesion son POST y tienen que funcionar igual.</summary>
     private static bool EsRutaDeAutenticacion(PathString path) =>

@@ -10,10 +10,9 @@ namespace GaleriaApi.Api.Controllers;
 [ApiController]
 [Route("api/situacion-actual")]
 [Authorize(Policy = "AccessToken")]
-// Saldos de cada contrato, calculados al consultarlos: base de la Situación Actual, de Cobranzas
-// y del memorándum.
-[LecturaLibre]
-[Modulo(13)]
+// Saldos de cada contrato, calculados al consultarlos: base de la Situación Actual (13), de Cobranzas (30), de la Anulación de
+// Recibos (34) y del historial de Contratos (5014). Llevan nombres y deuda de inquilinos: ningún otro rol los lee (F-05).
+[Modulo(13, 30, 34, 5014)]
 public sealed class SituacionActualController : ControllerBase
 {
     private readonly ISituacionActualService _situacionService;

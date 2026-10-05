@@ -27,6 +27,7 @@ public static class DependencyInjection
         services.AddScoped<ISituacionActualRepository, SituacionActualRepository>();
         services.AddScoped<ICobranzaRepository, CobranzaRepository>();
         services.AddScoped<IPadronRepository, PadronRepository>();
+        services.AddScoped<IHistorialRepository, HistorialRepository>();
         services.AddScoped<IMemorandumRepository, MemorandumRepository>();
         services.AddScoped<IRecibosMantenimientoRepository, RecibosMantenimientoRepository>();
         services.AddScoped<IUsuarioRepository, UsuarioRepository>();
@@ -34,6 +35,10 @@ public static class DependencyInjection
         services.AddScoped<IModuloRepository, ModuloRepository>();
         services.AddScoped<IEmpresaRepository, EmpresaRepository>();
         services.AddScoped<IAuditoriaSeguridadRepository, AuditoriaSeguridadRepository>();
+        services.AddScoped<IBloqueoIngresoRepository, BloqueoIngresoRepository>();
+        services.AddScoped<ISesionUsuarioRepository, SesionUsuarioRepository>();
+        services.AddScoped<IAvisoSeguridadRepository, AvisoSeguridadRepository>();
+        services.AddScoped<IControlAccesosRepository, ControlAccesosRepository>();
         services.AddScoped<IInquilinoRepository, InquilinoRepository>();
         services.AddScoped<IGastoMantenimientoRepository, GastoMantenimientoRepository>();
         services.AddScoped<IArbitrioRepository, ArbitrioRepository>();

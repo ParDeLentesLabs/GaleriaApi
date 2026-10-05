@@ -44,10 +44,23 @@ public sealed class ModuloLecturaLibreTests
         Assert.Null(await Autorizar(typeof(PadronController), nameof(PadronController.GetAmpliaciones), "GET", "13"));
     }
 
-    [Fact]
-    public async Task LaLecturaLibreDelPadron_SigueAbiertaParaLoDemas()
+    [Theory]
+    [InlineData("31")]   // Egreso de Caja (Contabilidad lo usa para elegir tienda)
+    [InlineData("40")]   // Ocupación
+    [InlineData("25")]   // Deuda de Alquiler
+    [InlineData("30")]   // Cobranzas
+    [InlineData("33")]   // Cuenta Corriente
+    [InlineData("5014")] // Contratos
+    public async Task LaListaDelPadron_LaLeenLasPantallasQueEligenTienda(string modulos)
     {
-        Assert.Null(await Autorizar(typeof(PadronController), nameof(PadronController.GetByEmpresa), "GET", "18"));
+        Assert.Null(await Autorizar(typeof(PadronController), nameof(PadronController.GetByEmpresa), "GET", modulos));
+    }
+
+    [Fact]
+    public async Task LaListaDelPadron_YaNoLaLeeCualquierSesion()
+    {
+        // F-05: un rol sin ninguna pantalla que elija tienda (solo Lectura de Luz y Tipo de Cambio) ya no ve los contratos.
+        Denegado(await Autorizar(typeof(PadronController), nameof(PadronController.GetByEmpresa), "GET", "18,19"));
         // Escribir no es leer: pide el módulo.
         Denegado(await Autorizar(typeof(PadronController), nameof(PadronController.Create), "POST", "18"));
     }

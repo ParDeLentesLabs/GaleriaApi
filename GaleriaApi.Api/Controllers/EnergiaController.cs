@@ -38,8 +38,9 @@ public sealed class EnergiaController : ControllerBase
         Ejecutar(empresaId => _service.GuardarConfiguracionAsync(empresaId, dto, ct));
 
     /// <summary>Escribe la L. Anterior, la L. Actual o la lectura manual de una tienda.</summary>
+    // El campo (anterior, actual o manual) lo corrige Deuda de Energía (27); Lectura de Luz (18) solo carga la lectura manual.
     [HttpPut("lecturas/{padronId:int}")]
-    [Modulo(27, 18)]
+    [Modulo(27)]
     public Task<ActionResult<EnergiaFilaDto>> Lectura(
         int padronId, [FromQuery] int mes, [FromQuery] int anno,
         [FromBody] GuardarLecturaEnergiaDto dto, CancellationToken ct) =>

@@ -69,6 +69,7 @@ public sealed class GastosMantenimientoController : ControllerBase
     }
 
     /// <summary>Genera registros en CtaCte para los puestos marcados.</summary>
+    [Modulo(29, 5015)]
     [HttpPost("generar")]
     public async Task<ActionResult> Generar([FromBody] GenerarGastoMantenimientoDto dto, CancellationToken ct)
     {
@@ -91,6 +92,8 @@ public sealed class GastosMantenimientoController : ControllerBase
     }
 
     /// <summary>Padrón activo con lecturas de energía eléctrica.</summary>
+    // Las lecturas de luz y de agua, y su factor, son de Deuda de Agua (5015): Gastos de Mantenimiento (29) no las toca (B-12).
+    [Modulo(5015)]
     [HttpGet("padron-luz")]
     public async Task<ActionResult<IReadOnlyList<PadronLuzItemDto>>> GetPadronLuz(CancellationToken ct)
     {
@@ -100,6 +103,7 @@ public sealed class GastosMantenimientoController : ControllerBase
     }
 
     /// <summary>Actualiza lecturas actuales en dbo.Padron (recalcula Consumo y Luz).</summary>
+    [Modulo(5015)]
     [HttpPut("lecturas")]
     public async Task<ActionResult> ActualizarLecturas([FromBody] ActualizarLecturasDto dto, CancellationToken ct)
     {
@@ -123,6 +127,7 @@ public sealed class GastosMantenimientoController : ControllerBase
     }
 
     /// <summary>Padrón activo con lecturas de agua.</summary>
+    [Modulo(5015)]
     [HttpGet("padron-agua")]
     public async Task<ActionResult<IReadOnlyList<PadronAguaItemDto>>> GetPadronAgua(CancellationToken ct)
     {
@@ -135,6 +140,7 @@ public sealed class GastosMantenimientoController : ControllerBase
     /// Factor del agua (S/ por m³) con el que abre la pantalla —el último guardado— y sus últimos cambios. Sin
     /// histórico todavía, se deduce de las lecturas guardadas (importe ÷ consumo).
     /// </summary>
+    [Modulo(5015)]
     [HttpGet("factor-agua")]
     public async Task<ActionResult<FactorAguaDto>> GetFactorAgua(CancellationToken ct)
     {
@@ -146,6 +152,7 @@ public sealed class GastosMantenimientoController : ControllerBase
     /// Actualiza lecturas de agua en dbo.Padron (recalcula ConsumoAgua y Agua). Si el factor cambió, queda en el
     /// histórico con quien guardó.
     /// </summary>
+    [Modulo(5015)]
     [HttpPut("lecturas-agua")]
     public async Task<ActionResult> ActualizarLecturasAgua([FromBody] ActualizarLecturasDto dto, CancellationToken ct)
     {

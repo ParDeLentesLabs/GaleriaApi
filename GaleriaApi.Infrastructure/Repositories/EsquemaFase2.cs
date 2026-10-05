@@ -6,7 +6,7 @@ namespace GaleriaApi.Infrastructure.Repositories;
 /// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
 /// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
 /// la 031, el tipo de cambio del día de la 032, las ampliaciones de contrato con adenda de la 033 y el
-/// histórico del factor del agua de la 035. Las usan Renovar, Ampliar, el historial del cliente, el
+/// histórico del factor del agua de la 035 y las sesiones, los avisos y el bloqueo de cuentas de la 036. Las usan Renovar, Ampliar, el historial del cliente, el
 /// memorándum, Impuestos y la deuda de agua, así que cualquiera de ellos deja el esquema listo aunque
 /// las migraciones todavía no se hayan corrido.
 /// </summary>
@@ -42,6 +42,69 @@ internal static class EsquemaFase2
                 CONSTRAINT DF_FactorServicio_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0)))
         );
         CREATE INDEX IX_FactorServicio_Empresa_Servicio ON dbo.FactorServicio (EmpresaId, Servicio, FactorServicioId DESC);
+        """;
+
+    // Migración 036: sesiones de trabajo en el servidor (S-11 y F-02) y avisos para los SuperAdmin (cuenta bloqueada).
+    // Las horas son UTC.
+    private const string SqlSesionUsuario = """
+        CREATE TABLE dbo.SesionUsuario (
+            SesionId           uniqueidentifier NOT NULL CONSTRAINT PK_SesionUsuario PRIMARY KEY,
+            UsuarioId          int              NOT NULL,
+            EmpresaId          int              NULL,
+            InicioUtc          datetime2(0)     NOT NULL,
+            UltimaActividadUtc datetime2(0)     NOT NULL,
+            ExpiraEnUtc        datetime2(0)     NOT NULL,
+            CerradaEnUtc       datetime2(0)     NULL,
+            MotivoCierre       nvarchar(40)     NULL,
+            Ip                 nvarchar(64)     NULL,
+            Navegador          nvarchar(300)    NULL
+        );
+        CREATE INDEX IX_SesionUsuario_Usuario ON dbo.SesionUsuario (UsuarioId, CerradaEnUtc);
+        CREATE INDEX IX_SesionUsuario_Vencimiento ON dbo.SesionUsuario (ExpiraEnUtc);
+        """;
+
+    private const string SqlAvisoSeguridad = """
+        CREATE TABLE dbo.AvisoSeguridad (
+            AvisoSeguridadId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_AvisoSeguridad PRIMARY KEY,
+            Tipo             nvarchar(40)   NOT NULL,
+            UsuarioId        int            NULL,
+            Titulo           nvarchar(200)  NOT NULL,
+            Detalle          nvarchar(1000) NULL,
+            FechaUtc         datetime2(0)   NOT NULL CONSTRAINT DF_AvisoSeguridad_Fecha DEFAULT (SYSUTCDATETIME()),
+            Atendido         bit            NOT NULL CONSTRAINT DF_AvisoSeguridad_Atendido DEFAULT (0),
+            AtendidoPor      int            NULL,
+            AtendidoUtc      datetime2(0)   NULL
+        );
+        CREATE INDEX IX_AvisoSeguridad_Pendientes ON dbo.AvisoSeguridad (Atendido, AvisoSeguridadId DESC);
+        """;
+
+    // Migración 037: anulación de contratos (N-01). Cada anulación deja quién, cuándo y por qué, y el detalle de lo que se
+    // quitó. La hora es la de Lima, como la muestra la pantalla.
+    private const string SqlContratoAnulacion = """
+        CREATE TABLE dbo.ContratoAnulacion (
+            ContratoAnulacionId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_ContratoAnulacion PRIMARY KEY,
+            EmpresaId           int            NOT NULL,
+            PadronId            int            NOT NULL,
+            Reg                 int            NULL,
+            Tienda              nvarchar(40)   NOT NULL,
+            Inquilino           nvarchar(200)  NULL,
+            SituacionAnterior   nvarchar(20)   NULL,
+            FechaInicio         date           NULL,
+            FechaFin            date           NULL,
+            PagoMensual         decimal(18,2)  NULL,
+            Moneda              nvarchar(20)   NULL,
+            Motivo              nvarchar(400)  NOT NULL,
+            CuotasQuitadas      int            NOT NULL,
+            CargosQuitados      int            NOT NULL,
+            TotalSoles          decimal(18,2)  NOT NULL,
+            TotalDolares        decimal(18,2)  NOT NULL,
+            Detalle             nvarchar(max)  NULL,
+            Usuario             nvarchar(100)  NULL,
+            FechaRegistro       datetime2(0)   NOT NULL
+                CONSTRAINT DF_ContratoAnulacion_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0)))
+        );
+        CREATE INDEX IX_ContratoAnulacion_Padron ON dbo.ContratoAnulacion (EmpresaId, PadronId);
+        CREATE INDEX IX_ContratoAnulacion_Tienda ON dbo.ContratoAnulacion (EmpresaId, Tienda);
         """;
 
     private const string SqlContratoRenovacion = """
@@ -201,6 +264,13 @@ internal static class EsquemaFase2
            AND NOT EXISTS (SELECT 1 FROM dbo.ContratoAmpliacion GROUP BY EmpresaId, PadronId, Numero HAVING COUNT(*) > 1)
             CREATE UNIQUE INDEX UX_ContratoAmpliacion_Numero ON dbo.ContratoAmpliacion (EmpresaId, PadronId, Numero);
         """,
+        // Migración 036: bloqueo por intentos fallidos. IntentosFallidos y BloqueadoHasta ya existían sin usar; se suman las
+        // rondas de 5 fallos que lleva la cuenta, el bloqueo total, cuándo ocurrió y el último fallo (para no acumular
+        // fallos de hace meses).
+        ColumnaNueva("Usuario", "BloqueosSeguidos", "int NOT NULL CONSTRAINT DF_Usuario_BloqueosSeguidos DEFAULT (0)"),
+        ColumnaNueva("Usuario", "CuentaBloqueada", "bit NOT NULL CONSTRAINT DF_Usuario_CuentaBloqueada DEFAULT (0)"),
+        ColumnaNueva("Usuario", "CuentaBloqueadaEn", "datetime2 NULL"),
+        ColumnaNueva("Usuario", "UltimoFalloIngreso", "datetimeoffset NULL"),
     ];
 
     /// <summary>
@@ -237,6 +307,12 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlTipoCambioDia, ct);
             if (!await ExisteTablaAsync(conn, "dbo.FactorServicio", ct))
                 await EjecutarAsync(conn, SqlFactorServicio, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.SesionUsuario", ct))
+                await EjecutarAsync(conn, SqlSesionUsuario, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.AvisoSeguridad", ct))
+                await EjecutarAsync(conn, SqlAvisoSeguridad, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.ContratoAnulacion", ct))
+                await EjecutarAsync(conn, SqlContratoAnulacion, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);
