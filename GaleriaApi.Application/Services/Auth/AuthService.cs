@@ -5,6 +5,7 @@ using GaleriaApi.Application.Interfaces.Auth;
 using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Domain.Entities.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using GaleriaApi.Domain.Services;
 using Google.Apis.Auth;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -31,8 +32,18 @@ public sealed class AuthService : IAuthService
     private static readonly JsonSerializerOptions JsonAuditoria = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly IAuditoriaSeguridadRepository _auditoria;
+    private readonly IBloqueoIngresoRepository _bloqueos;
+    private readonly IAvisoSeguridadRepository _avisos;
+    private readonly ISesionService _sesiones;
+    private readonly TimeProvider _reloj;
     private readonly ILogger<AuthService> _logger;
     private readonly string? _googleClientId;
+    private readonly int _minutosDeSesion;
+
+    // Para que quien escribe un usuario que no existe tarde lo mismo que quien se equivoca de clave (S-22). Se calcula una
+    // sola vez para todo el servidor: así cada intento gasta una sola verificación, como una clave equivocada.
+    private static (byte[] Hash, byte[] Salt, int Iteraciones)? _claveFalsa;
+    private static readonly object CandadoClaveFalsa = new();
 
     public AuthService(
         IUsuarioRepository usuarioRepository,
@@ -42,6 +53,10 @@ public sealed class AuthService : IAuthService
         IPasswordHasher passwordHasher,
         IJwtTokenGenerator tokenGenerator,
         IAuditoriaSeguridadRepository auditoria,
+        IBloqueoIngresoRepository bloqueos,
+        IAvisoSeguridadRepository avisos,
+        ISesionService sesiones,
+        TimeProvider reloj,
         ILogger<AuthService> logger,
         IConfiguration configuration)
     {
@@ -52,22 +67,47 @@ public sealed class AuthService : IAuthService
         _passwordHasher = passwordHasher;
         _tokenGenerator = tokenGenerator;
         _auditoria = auditoria;
+        _bloqueos = bloqueos;
+        _avisos = avisos;
+        _sesiones = sesiones;
+        _reloj = reloj;
         _logger = logger;
         _googleClientId = configuration["GoogleAuth:ClientId"];
+
+        // El límite absoluto de una sesión es lo que dura el token de acceso (JwtSettings:ExpirationMinutes).
+        _minutosDeSesion = int.TryParse(configuration["JwtSettings:ExpirationMinutes"], out var minutos) && minutos > 0 ? minutos : 60;
     }
 
     public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request, string? ip = null)
     {
         try
         {
+            var ahora = _reloj.GetUtcNow();
             var emailNormalizado = request.EmailOrUsername.ToUpperInvariant();
             var usuario = await _usuarioRepository.ObtenerPorEmailONombreUsuarioAsync(emailNormalizado, request.EmailOrUsername);
 
             if (usuario is null)
             {
+                // La misma demora que una clave equivocada: no se distingue «no existe» por el tiempo de respuesta.
+                GastarTiempoDeVerificacion(request.Password);
                 _logger.LogWarning("Intento de login fallido: usuario no encontrado - {EmailOrUsername}", request.EmailOrUsername);
                 await AuditarIngresoAsync("LOGIN", null, request.EmailOrUsername, ip, "usuario inexistente");
                 return new LoginResponseDto { Success = false };
+            }
+
+            // Una cuenta bloqueada por intentos fallidos no prueba claves: ni siquiera la correcta entra (S-09).
+            var guardado = await _bloqueos.ObtenerAsync(usuario.UsuarioId);
+            var bloqueo = guardado?.Estado ?? EstadoBloqueo.Limpio;
+            if (bloqueo.CuentaBloqueada)
+            {
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "cuenta bloqueada por intentos fallidos");
+                return Rechazo(ReglasBloqueoIngreso.MensajeCuentaBloqueada, "CUENTA_BLOQUEADA");
+            }
+
+            if (ReglasBloqueoIngreso.EstaBloqueadaPorTiempo(bloqueo, ahora))
+            {
+                await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "bloqueada unos minutos por intentos fallidos");
+                return Rechazo(ReglasBloqueoIngreso.MensajeBloqueoTemporal(bloqueo, ahora), "BLOQUEO_TEMPORAL");
             }
 
             if (usuario.PasswordHash is null || usuario.PasswordSalt is null)
@@ -87,7 +127,7 @@ public sealed class AuthService : IAuthService
             {
                 _logger.LogWarning("Intento de login fallido: contrasena incorrecta - {UsuarioId}", usuario.UsuarioId);
                 await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, "contraseña incorrecta");
-                return new LoginResponseDto { Success = false };
+                return await RegistrarFalloDeClaveAsync(usuario, ip);
             }
 
             // Se mira después de la clave: así la respuesta no dice qué cuentas están dadas de baja.
@@ -96,6 +136,12 @@ public sealed class AuthService : IAuthService
                 _logger.LogWarning("Intento de login de un usuario no activo - {UsuarioId} ({Estado})", usuario.UsuarioId, usuario.Estado);
                 await AuditarIngresoAsync("LOGIN", usuario.UsuarioId, usuario.Email, ip, MotivoNoActivo(usuario));
                 return new LoginResponseDto { Success = false };
+            }
+
+            // Clave correcta: los fallos anteriores dejan de contar.
+            if (bloqueo.HayAlgoQueReiniciar)
+            {
+                await _bloqueos.ReiniciarAsync(usuario.UsuarioId);
             }
 
             var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
@@ -187,6 +233,15 @@ public sealed class AuthService : IAuthService
             return new LoginResponseDto { Success = false };
         }
 
+        // La cuenta bloqueada por intentos fallidos no entra por ningún camino hasta que un SuperAdmin la desbloquee. El bloqueo
+        // de unos minutos es solo por adivinar claves: Google ya probó quién es.
+        var bloqueo = (await _bloqueos.ObtenerAsync(usuario.UsuarioId))?.Estado ?? EstadoBloqueo.Limpio;
+        if (bloqueo.CuentaBloqueada)
+        {
+            await AuditarIngresoAsync("GOOGLE", usuario.UsuarioId, usuario.Email ?? email, ip, "cuenta bloqueada por intentos fallidos");
+            return Rechazo(ReglasBloqueoIngreso.MensajeCuentaBloqueada, "CUENTA_BLOQUEADA");
+        }
+
         var empresas = await _empresaRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
         if (empresas.Count == 0)
         {
@@ -206,6 +261,97 @@ public sealed class AuthService : IAuthService
         };
     }
 
+    private static LoginResponseDto Rechazo(string mensaje, string codigo)
+        => new() { Success = false, Message = mensaje, Codigo = codigo };
+
+    /// <summary>
+    /// Anota una clave incorrecta en la cuenta y decide si la ronda terminó: 5 fallos seguidos bloquean 5 minutos; otros 5
+    /// después bloquean la cuenta hasta que un SuperAdmin la desbloquee, y se le avisa (S-09). Se guarda con la versión de la
+    /// fila para que dos intentos a la vez no se pisen.
+    /// </summary>
+    private async Task<LoginResponseDto> RegistrarFalloDeClaveAsync(Usuario usuario, string? ip)
+    {
+        EstadoBloqueo nuevo = EstadoBloqueo.Limpio;
+        var resultado = ResultadoFallo.Fallo;
+
+        for (var vuelta = 0; vuelta < 5; vuelta++)
+        {
+            var guardado = await _bloqueos.ObtenerAsync(usuario.UsuarioId);
+            if (guardado is null) return new LoginResponseDto { Success = false };
+
+            (nuevo, resultado) = ReglasBloqueoIngreso.RegistrarFallo(guardado.Estado, _reloj.GetUtcNow());
+            if (await _bloqueos.GuardarAsync(usuario.UsuarioId, nuevo, guardado.Version)) break;
+        }
+
+        switch (resultado)
+        {
+            case ResultadoFallo.BloqueoTemporal:
+                await AuditarAsync("AUTH.LOGIN.BLOQUEO_TEMPORAL", usuario.UsuarioId, new
+                {
+                    email = Recortar(usuario.Email, 120),
+                    ip = Recortar(ip, 64),
+                    minutos = ReglasBloqueoIngreso.MinutosDeBloqueo,
+                });
+                break;
+
+            case ResultadoFallo.CuentaBloqueada:
+                await AuditarAsync("AUTH.CUENTA.BLOQUEADA", usuario.UsuarioId, new
+                {
+                    email = Recortar(usuario.Email, 120),
+                    ip = Recortar(ip, 64),
+                    motivo = $"{ReglasBloqueoIngreso.MaximoIntentos} contraseñas incorrectas seguidas, por segunda vez",
+                });
+                await AvisarCuentaBloqueadaAsync(usuario, ip);
+                // Sin sesiones abiertas: un token anterior tampoco sirve para una cuenta bloqueada.
+                await _sesiones.CerrarDeUsuariosAsync([usuario.UsuarioId], MotivosCierreSesion.Bloqueo);
+                break;
+        }
+
+        var mensaje = ReglasBloqueoIngreso.MensajeDeFallo(nuevo, resultado);
+        return resultado switch
+        {
+            ResultadoFallo.BloqueoTemporal => Rechazo(mensaje!, "BLOQUEO_TEMPORAL"),
+            ResultadoFallo.CuentaBloqueada => Rechazo(mensaje!, "CUENTA_BLOQUEADA"),
+            _ => new LoginResponseDto { Success = false, Message = mensaje },
+        };
+    }
+
+    private async Task AvisarCuentaBloqueadaAsync(Usuario usuario, string? ip)
+    {
+        try
+        {
+            await _avisos.CrearAsync(
+                AvisoSeguridad.TipoCuentaBloqueada,
+                usuario.UsuarioId,
+                $"Cuenta bloqueada: {usuario.Email}",
+                $"{ReglasBloqueoIngreso.MaximoIntentos} contraseñas incorrectas seguidas, por segunda vez" +
+                (string.IsNullOrWhiteSpace(ip) ? "." : $" (desde la IP {Recortar(ip, 64)}).") +
+                " Revise si fue la persona o un intento ajeno y, si corresponde, desbloquéela en Accesos.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "No se pudo dejar el aviso de la cuenta bloqueada {UsuarioId}", usuario.UsuarioId);
+        }
+    }
+
+    private void GastarTiempoDeVerificacion(string clave)
+    {
+        (byte[] Hash, byte[] Salt, int Iteraciones) falsa;
+        lock (CandadoClaveFalsa)
+        {
+            _claveFalsa ??= CalcularClaveFalsa();
+            falsa = _claveFalsa.Value;
+        }
+
+        _passwordHasher.VerifyPassword(clave ?? string.Empty, falsa.Hash, falsa.Salt, falsa.Iteraciones);
+    }
+
+    private (byte[] Hash, byte[] Salt, int Iteraciones) CalcularClaveFalsa()
+    {
+        var (hash, salt, _, iteraciones) = _passwordHasher.HashPassword(Guid.NewGuid().ToString("N"));
+        return (hash, salt, iteraciones);
+    }
+
     /// <summary>
     /// Deja en la auditoría de seguridad cada ingreso a la aplicación, bueno o fallido, con el correo
     /// (o lo que se escribió en el login), la IP y el motivo del rechazo: AUTH.LOGIN.OK, AUTH.GOOGLE.FALLIDO…
@@ -213,20 +359,22 @@ public sealed class AuthService : IAuthService
     /// </summary>
     private async Task AuditarIngresoAsync(string via, int? usuarioId, string? identificador, string? ip, string? motivo)
     {
+        await AuditarAsync(
+            $"AUTH.{via}.{(motivo is null ? "OK" : "FALLIDO")}",
+            usuarioId,
+            new { email = Recortar(identificador, 120), ip = Recortar(ip, 64), motivo });
+    }
+
+    private async Task AuditarAsync(string accion, int? usuarioId, object detalle)
+    {
         try
         {
-            var detalle = JsonSerializer.Serialize(new
-            {
-                email = Recortar(identificador, 120),
-                ip = Recortar(ip, 64),
-                motivo,
-            }, JsonAuditoria);
             await _auditoria.RegistrarAsync(
                 usuarioId,
-                $"AUTH.{via}.{(motivo is null ? "OK" : "FALLIDO")}",
+                accion,
                 "Usuario",
                 usuarioId?.ToString(),
-                detalle);
+                JsonSerializer.Serialize(detalle, JsonAuditoria));
         }
         catch (Exception ex)
         {
@@ -279,7 +427,7 @@ public sealed class AuthService : IAuthService
         }
     }
 
-    public async Task<LoginResponseDto> ConfirmarEmpresaAsync(ConfirmarEmpresaRequestDto request)
+    public async Task<LoginResponseDto> ConfirmarEmpresaAsync(ConfirmarEmpresaRequestDto request, ContextoDeSesion contexto)
     {
         try
         {
@@ -289,13 +437,20 @@ public sealed class AuthService : IAuthService
                 return new LoginResponseDto { Success = false };
             }
 
-            // Confirmar la galería también entrega un token nuevo de 12 h: sin esto, quien tuviera un token
-            // vigente seguía renovándolo después de que lo dieran de baja.
+            // Confirmar la galería abre la sesión de trabajo: sin esto, quien tuviera un token vigente seguía renovándolo
+            // después de que lo dieran de baja.
             if (!EstaActivo(usuario))
             {
                 _logger.LogWarning("Confirmar galeria de un usuario no activo - {UsuarioId} ({Estado})", usuario.UsuarioId, usuario.Estado);
-                await AuditarIngresoAsync("GALERIA", usuario.UsuarioId, usuario.Email, null, MotivoNoActivo(usuario));
+                await AuditarIngresoAsync("GALERIA", usuario.UsuarioId, usuario.Email, contexto.Ip, MotivoNoActivo(usuario));
                 return new LoginResponseDto { Success = false };
+            }
+
+            var bloqueo = (await _bloqueos.ObtenerAsync(usuario.UsuarioId))?.Estado ?? EstadoBloqueo.Limpio;
+            if (bloqueo.CuentaBloqueada)
+            {
+                await AuditarIngresoAsync("GALERIA", usuario.UsuarioId, usuario.Email, contexto.Ip, "cuenta bloqueada por intentos fallidos");
+                return Rechazo(ReglasBloqueoIngreso.MensajeCuentaBloqueada, "CUENTA_BLOQUEADA");
             }
 
             var tieneAcceso = await _empresaRepository.UsuarioTieneAccesoAsync(request.UsuarioId, request.EmpresaId);
@@ -318,9 +473,30 @@ public sealed class AuthService : IAuthService
             var soloLectura = await _rolRepository.EsSoloLecturaAsync(usuario.UsuarioId);
 
             // Los modulos del usuario viajan en el token para no consultarlos en cada
-            // peticion. Un cambio en la matriz se aplica cuando vuelve a iniciar sesion.
+            // peticion. Un cambio en la matriz cierra las sesiones de quienes lo tienen: vuelven a ingresar.
             var modulos = await _moduloRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
             var moduloIds = modulos.Select(x => x.ModuloId).Distinct().ToList();
+
+            // La sesión. Con el token de ingreso (pre_auth) nace una nueva con su límite de duración. Con un token de acceso
+            // (cambiar de galería) se conserva la misma sesión y su mismo límite: elegir galería ya no renueva nada (F-02).
+            SesionUsuario sesion;
+            if (contexto.SesionActual is { } sesionActual)
+            {
+                var estado = await _sesiones.ValidarAsync(sesionActual, usuario.UsuarioId, cuentaActividad: true);
+                if (!estado.Vigente || estado.Sesion is null)
+                {
+                    return Rechazo(estado.Mensaje ?? "La sesión terminó: vuelva a ingresar.", estado.Codigo ?? "SESION_INVALIDA");
+                }
+
+                sesion = estado.Sesion;
+                await _sesiones.CambiarGaleriaAsync(sesion.SesionId, empresa.EmpresaId);
+            }
+            else
+            {
+                var vence = _reloj.GetUtcNow().UtcDateTime.AddMinutes(_minutosDeSesion);
+                sesion = await _sesiones.CrearAsync(usuario.UsuarioId, empresa.EmpresaId, vence, contexto.Ip, contexto.Navegador);
+                await RegistrarUltimoIngresoAsync(usuario.UsuarioId);
+            }
 
             var (token, expiration) = _tokenGenerator.GenerateToken(
                 usuario,
@@ -328,7 +504,9 @@ public sealed class AuthService : IAuthService
                 empresa.EmpresaId,
                 empresa.NombreComercial ?? empresa.RazonSocial,
                 soloLectura,
-                moduloIds);
+                moduloIds,
+                sesion.SesionId,
+                sesion.ExpiraEnUtc);
 
             return new LoginResponseDto
             {
@@ -336,13 +514,27 @@ public sealed class AuthService : IAuthService
                 Token = token,
                 TokenExpiration = expiration,
                 Email = usuario.Email,
-                ImagenPerfil = usuario.ImagenPerfil
+                ImagenPerfil = usuario.ImagenPerfil,
+                SesionExpiraEn = sesion.ExpiraEnUtc,
+                InactividadMinutos = (int)_sesiones.Inactividad.TotalMinutes,
             };
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error durante confirmacion de empresa");
             return new LoginResponseDto { Success = false };
+        }
+    }
+
+    private async Task RegistrarUltimoIngresoAsync(int usuarioId)
+    {
+        try
+        {
+            await _bloqueos.RegistrarIngresoAsync(usuarioId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo anotar el último ingreso de {UsuarioId}", usuarioId);
         }
     }
 
@@ -432,54 +624,6 @@ public sealed class AuthService : IAuthService
             Email = empresa.Email,
             Logo = empresa.Logo
         };
-    }
-
-    /// <summary>
-    /// El usuario se cambia su propia clave. Hace falta la actual: sin esto, quien
-    /// dejara una sesion abierta podria cambiarla y quedarse con la cuenta.
-    /// </summary>
-    public async Task<ApiResponse<string>> CambiarPasswordAsync(int usuarioId, CambiarPasswordRequestDto request)
-    {
-        try
-        {
-            var credenciales = await _usuarioRepository.ObtenerCredencialesAsync(usuarioId);
-            if (credenciales is null)
-            {
-                return ApiResponse<string>.ErrorResponse("Usuario no encontrado");
-            }
-
-            var actualValida = _passwordHasher.VerifyPassword(
-                request.PasswordActual, credenciales.Value.Hash, credenciales.Value.Salt, credenciales.Value.Iteraciones);
-            if (!actualValida)
-            {
-                _logger.LogWarning("Cambio de contrasena rechazado: clave actual incorrecta ({UsuarioId})", usuarioId);
-                return ApiResponse<string>.ErrorResponse("La contraseña actual no es correcta");
-            }
-
-            if (request.PasswordNueva.Trim().Length < 8)
-            {
-                return ApiResponse<string>.ErrorResponse("La nueva contraseña debe tener al menos 8 caracteres");
-            }
-
-            // La misma clave no es un cambio: se aceptaba y quien la conocía seguía entrando (F-10).
-            if (_passwordHasher.VerifyPassword(
-                    request.PasswordNueva.Trim(), credenciales.Value.Hash, credenciales.Value.Salt, credenciales.Value.Iteraciones))
-            {
-                return ApiResponse<string>.ErrorResponse("La nueva contraseña tiene que ser distinta de la actual");
-            }
-
-            var (hash, salt, algoritmo, iteraciones) = _passwordHasher.HashPassword(request.PasswordNueva.Trim());
-            var ok = await _usuarioRepository.ActualizarPasswordAsync(usuarioId, hash, salt, algoritmo, iteraciones);
-
-            return ok
-                ? ApiResponse<string>.SuccessResponse("OK", "Contraseña actualizada correctamente")
-                : ApiResponse<string>.ErrorResponse("No se pudo actualizar la contraseña");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error cambiando la contrasena del usuario {UsuarioId}", usuarioId);
-            return ApiResponse<string>.ErrorResponse("Error cambiando la contraseña", [ErrorInesperado]);
-        }
     }
 
     private static UsuarioDto MapUsuario(Usuario usuario, List<Rol> roles, Empresa? empresa)

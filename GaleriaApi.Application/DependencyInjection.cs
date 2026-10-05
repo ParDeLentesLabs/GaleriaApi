@@ -15,6 +15,9 @@ public static class DependencyInjection
         services.AddScoped<IDeudaService, DeudaService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IAccesosService, AccesosService>();
+        // Las sesiones de trabajo: el servicio es por pedido y la caché es una sola para todo el servidor.
+        services.AddScoped<ISesionService, SesionService>();
+        services.AddSingleton<SesionCache>();
         services.AddScoped<IPisoService, PisoService>();
         services.AddScoped<ISituacionActualService, SituacionActualService>();
         services.AddScoped<ICobranzaService, CobranzaService>();

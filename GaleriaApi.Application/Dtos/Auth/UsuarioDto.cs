@@ -16,4 +16,12 @@ public sealed class UsuarioDto
     public List<string> Roles { get; set; } = [];
     public List<ModuloMenuDto> Menu { get; set; } = [];
     public EmpresaDto? Empresa { get; set; }
+
+    /// <summary>La cuenta quedó bloqueada por intentos fallidos y solo un SuperAdmin la desbloquea.</summary>
+    public bool Bloqueada { get; set; }
+
+    /// <summary>Si es futuro, la cuenta está bloqueada por unos minutos.</summary>
+    public DateTimeOffset? BloqueadaHasta { get; set; }
+
+    public DateTime? UltimoIngresoUtc { get; set; }
 }

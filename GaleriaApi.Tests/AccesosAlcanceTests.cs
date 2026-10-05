@@ -1,0 +1,474 @@
+using GaleriaApi.Application.Dtos.Auth;
+using GaleriaApi.Application.Services.Auth;
+using GaleriaApi.Domain.Entities.Auth;
+using GaleriaApi.Domain.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace GaleriaApi.Tests;
+
+/// <summary>
+/// F-03 (máximo 3 SuperAdmin y lista autorizada), el alcance de los administradores de galería (AdminGaleria), M-10 y S-19
+/// (la clave solo la cambia la administración) y el cierre de sesiones cuando cambia algo de una persona (S-11).
+/// </summary>
+public sealed class AccesosAlcanceTests
+{
+    private const int RolSuperAdmin = 13;
+    private const int RolAdmin = 9;
+    private const int RolCobranzas = 1009;
+
+    private sealed class Entorno
+    {
+        public UsuariosEnMemoria Usuarios { get; } = new();
+        public RolesEnMemoria Roles { get; } = new();
+        public EmpresasEnMemoria Empresas { get; } = new();
+        public AuditoriaEnMemoria Auditoria { get; } = new();
+        public BloqueosEnMemoria Bloqueos { get; } = new();
+        public AvisosEnMemoria Avisos { get; } = new();
+        public SesionesEnMemoria SesionesBase { get; } = new();
+        public ModulosEnMemoria Modulos { get; } = new();
+        public RelojDePrueba Reloj { get; } = new();
+        public AccesosService Servicio { get; private set; } = null!;
+        public SesionService Sesiones { get; private set; } = null!;
+
+        public ActorAccesos Super => new(1, EsSuperAdmin: true);
+        public ActorAccesos Admin => new(10, EsSuperAdmin: false);
+
+        public Entorno(params string[] superAdminsPermitidos)
+        {
+            Roles.Agregar(RolSuperAdmin, "SuperAdmin");
+            Roles.Agregar(RolAdmin, "AdminGaleria");
+            Roles.Agregar(RolCobranzas, "Cobranzas");
+            Roles.Agregar(5, "Moderador", activo: false);
+            Empresas.Agregar(3);
+            Empresas.Agregar(4);
+            Modulos.Catalogo.Add(new Modulo { ModuloId = 30 });
+
+            // Un SuperAdmin (1), un administrador de la galería 3 (10), una cobradora de la 3 (20) y otra de la 4 (30).
+            Usuarios.Agregar(1, "super@galeria.test");
+            Roles.Dar(1, RolSuperAdmin);
+            Usuarios.Agregar(10, "admin@galeria.test");
+            Roles.Dar(10, RolAdmin);
+            Empresas.Dar(10, 3);
+            Usuarios.Agregar(20, "cobradora3@galeria.test");
+            Roles.Dar(20, RolCobranzas);
+            Empresas.Dar(20, 3);
+            Usuarios.Agregar(30, "cobradora4@galeria.test");
+            Roles.Dar(30, RolCobranzas);
+            Empresas.Dar(30, 4);
+
+            Armar(superAdminsPermitidos);
+        }
+
+        public void Armar(string[] superAdminsPermitidos)
+        {
+            var datos = new Dictionary<string, string?>();
+            for (var i = 0; i < superAdminsPermitidos.Length; i++) datos[$"Seguridad:SuperAdminsPermitidos:{i}"] = superAdminsPermitidos[i];
+            var configuracion = new ConfigurationBuilder().AddInMemoryCollection(datos).Build();
+
+            Sesiones = new SesionService(SesionesBase, new SesionCache(Reloj), Reloj, configuracion);
+            Servicio = new AccesosService(
+                Roles, Usuarios, Empresas, Modulos, Auditoria, new HasherDePrueba(),
+                new ControlEnMemoria(Usuarios, Roles, Empresas), Bloqueos, Avisos, Sesiones, configuracion,
+                NullLogger<AccesosService>.Instance);
+        }
+
+        public SesionUsuario AbrirSesion(int usuarioId)
+        {
+            var sesion = new SesionUsuario
+            {
+                SesionId = Guid.NewGuid(), UsuarioId = usuarioId, EmpresaId = 3,
+                InicioUtc = Reloj.GetUtcNow().UtcDateTime, UltimaActividadUtc = Reloj.GetUtcNow().UtcDateTime,
+                ExpiraEnUtc = Reloj.GetUtcNow().UtcDateTime.AddHours(12),
+            };
+            SesionesBase.Sesiones[sesion.SesionId] = sesion;
+            return sesion;
+        }
+
+        public Usuario NuevoUsuario(int id, string correo, bool superAdmin = false)
+        {
+            var usuario = Usuarios.Agregar(id, correo);
+            if (superAdmin) Roles.Dar(id, RolSuperAdmin);
+            return usuario;
+        }
+    }
+
+    private static CrearUsuarioAccesoRequestDto Alta(string correo, int rolId, params int[] galerias) => new()
+    {
+        Nombre = "Nuevo", Email = correo, Password = "Clave-inicial-1", RolId = rolId, EmpresaIds = [.. galerias],
+    };
+
+    // ── F-03: tope y lista de SuperAdmin ───────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task ConTresSuperAdmin_NoSeDaElRolAUnCuarto()
+    {
+        var e = new Entorno();
+        e.NuevoUsuario(2, "dos@galeria.test", superAdmin: true);
+        e.NuevoUsuario(3, "tres@galeria.test", superAdmin: true);
+        var cuarto = e.NuevoUsuario(4, "cuatro@galeria.test");
+        e.Empresas.Dar(4, 3);
+
+        var r = await e.Servicio.AsignarRolAUsuarioAsync(cuarto.UsuarioId, RolSuperAdmin, e.Super);
+
+        Assert.False(r.Success);
+        Assert.Contains("máximo", r.Message);
+        Assert.DoesNotContain(RolSuperAdmin, e.Roles.RolesDe.GetValueOrDefault(4) ?? []);
+    }
+
+    [Fact]
+    public async Task ConDosSuperAdmin_SeDaElRolAUnTercero()
+    {
+        var e = new Entorno();
+        e.NuevoUsuario(2, "dos@galeria.test", superAdmin: true);
+        var tercero = e.NuevoUsuario(3, "tres@galeria.test");
+        e.Empresas.Dar(3, 3);
+
+        var r = await e.Servicio.AsignarRolAUsuarioAsync(tercero.UsuarioId, RolSuperAdmin, e.Super);
+
+        Assert.True(r.Success);
+        Assert.Contains(RolSuperAdmin, e.Roles.RolesDe[3]);
+    }
+
+    [Fact]
+    public async Task ConListaAutorizada_SoloEsosCorreosPuedenSerSuperAdmin()
+    {
+        var e = new Entorno("autorizado@galeria.test");
+        var intruso = e.NuevoUsuario(2, "intruso@galeria.test");
+        var autorizado = e.NuevoUsuario(3, "autorizado@galeria.test");
+
+        var no = await e.Servicio.AsignarRolAUsuarioAsync(intruso.UsuarioId, RolSuperAdmin, e.Super);
+        var si = await e.Servicio.AsignarRolAUsuarioAsync(autorizado.UsuarioId, RolSuperAdmin, e.Super);
+
+        Assert.False(no.Success);
+        Assert.Contains("lista", no.Message);
+        Assert.True(si.Success);
+    }
+
+    [Fact]
+    public async Task CrearUnSuperAdmin_SigueLasMismasReglas()
+    {
+        var e = new Entorno();
+        e.NuevoUsuario(2, "dos@galeria.test", superAdmin: true);
+        e.NuevoUsuario(3, "tres@galeria.test", superAdmin: true);
+
+        var r = await e.Servicio.CrearUsuarioAsync(Alta("cuarto@galeria.test", RolSuperAdmin), e.Super);
+
+        Assert.False(r.Success);
+        Assert.Contains("máximo", r.Message);
+        Assert.False(await e.Usuarios.ExistePorEmailAsync("cuarto@galeria.test"));
+    }
+
+    [Fact]
+    public async Task UnSuperAdminEliminado_NoCuentaParaElTope_PeroAlReactivarloSiCuenta()
+    {
+        var e = new Entorno();
+        e.NuevoUsuario(2, "dos@galeria.test", superAdmin: true);
+        var baja = e.NuevoUsuario(3, "tres@galeria.test", superAdmin: true);
+        baja.Estado = "Eliminado";
+        var nuevo = e.NuevoUsuario(4, "cuatro@galeria.test");
+        e.Empresas.Dar(4, 3);
+
+        // Con el tercero eliminado hay lugar para un nuevo SuperAdmin…
+        Assert.True((await e.Servicio.AsignarRolAUsuarioAsync(nuevo.UsuarioId, RolSuperAdmin, e.Super)).Success);
+
+        // …y entonces el eliminado ya no puede volver: serían cuatro.
+        var r = await e.Servicio.ActualizarEstadoUsuarioAsync(baja.UsuarioId, "Activo", e.Super);
+        Assert.False(r.Success);
+        Assert.Contains("máximo", r.Message);
+    }
+
+    [Fact]
+    public async Task UnAdministradorDeGaleria_NoCreaNiDaElRolSuperAdmin()
+    {
+        var e = new Entorno();
+
+        var crear = await e.Servicio.CrearUsuarioAsync(Alta("otro@galeria.test", RolSuperAdmin), e.Admin);
+        var dar = await e.Servicio.AsignarRolAUsuarioAsync(20, RolSuperAdmin, e.Admin);
+
+        Assert.False(crear.Success);
+        Assert.Equal(CodigosApiResponse.SinAlcance, crear.Codigo);
+        Assert.False(dar.Success);
+        Assert.Equal(CodigosApiResponse.SinAlcance, dar.Codigo);
+    }
+
+    [Fact]
+    public async Task NoSePuedeQuitarElRolAlUltimoSuperAdminActivo_NiDarloDeBaja_NiQuitarseloUnoMismo()
+    {
+        var e = new Entorno();
+        var segundo = e.NuevoUsuario(2, "dos@galeria.test", superAdmin: true);
+
+        // Con dos activos, uno se puede dar de baja…
+        Assert.True((await e.Servicio.ActualizarEstadoUsuarioAsync(2, "Inactivo", e.Super)).Success);
+
+        // …pero el que queda no: ni por estado ni quitándole el rol.
+        var baja = await e.Servicio.ActualizarEstadoUsuarioAsync(1, "Inactivo", new ActorAccesos(2, true));
+        var rol = await e.Servicio.RevocarRolDeUsuarioAsync(1, RolSuperAdmin, new ActorAccesos(2, true));
+        Assert.False(baja.Success);
+        Assert.False(rol.Success);
+        Assert.Contains("al menos un SuperAdmin activo", baja.Message);
+
+        // Y nadie se quita a sí mismo el rol.
+        segundo.Estado = "Activo";
+        var propio = await e.Servicio.RevocarRolDeUsuarioAsync(2, RolSuperAdmin, new ActorAccesos(2, true));
+        Assert.False(propio.Success);
+    }
+
+    // ── Alcance de los administradores de galería ──────────────────────────────────────────────
+
+    [Fact]
+    public async Task UnAdministrador_SoloVeALosUsuariosDeSusGalerias_YANingunSuperAdmin()
+    {
+        var e = new Entorno();
+
+        var r = await e.Servicio.ListarUsuariosAsync(e.Admin);
+
+        Assert.True(r.Success);
+        var ids = r.Data!.Select(u => u.UsuarioId).Order().ToList();
+        Assert.Equal([10, 20], ids);
+
+        var todos = await e.Servicio.ListarUsuariosAsync(e.Super);
+        Assert.Equal(4, todos.Data!.Count);
+    }
+
+    [Fact]
+    public async Task UnAdministrador_NoCambiaALosDeOtraGaleria_NiAUnSuperAdmin_NiASiMismo()
+    {
+        var e = new Entorno();
+
+        var otraGaleria = await e.Servicio.ActualizarEstadoUsuarioAsync(30, "Inactivo", e.Admin);
+        var superAdmin = await e.Servicio.ActualizarEstadoUsuarioAsync(1, "Inactivo", e.Admin);
+        var propio = await e.Servicio.ActualizarEstadoUsuarioAsync(10, "Inactivo", e.Admin);
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, otraGaleria.Codigo);
+        Assert.Equal(CodigosApiResponse.SinAlcance, superAdmin.Codigo);
+        Assert.Equal(CodigosApiResponse.SinAlcance, propio.Codigo);
+        Assert.Equal("Activo", e.Usuarios.Users[30].Estado);
+    }
+
+    [Fact]
+    public async Task UnAdministrador_CreaUsuariosSoloEnSusGalerias()
+    {
+        var e = new Entorno();
+
+        var suya = await e.Servicio.CrearUsuarioAsync(Alta("nueva@galeria.test", RolCobranzas, 3), e.Admin);
+        var ajena = await e.Servicio.CrearUsuarioAsync(Alta("ajena@galeria.test", RolCobranzas, 4), e.Admin);
+
+        Assert.True(suya.Success);
+        Assert.False(ajena.Success);
+        Assert.Equal(CodigosApiResponse.SinAlcance, ajena.Codigo);
+    }
+
+    [Fact]
+    public async Task UnAdministrador_CambiaLasGaleriasDeLaPersonaSinPerderLasAjenas()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4); // la cobradora de la 3 también tiene la 4 (que el administrador no administra)
+
+        var r = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [], e.Admin);
+
+        Assert.True(r.Success);
+        Assert.Equal([4], e.Empresas.UsuarioEmpresas[20].Order());
+
+        var ajena = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [4], e.Admin);
+        Assert.Equal(CodigosApiResponse.SinAlcance, ajena.Codigo);
+    }
+
+    [Fact]
+    public async Task LosRolesAsignables_NoIncluyenSuperAdminParaUnAdministrador_NiLosArchivados()
+    {
+        var e = new Entorno();
+
+        var admin = await e.Servicio.ListarRolesAsignablesAsync(e.Admin);
+        var super = await e.Servicio.ListarRolesAsignablesAsync(e.Super);
+
+        Assert.DoesNotContain(admin.Data!, r => r.Name == "SuperAdmin");
+        Assert.DoesNotContain(admin.Data!, r => r.Name == "Moderador");
+        Assert.Contains(super.Data!, r => r.Name == "SuperAdmin");
+        Assert.DoesNotContain(super.Data!, r => r.Name == "Moderador");
+    }
+
+    [Fact]
+    public async Task LasGaleriasQueSeOfrecen_SonTodasParaElSuperAdmin_YLasPropiasParaElAdministrador()
+    {
+        var e = new Entorno();
+
+        Assert.Equal([3, 4], (await e.Servicio.ListarEmpresasActivasAsync(e.Super)).Data!.Select(g => g.EmpresaId).Order());
+        Assert.Equal([3], (await e.Servicio.ListarEmpresasActivasAsync(e.Admin)).Data!.Select(g => g.EmpresaId));
+    }
+
+    [Fact]
+    public async Task LaMatrizDeLosRoles_SoloLaCambiaUnSuperAdmin()
+    {
+        var e = new Entorno();
+
+        var r = await e.Servicio.ReemplazarModulosPorRolAsync(RolCobranzas, [30], e.Admin);
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, r.Codigo);
+    }
+
+    // ── M-10 y S-19: la clave la pone solo la administración ───────────────────────────────────
+
+    [Fact]
+    public async Task RestablecerLaClave_GeneraUnaTemporal_LaDevuelveUnaVez_YCierraSusSesiones()
+    {
+        var e = new Entorno();
+        var abierta = e.AbrirSesion(20);
+
+        var r = await e.Servicio.RestablecerPasswordAsync(20, null, e.Admin);
+
+        Assert.True(r.Success);
+        Assert.NotNull(r.Data!.PasswordTemporal);
+        Assert.Equal(11, r.Data.PasswordTemporal!.Length);
+        Assert.Contains(20, e.Usuarios.PasswordsCambiadas);
+        Assert.Equal(MotivosCierreSesion.Clave, e.SesionesBase.Sesiones[abierta.SesionId].MotivoCierre);
+        Assert.Contains(e.Auditoria.Filas, f => f.Accion == "ACCESOS.USUARIO.PASSWORD.RESTABLECER" && f.EntidadId == "20");
+    }
+
+    [Fact]
+    public async Task UnAdministrador_NoRestableceLaClaveDeUnSuperAdmin_NiLaSuya()
+    {
+        var e = new Entorno();
+
+        var superAdmin = await e.Servicio.RestablecerPasswordAsync(1, null, e.Admin);
+        var propia = await e.Servicio.RestablecerPasswordAsync(10, null, e.Admin);
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, superAdmin.Codigo);
+        Assert.Equal(CodigosApiResponse.SinAlcance, propia.Codigo);
+        Assert.Empty(e.Usuarios.PasswordsCambiadas);
+    }
+
+    [Fact]
+    public async Task UnaClaveEscritaPorLaAdministracion_DebeTenerAlMenosOchoCaracteres()
+    {
+        var e = new Entorno();
+
+        var corta = await e.Servicio.RestablecerPasswordAsync(20, "corta", e.Super);
+        var buena = await e.Servicio.RestablecerPasswordAsync(20, "una-clave-larga", e.Super);
+
+        Assert.False(corta.Success);
+        Assert.True(buena.Success);
+        Assert.Null(buena.Data!.PasswordTemporal);
+    }
+
+    // ── S-11: los cambios cierran las sesiones de esa persona ──────────────────────────────────
+
+    [Fact]
+    public async Task DarDeBajaAUnUsuario_CierraSusSesiones()
+    {
+        var e = new Entorno();
+        var sesion = e.AbrirSesion(20);
+
+        await e.Servicio.ActualizarEstadoUsuarioAsync(20, "Inactivo", e.Super);
+
+        Assert.Equal(MotivosCierreSesion.Estado, e.SesionesBase.Sesiones[sesion.SesionId].MotivoCierre);
+    }
+
+    [Fact]
+    public async Task CambiarElRol_LasGaleriasOLaMatriz_CierranLasSesionesAfectadas()
+    {
+        var e = new Entorno();
+        var deCobranzas = e.AbrirSesion(20);
+        var deOtro = e.AbrirSesion(30);
+        var deLaAdmin = e.AbrirSesion(10);
+
+        // La matriz del rol Cobranzas: salen las sesiones de las dos cobradoras, no la del administrador.
+        await e.Servicio.ReemplazarModulosPorRolAsync(RolCobranzas, [30], e.Super);
+        Assert.Equal(MotivosCierreSesion.Permisos, e.SesionesBase.Sesiones[deCobranzas.SesionId].MotivoCierre);
+        Assert.Equal(MotivosCierreSesion.Permisos, e.SesionesBase.Sesiones[deOtro.SesionId].MotivoCierre);
+        Assert.Null(e.SesionesBase.Sesiones[deLaAdmin.SesionId].CerradaEnUtc);
+
+        // Un rol nuevo y una galería nueva para la administradora: la sesión de ella también cierra.
+        var nueva = e.AbrirSesion(20);
+        await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, e.Super);
+        Assert.NotNull(e.SesionesBase.Sesiones[nueva.SesionId].CerradaEnUtc);
+
+        var otra = e.AbrirSesion(20);
+        await e.Servicio.AsignarGaleriaAUsuarioAsync(20, 4, e.Super);
+        Assert.NotNull(e.SesionesBase.Sesiones[otra.SesionId].CerradaEnUtc);
+    }
+
+    [Fact]
+    public async Task ElCambioNoLeCierraLaSesionDesdeLaQueActuaElAdministrador()
+    {
+        var e = new Entorno();
+        var propia = e.AbrirSesion(1);
+        var actor = new ActorAccesos(1, true, propia.SesionId);
+        e.AbrirSesion(20);
+
+        // Un SuperAdmin cambia la matriz de un rol que él también tiene (ejemplo): su sesión se conserva.
+        e.Roles.Dar(1, RolCobranzas);
+        await e.Servicio.ReemplazarModulosPorRolAsync(RolCobranzas, [30], actor);
+
+        Assert.Null(e.SesionesBase.Sesiones[propia.SesionId].CerradaEnUtc);
+    }
+
+    [Fact]
+    public async Task CerrarLasSesionesDeUnaPersona_LoPuedeUnAdministradorConLosSuyos()
+    {
+        var e = new Entorno();
+        var cobradora = e.AbrirSesion(20);
+        var ajena = e.AbrirSesion(30);
+
+        var suya = await e.Servicio.CerrarSesionesDeUsuarioAsync(20, e.Admin);
+        var deOtraGaleria = await e.Servicio.CerrarSesionesDeUsuarioAsync(30, e.Admin);
+
+        Assert.True(suya.Success);
+        Assert.NotNull(e.SesionesBase.Sesiones[cobradora.SesionId].CerradaEnUtc);
+        Assert.Equal(CodigosApiResponse.SinAlcance, deOtraGaleria.Codigo);
+        Assert.Null(e.SesionesBase.Sesiones[ajena.SesionId].CerradaEnUtc);
+    }
+
+    // ── Cuentas bloqueadas ─────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task SoloUnSuperAdminDesbloquea_YElAvisoQuedaAtendido()
+    {
+        var e = new Entorno();
+        e.Bloqueos.Estados[20] = new EstadoBloqueo(0, null, 2, true, DateTimeOffset.UtcNow);
+        await e.Avisos.CrearAsync(AvisoSeguridad.TipoCuentaBloqueada, 20, "Cuenta bloqueada", null);
+
+        var admin = await e.Servicio.DesbloquearUsuarioAsync(20, e.Admin);
+        Assert.Equal(CodigosApiResponse.SinAlcance, admin.Codigo);
+        Assert.True(e.Bloqueos.De(20).CuentaBloqueada);
+
+        var super = await e.Servicio.DesbloquearUsuarioAsync(20, e.Super);
+        Assert.True(super.Success);
+        Assert.False(e.Bloqueos.De(20).HayAlgoQueReiniciar);
+        Assert.Empty((await e.Servicio.ListarAvisosAsync()).Data!);
+        Assert.Contains(e.Auditoria.Filas, f => f.Accion == "ACCESOS.USUARIO.DESBLOQUEAR" && f.EntidadId == "20");
+    }
+
+    [Fact]
+    public async Task LaLista_MuestraQuienEstaBloqueado()
+    {
+        var e = new Entorno();
+        e.Bloqueos.Estados[20] = new EstadoBloqueo(0, null, 2, true, DateTimeOffset.UtcNow);
+        e.Bloqueos.Estados[10] = new EstadoBloqueo(0, DateTimeOffset.UtcNow.AddMinutes(4), 1, false, DateTimeOffset.UtcNow);
+
+        var r = await e.Servicio.ListarUsuariosAsync(e.Super);
+
+        var cobradora = r.Data!.Single(u => u.UsuarioId == 20);
+        var admin = r.Data!.Single(u => u.UsuarioId == 10);
+        Assert.True(cobradora.Bloqueada);
+        Assert.False(admin.Bloqueada);
+        Assert.NotNull(admin.BloqueadaHasta);
+    }
+
+    [Fact]
+    public async Task LasSesionesAbiertas_SeListanYSoloUnSuperAdminLasCierra()
+    {
+        var e = new Entorno();
+        var sesion = e.AbrirSesion(20);
+
+        var lista = await e.Servicio.ListarSesionesAsync();
+        var deAdmin = await e.Servicio.CerrarSesionAsync(sesion.SesionId, e.Admin);
+        var deSuper = await e.Servicio.CerrarSesionAsync(sesion.SesionId, e.Super);
+
+        Assert.Single(lista.Data!);
+        Assert.Equal(CodigosApiResponse.SinAlcance, deAdmin.Codigo);
+        Assert.True(deSuper.Success);
+        Assert.Equal(MotivosCierreSesion.Administrador, e.SesionesBase.Sesiones[sesion.SesionId].MotivoCierre);
+    }
+}

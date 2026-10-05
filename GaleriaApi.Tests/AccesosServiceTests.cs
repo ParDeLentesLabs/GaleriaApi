@@ -1,7 +1,9 @@
+using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Services.Auth;
 using GaleriaApi.Application.Interfaces.Security;
 using GaleriaApi.Domain.Entities.Auth;
 using GaleriaApi.Domain.Interfaces.Repositories.Auth;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -9,12 +11,14 @@ namespace GaleriaApi.Tests;
 
 public sealed class AccesosServiceTests
 {
+    private static readonly ActorAccesos Super = new(77, EsSuperAdmin: true);
+
     [Fact]
     public async Task ActualizarEstadoUsuarioAsync_WithInvalidState_ReturnsError()
     {
         var service = BuildService();
 
-        var response = await service.ActualizarEstadoUsuarioAsync(10, "SUSPENDIDO");
+        var response = await service.ActualizarEstadoUsuarioAsync(10, "SUSPENDIDO", Super);
 
         Assert.False(response.Success);
         Assert.Equal("Estado invalido", response.Message);
@@ -27,7 +31,7 @@ public sealed class AccesosServiceTests
         usuarios.Users[1] = new Usuario { UsuarioId = 1, Estado = "Activo", IsProtectedSystemUser = true };
         var service = BuildService(usuarios: usuarios);
 
-        var response = await service.ActualizarEstadoUsuarioAsync(1, "Inactivo");
+        var response = await service.ActualizarEstadoUsuarioAsync(1, "Inactivo", Super);
 
         Assert.False(response.Success);
         Assert.Equal("No se puede desactivar/eliminar el usuario protegido", response.Message);
@@ -40,7 +44,7 @@ public sealed class AccesosServiceTests
         usuarios.Users[2] = new Usuario { UsuarioId = 2, Estado = "Activo", IsSuperAdmin = true };
         var service = BuildService(usuarios: usuarios);
 
-        var response = await service.ReemplazarGaleriasDeUsuarioAsync(2, [1, 2, 3]);
+        var response = await service.ReemplazarGaleriasDeUsuarioAsync(2, [1, 2, 3], Super);
 
         Assert.False(response.Success);
         Assert.Equal("No se deben administrar galerias manualmente para SuperAdmin", response.Message);
@@ -54,7 +58,7 @@ public sealed class AccesosServiceTests
         var roles = new FakeRolRepository();
         var service = BuildService(usuarios: usuarios, roles: roles);
 
-        var response = await service.AsignarRolAUsuarioAsync(3, 999, actorUsuarioId: 77);
+        var response = await service.AsignarRolAUsuarioAsync(3, 999, Super);
 
         Assert.False(response.Success);
         Assert.Equal("Rol no encontrado", response.Message);
@@ -72,7 +76,7 @@ public sealed class AccesosServiceTests
         var auditoria = new FakeAuditoriaRepository();
         var service = BuildService(usuarios: usuarios, roles: roles, auditoria: auditoria);
 
-        var response = await service.AsignarRolAUsuarioAsync(4, 1, actorUsuarioId: 44);
+        var response = await service.AsignarRolAUsuarioAsync(4, 1, new ActorAccesos(44, EsSuperAdmin: true));
 
         Assert.True(response.Success);
         Assert.Contains((4, 1), roles.AssignedRoles);
@@ -118,7 +122,7 @@ public sealed class AccesosServiceTests
 
         var service = BuildService(usuarios: usuarios, roles: roles);
 
-        var response = await service.ListarUsuariosAsync();
+        var response = await service.ListarUsuariosAsync(Super);
 
         Assert.True(response.Success);
         Assert.NotNull(response.Data);
@@ -157,6 +161,8 @@ public sealed class AccesosServiceTests
         FakeAuditoriaRepository? auditoria = null,
         FakeModuloRepository? modulos = null)
     {
+        var reloj = new RelojDePrueba();
+        var configuracion = new ConfigurationBuilder().Build();
         return new AccesosService(
             roles ?? new FakeRolRepository(),
             usuarios ?? new FakeUsuarioRepository(),
@@ -164,6 +170,11 @@ public sealed class AccesosServiceTests
             modulos ?? new FakeModuloRepository(),
             auditoria ?? new FakeAuditoriaRepository(),
             new FakePasswordHasher(),
+            new ControlEnMemoria(new UsuariosEnMemoria(), new RolesEnMemoria(), new EmpresasEnMemoria()),
+            new BloqueosEnMemoria(),
+            new AvisosEnMemoria(),
+            new SesionService(new SesionesEnMemoria(), new SesionCache(reloj), reloj, configuracion),
+            configuracion,
             NullLogger<AccesosService>.Instance);
     }
 

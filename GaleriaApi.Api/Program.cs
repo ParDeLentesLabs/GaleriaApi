@@ -21,6 +21,10 @@ builder.Services.AddControllers(options =>
     // Una cuenta dada de baja deja de operar aunque su token siga vigente (va primero: responde 401).
     options.Filters.Add<GaleriaApi.Api.Filters.EstadoUsuarioFilter>();
 
+    // Y un token de acceso solo sirve mientras su sesión del servidor siga vigente: no cerrada, dentro de su límite de
+    // duración y con uso en los últimos 30 minutos (S-11 y F-02).
+    options.Filters.Add<GaleriaApi.Api.Filters.SesionActivaFilter>();
+
     // La matriz de modulos manda tambien en la API, no solo en el menu.
     options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
 
@@ -100,9 +104,44 @@ builder.Services.AddAuthorization(options =>
                   ctx.User.HasClaim("is_superadmin", "true") ||
                   ctx.User.IsInRole("SuperAdmin")));
 
+    // Gestión de usuarios: el SuperAdmin y los administradores de galería (AdminGaleria). El alcance de cada uno (a quiénes
+    // puede cambiar) lo decide AccesosService; lo que sigue siendo solo del SuperAdmin está en GestionAccesos.
+    options.AddPolicy("GestionUsuarios", policy =>
+        policy.RequireAuthenticatedUser()
+              .RequireClaim("token_type", "access")
+              .RequireAssertion(ctx =>
+                  ctx.User.HasClaim("is_superadmin", "true") ||
+                  ctx.User.IsInRole("SuperAdmin") ||
+                  ctx.User.IsInRole("AdminGaleria")));
+
     options.AddPolicy("PreAuthOrAccessToken", policy =>
         policy.RequireAuthenticatedUser().RequireAssertion(ctx =>
             ctx.User.HasClaim("token_type", "pre_auth") || ctx.User.HasClaim("token_type", "access")));
+});
+
+// Tope de ingresos por IP: además del bloqueo por cuenta (5 fallos → 5 minutos), una misma IP no puede probar claves de
+// muchas cuentas a toda velocidad (S-09). Seguridad:IngresosPorMinuto lo cambia (30 por defecto).
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (contexto, cancelacion) =>
+    {
+        contexto.HttpContext.Response.ContentType = "application/json";
+        await contexto.HttpContext.Response.WriteAsJsonAsync(new
+        {
+            message = "Demasiados intentos de ingreso desde este equipo. Espere un minuto e inténtelo de nuevo.",
+            codigo = "DEMASIADOS_INTENTOS",
+        }, cancelacion);
+    };
+    var porMinuto = int.TryParse(builder.Configuration["Seguridad:IngresosPorMinuto"], out var valor) && valor > 0 ? valor : 30;
+    options.AddPolicy("ingreso", contexto => System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+        contexto.Connection.RemoteIpAddress?.ToString() ?? "sin-ip",
+        _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+        {
+            PermitLimit = porMinuto,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+        }));
 });
 
 // nginx, en el mismo servidor, manda la IP real del cliente en X-Forwarded-For. Solo se le cree a lo
@@ -212,6 +251,7 @@ app.UseExceptionHandler(errorApp =>
 });
 
 app.UseCors(CorsPolicyName);
+app.UseRateLimiter();
 if (!app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();

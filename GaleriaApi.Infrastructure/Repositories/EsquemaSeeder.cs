@@ -28,7 +28,7 @@ public sealed class EsquemaSeeder : BaseRepository
             await using var conn = CreateConnection();
             await conn.OpenAsync(ct);
             await EsquemaFase2.AsegurarAsync(conn, ct);
-            _logger.LogInformation("Esquema al día (migraciones 027, 028 y 031 a 035).");
+            _logger.LogInformation("Esquema al día (migraciones 027, 028 y 031 a 036).");
         }
         catch (Exception ex)
         {

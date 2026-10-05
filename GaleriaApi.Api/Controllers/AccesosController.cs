@@ -1,11 +1,17 @@
+using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos.Auth;
 using GaleriaApi.Application.Interfaces.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
 
 namespace GaleriaApi.Api.Controllers;
 
+/// <summary>
+/// Accesos que solo toca el administrador supremo (SuperAdmin): roles y su matriz de módulos, auditoría, cuentas
+/// bloqueadas, avisos y sesiones abiertas. La gestión de usuarios, que también hacen los administradores de galería, está en
+/// <see cref="UsuariosAccesosController"/>. <c>GET api/accesos/roles</c> se queda aquí a propósito: el monitor de seguridad
+/// lo usa en nginx para comprobar que quien entra es SuperAdmin.
+/// </summary>
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Policy = "GestionAccesos")]
@@ -19,155 +25,34 @@ public sealed class AccesosController : ControllerBase
     }
 
     [HttpGet("roles")]
-    public async Task<ActionResult<ApiResponse<List<RolAccesoDto>>>> ListarRoles()
-    {
-        var response = await _accesosService.ListarRolesAsync();
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
+    public async Task<ActionResult> ListarRoles()
+        => this.Resultado(await _accesosService.ListarRolesAsync());
 
     [HttpGet("modulos/catalogo")]
-    public async Task<ActionResult<ApiResponse<List<ModuloAccesoDto>>>> ListarModulosCatalogo()
-    {
-        var response = await _accesosService.ListarModulosCatalogoAsync();
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
+    public async Task<ActionResult> ListarModulosCatalogo()
+        => this.Resultado(await _accesosService.ListarModulosCatalogoAsync());
 
     [HttpGet("roles/modulos/matriz")]
-    public async Task<ActionResult<ApiResponse<List<RolMatrizDto>>>> ObtenerMatrizModulos()
-    {
-        var response = await _accesosService.ObtenerMatrizModulosAsync();
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
+    public async Task<ActionResult> ObtenerMatrizModulos()
+        => this.Resultado(await _accesosService.ObtenerMatrizModulosAsync());
 
     [HttpGet("roles/{rolId:int}/modulos")]
-    public async Task<ActionResult<ApiResponse<List<int>>>> ListarModulosPorRol(int rolId)
-    {
-        var response = await _accesosService.ListarModulosPorRolAsync(rolId);
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
+    public async Task<ActionResult> ListarModulosPorRol(int rolId)
+        => this.Resultado(await _accesosService.ListarModulosPorRolAsync(rolId));
 
     [HttpPut("roles/{rolId:int}/modulos")]
-    public async Task<ActionResult<ApiResponse<string>>> ReemplazarModulosPorRol(int rolId, [FromBody] ActualizarModulosRolRequestDto request)
+    public async Task<ActionResult> ReemplazarModulosPorRol(int rolId, [FromBody] ActualizarModulosRolRequestDto request)
     {
         if (!ModelState.IsValid)
         {
             return BadRequest(ModelState);
         }
 
-        var response = await _accesosService.ReemplazarModulosPorRolAsync(rolId, request.ModuloIds, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpGet("usuarios")]
-    public async Task<ActionResult<ApiResponse<List<UsuarioDto>>>> ListarUsuarios()
-    {
-        var response = await _accesosService.ListarUsuariosAsync();
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpPost("usuarios")]
-    public async Task<ActionResult<ApiResponse<UsuarioDto>>> CrearUsuario([FromBody] CrearUsuarioAccesoRequestDto request)
-    {
-        if (!ModelState.IsValid)
-        {
-            return BadRequest(ModelState);
-        }
-
-        var response = await _accesosService.CrearUsuarioAsync(request, GetActorUsuarioId());
-        if (!response.Success || response.Data is null)
-        {
-            return BadRequest(response);
-        }
-
-        return CreatedAtAction(nameof(ListarUsuarios), new { id = response.Data.UsuarioId }, response);
-    }
-
-    /// <summary>Corrige nombre, apellido, correo y telefono de un usuario.</summary>
-    [HttpPut("usuarios/{usuarioId:int}")]
-    public async Task<ActionResult<ApiResponse<UsuarioDto>>> ActualizarUsuario(
-        int usuarioId, [FromBody] ActualizarUsuarioRequestDto request)
-    {
-        var resultado = await _accesosService.ActualizarUsuarioAsync(usuarioId, request, GetActorUsuarioId());
-        return resultado.Success ? Ok(resultado) : BadRequest(resultado);
-    }
-
-    /// <summary>Restablece la contrasena. Sin cuerpo, el sistema genera una temporal.</summary>
-    [HttpPost("usuarios/{usuarioId:int}/password")]
-    public async Task<ActionResult<ApiResponse<PasswordRestablecidaDto>>> RestablecerPassword(
-        int usuarioId, [FromBody] RestablecerPasswordRequestDto? request)
-    {
-        var resultado = await _accesosService.RestablecerPasswordAsync(usuarioId, request?.Password, GetActorUsuarioId());
-        return resultado.Success ? Ok(resultado) : BadRequest(resultado);
-    }
-
-    [HttpPost("usuarios/{usuarioId:int}/roles/{rolId:int}")]
-    public async Task<ActionResult<ApiResponse<string>>> AsignarRolAUsuario(int usuarioId, int rolId)
-    {
-        var response = await _accesosService.AsignarRolAUsuarioAsync(usuarioId, rolId, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpDelete("usuarios/{usuarioId:int}/roles/{rolId:int}")]
-    public async Task<ActionResult<ApiResponse<string>>> RevocarRolDeUsuario(int usuarioId, int rolId)
-    {
-        var response = await _accesosService.RevocarRolDeUsuarioAsync(usuarioId, rolId, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpPut("usuarios/{usuarioId:int}/estado")]
-    public async Task<ActionResult<ApiResponse<string>>> ActualizarEstadoUsuario(int usuarioId, [FromBody] ActualizarEstadoUsuarioRequestDto request)
-    {
-        if (!ModelState.IsValid)
-        {
-            return BadRequest(ModelState);
-        }
-
-        var response = await _accesosService.ActualizarEstadoUsuarioAsync(usuarioId, request.Estado, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpGet("usuarios/{usuarioId:int}/galerias")]
-    public async Task<ActionResult<ApiResponse<List<EmpresaDto>>>> ListarGaleriasPorUsuario(int usuarioId)
-    {
-        var response = await _accesosService.ListarGaleriasPorUsuarioAsync(usuarioId);
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpPut("usuarios/{usuarioId:int}/galerias")]
-    public async Task<ActionResult<ApiResponse<string>>> ReemplazarGaleriasDeUsuario(int usuarioId, [FromBody] ActualizarGaleriasUsuarioRequestDto request)
-    {
-        if (!ModelState.IsValid)
-        {
-            return BadRequest(ModelState);
-        }
-
-        var response = await _accesosService.ReemplazarGaleriasDeUsuarioAsync(usuarioId, request.EmpresaIds, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpPost("usuarios/{usuarioId:int}/galerias/{empresaId:int}")]
-    public async Task<ActionResult<ApiResponse<string>>> AsignarGaleriaAUsuario(int usuarioId, int empresaId)
-    {
-        var response = await _accesosService.AsignarGaleriaAUsuarioAsync(usuarioId, empresaId, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpDelete("usuarios/{usuarioId:int}/galerias/{empresaId:int}")]
-    public async Task<ActionResult<ApiResponse<string>>> RevocarGaleriaDeUsuario(int usuarioId, int empresaId)
-    {
-        var response = await _accesosService.RevocarGaleriaDeUsuarioAsync(usuarioId, empresaId, GetActorUsuarioId());
-        return response.Success ? Ok(response) : BadRequest(response);
-    }
-
-    [HttpGet("empresas")]
-    public async Task<ActionResult<ApiResponse<List<EmpresaDto>>>> ListarEmpresasActivas()
-    {
-        var response = await _accesosService.ListarEmpresasActivasAsync();
-        return response.Success ? Ok(response) : BadRequest(response);
+        return this.Resultado(await _accesosService.ReemplazarModulosPorRolAsync(rolId, request.ModuloIds, ActorDeAccesos.Desde(User)));
     }
 
     [HttpGet("auditoria")]
-    public async Task<ActionResult<ApiResponse<List<AuditoriaSeguridadDto>>>> ListarAuditoria(
+    public async Task<ActionResult> ListarAuditoria(
         [FromQuery] int? actorUsuarioId = null,
         [FromQuery] string? accion = null,
         [FromQuery] DateTime? desdeUtc = null,
@@ -176,13 +61,28 @@ public sealed class AccesosController : ControllerBase
     {
         // Sin tope, «take=1000000» traía la auditoría entera de una vez (B-21 del CODIGO 123).
         take = Math.Clamp(take, 1, 500);
-        var response = await _accesosService.ListarAuditoriaAsync(actorUsuarioId, accion, desdeUtc, hastaUtc, take);
-        return response.Success ? Ok(response) : BadRequest(response);
+        return this.Resultado(await _accesosService.ListarAuditoriaAsync(actorUsuarioId, accion, desdeUtc, hastaUtc, take));
     }
 
-    private int? GetActorUsuarioId()
-    {
-        var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        return int.TryParse(claim, out var actorUsuarioId) ? actorUsuarioId : null;
-    }
+    /// <summary>Cuentas bloqueadas por intentos fallidos y otros avisos que esperan a un SuperAdmin.</summary>
+    [HttpGet("avisos")]
+    public async Task<ActionResult> ListarAvisos()
+        => this.Resultado(await _accesosService.ListarAvisosAsync());
+
+    [HttpPost("avisos/{avisoId:int}/atender")]
+    public async Task<ActionResult> AtenderAviso(int avisoId)
+        => this.Resultado(await _accesosService.AtenderAvisoAsync(avisoId, ActorDeAccesos.Desde(User)));
+
+    /// <summary>Deja la cuenta sin fallos ni bloqueos: ya puede ingresar con su clave.</summary>
+    [HttpPost("usuarios/{usuarioId:int}/desbloquear")]
+    public async Task<ActionResult> DesbloquearUsuario(int usuarioId)
+        => this.Resultado(await _accesosService.DesbloquearUsuarioAsync(usuarioId, ActorDeAccesos.Desde(User)));
+
+    [HttpGet("sesiones")]
+    public async Task<ActionResult> ListarSesiones()
+        => this.Resultado(await _accesosService.ListarSesionesAsync());
+
+    [HttpPost("sesiones/{sesionId:guid}/cerrar")]
+    public async Task<ActionResult> CerrarSesion(Guid sesionId)
+        => this.Resultado(await _accesosService.CerrarSesionAsync(sesionId, ActorDeAccesos.Desde(User)));
 }
