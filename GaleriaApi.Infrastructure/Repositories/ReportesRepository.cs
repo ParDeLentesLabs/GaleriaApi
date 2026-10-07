@@ -604,13 +604,14 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                 CASE WHEN ISNULL(c.DeudaDolares,0) - ISNULL(pl.PagoDolares,0) + ISNULL(q.CuotaDolares,0) > 0
                      THEN ISNULL(c.DeudaDolares,0) - ISNULL(pl.PagoDolares,0) + ISNULL(q.CuotaDolares,0)
                      ELSE 0 END                                 AS SaldoDolares,
-                ISNULL(p.CancelaMantenimiento,'PENDIENTE')      AS Concepto,
+                ISNULL({SqlBanderas.MantenimientoDe("p", "bf")},'PENDIENTE') AS Concepto,
                 NULL                                            AS FechaVencimiento
             FROM dbo.PadronActivo p
             LEFT JOIN dbo.Inquilino inq ON inq.InquilinoId = p.InquilinoId
             LEFT JOIN Cargos      c  ON c.Puesto  = LTRIM(RTRIM(p.Puesto)) AND c.Reg  = p.Reg
             LEFT JOIN Cuotas      q  ON q.Puesto  = LTRIM(RTRIM(p.Puesto)) AND q.Reg  = p.Reg
             LEFT JOIN PagosLibres pl ON pl.Puesto = LTRIM(RTRIM(p.Puesto)) AND pl.Reg = p.Reg
+            {SqlBanderas.Resumen("p", "bf")}
             WHERE p.EmpresaId = @EmpresaId
               AND ISNULL(p.Activo,'S') <> 'N'
               AND p.Puesto IS NOT NULL{filtroPiso}
