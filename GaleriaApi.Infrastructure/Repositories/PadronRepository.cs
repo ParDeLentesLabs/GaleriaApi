@@ -20,7 +20,9 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
     public async Task<IReadOnlyList<Padron>> ListarPorEmpresaAsync(int empresaId, CancellationToken cancellationToken = default)
     {
-        const string sql = """
+        // Las marcas «Alquileres» y «Mantenimiento» salen de las cuotas (SqlBanderas), no de lo guardado. Es la lista
+        // completa: el resumen recorre Movimiento una sola vez en vez de mirar las cuotas de cada contrato.
+        var sql = $"""
             SELECT
                 p.PadronId,
                 p.EmpresaId,
@@ -49,8 +51,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.Orden,
                 p.Moneda,
                 p.Libre,
-                p.CancelaAlquiler,
-                p.CancelaMantenimiento,
+                {SqlBanderas.AlquilerDe("p", "bf")} AS CancelaAlquiler,
+                {SqlBanderas.MantenimientoDe("p", "bf")} AS CancelaMantenimiento,
                 p.Upe,
                 p.InquilinoId,
                 p.TiendaId,
@@ -58,6 +60,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            {SqlBanderas.Resumen("p", "bf", sinBloqueo: true)}
             WHERE p.EmpresaId = @EmpresaId
             ORDER BY p.Puesto, p.Reg;
             """;
@@ -171,8 +174,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                     p.Orden,
                     p.Moneda,
                     p.Libre,
-                    p.CancelaAlquiler,
-                    p.CancelaMantenimiento,
+                    {SqlBanderas.Alquiler("p", sinBloqueo: true)} AS CancelaAlquiler,
+                    {SqlBanderas.Mantenimiento("p", sinBloqueo: true)} AS CancelaMantenimiento,
                     p.Upe,
                     p.InquilinoId,
                     p.TiendaId,
@@ -326,7 +329,9 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
 
     public async Task<Padron?> ObtenerPendienteAsync(int empresaId, string puesto, string dni, CancellationToken cancellationToken = default)
     {
-        const string sql = """
+        // «Pendiente» es el alquiler que tiene cuotas con saldo (SqlBanderas), no lo que diga la marca guardada: así
+        // un contrato pagado entero no se ofrece para cobrar y uno con cuotas por cobrar no se pierde por una marca vieja.
+        var sql = $"""
             SELECT TOP 1
                 p.PadronId,
                 p.EmpresaId,
@@ -355,8 +360,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 p.Orden,
                 p.Moneda,
                 p.Libre,
-                p.CancelaAlquiler,
-                p.CancelaMantenimiento,
+                b.CancelaAlquiler,
+                b.CancelaMantenimiento,
                 p.Upe,
                 p.InquilinoId,
                 p.TiendaId,
@@ -364,10 +369,12 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             FROM dbo.PadronActivo p WITH (NOLOCK)
             LEFT JOIN dbo.Piso piso WITH (NOLOCK) ON piso.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i WITH (NOLOCK) ON i.InquilinoId = p.InquilinoId
+            CROSS APPLY (SELECT {SqlBanderas.Alquiler("p", sinBloqueo: true)}       AS CancelaAlquiler,
+                                {SqlBanderas.Mantenimiento("p", sinBloqueo: true)}  AS CancelaMantenimiento) b
             WHERE p.EmpresaId = @EmpresaId
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Puesto, '')))) = @Puesto
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Dni, '')))) = @Dni
-              AND UPPER(LTRIM(RTRIM(ISNULL(p.CancelaAlquiler, '')))) = 'PENDIENTE'
+              AND UPPER(LTRIM(RTRIM(ISNULL(b.CancelaAlquiler, '')))) = 'PENDIENTE'
               AND UPPER(LTRIM(RTRIM(ISNULL(p.Activo, '')))) NOT IN ('N', '0', 'FALSE')
             ORDER BY p.PadronId;
             """;

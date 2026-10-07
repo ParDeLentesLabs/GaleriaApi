@@ -20,4 +20,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- SqlBanderas es interna: su prueba comprueba que las dos formas de la regla no se separen. -->
+    <InternalsVisibleTo Include="GaleriaApi.Tests" />
+  </ItemGroup>
+
 </Project>

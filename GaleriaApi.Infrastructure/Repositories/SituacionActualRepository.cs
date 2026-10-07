@@ -270,12 +270,13 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
                             NULLIF(LTRIM(RTRIM(i.RepresentanteLegal)), ''))                      AS RepresentanteLegal,
                    COALESCE(NULLIF(LTRIM(RTRIM(p.Telefono)), ''), NULLIF(LTRIM(RTRIM(p.Celular)), ''),
                             NULLIF(LTRIM(RTRIM(i.Telefono)), ''))                                AS Telefono,
-                   NULLIF(LTRIM(RTRIM(p.CancelaAlquiler)), '')                                   AS CancelaAlquiler,
-                   NULLIF(LTRIM(RTRIM(p.CancelaMantenimiento)), '')                              AS CancelaMantenimiento
+                   NULLIF(LTRIM(RTRIM({SqlBanderas.AlquilerDe("p", "bf")})), '')                 AS CancelaAlquiler,
+                   NULLIF(LTRIM(RTRIM({SqlBanderas.MantenimientoDe("p", "bf")})), '')            AS CancelaMantenimiento
             INTO #c
             FROM dbo.Padron p
             LEFT JOIN dbo.Piso pi ON pi.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId
+            {SqlBanderas.Resumen("p", "bf")}
             WHERE p.EmpresaId = @EmpresaId
               AND p.BorradoLogico = 0
               AND ({filtro});

@@ -1601,10 +1601,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         // primero los contratos del cliente (por el DNI del padrón, de sus cargos o de sus recibos) y
         // de ellos se leen, igual que en el estado de cuenta por tienda, los cargos, las cuotas, los
         // descuentos y los recibos válidos.
-        //   - JOIN Padron en Puesto+Reg para excluir cancela_al='CANCELADO' y activo='N' (como FoxPro).
+        //   - JOIN Padron en Puesto+Reg para excluir los contratos ya cancelados y los activo='N' (como FoxPro).
+        //     «Cancelado» sale de las cuotas del concepto que se mira (SqlBanderas), no de la marca guardada: una
+        //     marca vieja escondía la deuda de un contrato con cuotas por cobrar. Antes, además, mantenimiento
+        //     miraba la marca de alquiler: con la marca calculada, el contrato que ya pagó todo su alquiler
+        //     desaparecería de «Ver deudas del cliente» aunque debiera mantenimiento.
         //   - ALQUILER: Fecha=FechaVen1, Concepto con el rango de fechas.
         //   - MANTENIMIENTO: Fecha=Hasta.
         //   - Con incluirAnulados los recibos anulados vuelven con Op='A': se ven, pero no suman.
+        var banderaDelGrupo = grupo.Trim().Equals("MANTENIMIENTO", StringComparison.OrdinalIgnoreCase)
+            ? SqlBanderas.Mantenimiento("p")
+            : SqlBanderas.Alquiler("p");
         var sql = $"""
             WITH Claves AS (
                 SELECT LTRIM(RTRIM(p.Puesto)) AS Puesto, p.Reg
@@ -1627,7 +1634,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                  AND LTRIM(RTRIM(p.Puesto)) = k.Puesto
                  AND p.Reg = k.Reg
                 WHERE (@SoloTienda = 0 OR k.Puesto = @Tienda)
-                  AND (p.CancelaAlquiler IS NULL OR UPPER(LTRIM(RTRIM(p.CancelaAlquiler))) <> 'CANCELADO')
+                  AND ISNULL(UPPER(LTRIM(RTRIM({banderaDelGrupo}))), '') <> 'CANCELADO'
                   AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
             )
             -- Cargos de CTA_CTE (Op='E'); los que tienen cuota se muestran desde la cuota
