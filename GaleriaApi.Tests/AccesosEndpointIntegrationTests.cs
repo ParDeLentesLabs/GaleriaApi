@@ -8,10 +8,13 @@ using Xunit;
 
 namespace GaleriaApi.Tests;
 
+/// <summary>
+/// Arrancan la API entera, con sus sembradores, y escriben: solo corren contra una copia (<see cref="BaseDePrueba"/>), nunca contra
+/// GaleriaDev. Sin <c>GALERIA_TEST_CONNECTION</c> salen omitidas y ni siquiera se crea el host (B-13 del CODIGO 123). Usan el usuario
+/// de desarrollo juan@ejemplo.com, así que la copia tiene que traer su clave (una copia de GaleriaDev; la de QA no la tiene).
+/// </summary>
 public sealed class AccesosEndpointIntegrationTests : IClassFixture<WebApplicationFactory<Program>>
 {
-    private const string RunIntegrationEnvVar = "RUN_ACCESOS_INTEGRATION_TESTS";
-
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
@@ -21,6 +24,8 @@ public sealed class AccesosEndpointIntegrationTests : IClassFixture<WebApplicati
 
     public AccesosEndpointIntegrationTests(WebApplicationFactory<Program> factory)
     {
+        // La API lee la cadena del appsettings (GaleriaDev en la PC): la variable de entorno la pisa con la de la copia.
+        Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", BaseDePrueba.CadenaSegura());
         _client = factory.WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");
@@ -31,15 +36,10 @@ public sealed class AccesosEndpointIntegrationTests : IClassFixture<WebApplicati
             });
     }
 
-    [Fact]
+    [FactIntegracion]
     [Trait("Category", "Integration")]
     public async Task GetAccesosUsuarios_WithFullAuthFlow_SetsJuanAsSuperAdmin()
     {
-        if (!ShouldRunIntegrationTests())
-        {
-            return;
-        }
-
         var juan = await GetJuanFromAccesosAsync();
 
         Assert.NotNull(juan);
@@ -47,15 +47,10 @@ public sealed class AccesosEndpointIntegrationTests : IClassFixture<WebApplicati
         Assert.Contains(juan.Roles, role => string.Equals(role, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
+    [FactIntegracion]
     [Trait("Category", "Integration")]
     public async Task GetAccesosUsuarios_WithFullAuthFlow_SetsJuanAsProtectedSystemUser()
     {
-        if (!ShouldRunIntegrationTests())
-        {
-            return;
-        }
-
         var juan = await GetJuanFromAccesosAsync();
 
         Assert.NotNull(juan);
@@ -124,11 +119,5 @@ public sealed class AccesosEndpointIntegrationTests : IClassFixture<WebApplicati
         Assert.NotNull(usuarios.Data);
 
         return usuarios.Data!.SingleOrDefault(u => string.Equals(u.Email, "juan@ejemplo.com", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool ShouldRunIntegrationTests()
-    {
-        var value = Environment.GetEnvironmentVariable(RunIntegrationEnvVar);
-        return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 }
