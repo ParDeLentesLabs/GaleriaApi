@@ -73,14 +73,31 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
         AddParameter(command, "@UsuarioId", usuarioId);
 
         await connection.OpenAsync();
-        using var reader = await command.ExecuteReaderAsync();
 
-        if (await reader.ReadAsync())
+        Usuario? usuario = null;
+        var traeLasMarcas = false;
+        await using (var reader = await command.ExecuteReaderAsync())
         {
-            return MapUsuarioSimpleFromReader(reader);
+            if (await reader.ReadAsync())
+            {
+                traeLasMarcas = HasColumn(reader, "IsSuperAdmin") && HasColumn(reader, "IsProtectedSystemUser");
+                usuario = MapUsuarioSimpleFromReader(reader);
+            }
         }
 
-        return null;
+        // B-54: sp_Usuario_ObtenerPorId no devuelve IsSuperAdmin ni IsProtectedSystemUser y el mapeo las dejaba en falso, así que las
+        // reglas de Accesos (el usuario protegido, quién es SuperAdmin) no las veían. Se leen de la tabla, como hace ListarAsync.
+        if (usuario is not null && !traeLasMarcas)
+        {
+            var marcas = await ObtenerFlagsUsuariosAsync(connection, usuarioId);
+            if (marcas.TryGetValue(usuarioId, out var m))
+            {
+                usuario.IsSuperAdmin = m.isSuperAdmin;
+                usuario.IsProtectedSystemUser = m.isProtectedSystemUser;
+            }
+        }
+
+        return usuario;
     }
 
     public async Task<int> ActualizarAsync(int usuarioId, string nombre, string? apellido, string email, string? nombreUsuario, string? telefono, string? estado)
@@ -245,17 +262,25 @@ public sealed class UsuarioRepository : BaseRepository, IUsuarioRepository
         return usuarios;
     }
 
-    private static async Task<Dictionary<int, (bool isSuperAdmin, bool isProtectedSystemUser)>> ObtenerFlagsUsuariosAsync(SqlConnection connection)
+    private static async Task<Dictionary<int, (bool isSuperAdmin, bool isProtectedSystemUser)>> ObtenerFlagsUsuariosAsync(SqlConnection connection, int? soloElUsuario = null)
     {
         var flagsByUser = new Dictionary<int, (bool isSuperAdmin, bool isProtectedSystemUser)>();
 
         using var command = new SqlCommand(
-            @"SELECT UsuarioId, IsSuperAdmin, IsProtectedSystemUser
-              FROM dbo.Usuario;",
+            soloElUsuario is null
+                ? @"SELECT UsuarioId, IsSuperAdmin, IsProtectedSystemUser
+                    FROM dbo.Usuario;"
+                : @"SELECT UsuarioId, IsSuperAdmin, IsProtectedSystemUser
+                    FROM dbo.Usuario
+                    WHERE UsuarioId = @UsuarioId;",
             connection)
         {
             CommandType = CommandType.Text
         };
+        if (soloElUsuario is not null)
+        {
+            command.Parameters.Add("@UsuarioId", SqlDbType.Int).Value = soloElUsuario.Value;
+        }
 
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
