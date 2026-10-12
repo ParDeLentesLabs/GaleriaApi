@@ -119,19 +119,20 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
         try
         {
-            // 1. Generar número de recibo correlativo para cobros
+            // 1. Número de recibo correlativo para cobros: se toma más abajo, después de comprobar el contrato (paso 2), para que un
+            //    cobro rechazado no use la numeración (leer el último número bloquea los cobros de toda la galería).
             bool esAlquiler = grupo.StartsWith("ALQ", StringComparison.OrdinalIgnoreCase);
             var prefix = esAlquiler ? "CO" : "CM";
-            var recibo = await GenerarReciboAsync(connection, transaction, empresaId, prefix, cancellationToken);
 
             // 2. Datos del contrato desde Padron (RUC, Rep. Legal, Moneda, Nombre, DNI).
-            //    Se prioriza el Reg indicado para no mezclar contratos de la misma tienda.
+            //    Con Reg, el de ese Reg (no se mezclan contratos de la misma tienda); sin Reg, el vigente de la tienda.
             string? ruc = null;
             string? rl = null;
             string? monedaContrato = null;
             string? nombreContrato = null;
             string? dniContrato = null;
             string? pisoContrato = null;
+            var hayContrato = false;
             // El nombre del recibo es el del inquilino (quien paga); Padron.Nombre suele traer
             // el nombre del local ("LOCAL 1101"), así que se prioriza el del cliente.
             const string padronSql = """
@@ -147,6 +148,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 WHERE pa.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(pa.Puesto)) = @Tienda
                   AND ISNULL(pa.Activo,'') <> 'N'
+                  AND (@Reg IS NULL OR pa.Reg = @Reg)
                 ORDER BY CASE WHEN @Reg IS NOT NULL AND pa.Reg = @Reg THEN 0 ELSE 1 END,
                          -- Sin Reg, el vigente: el firmado a futuro (FUTURO) tiene un Reg mayor pero aún no empieza.
                          CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(pa.Situacion, '')))) = 'FUTURO' THEN 1 ELSE 0 END, pa.Reg DESC;
@@ -159,6 +161,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 await using var pr = await padronCmd.ExecuteReaderAsync(cancellationToken);
                 if (await pr.ReadAsync(cancellationToken))
                 {
+                    hayContrato    = true;
                     ruc            = pr.IsDBNull(0) ? null : pr.GetString(0);
                     rl             = pr.IsDBNull(1) ? null : pr.GetString(1);
                     monedaContrato = pr.IsDBNull(2) ? null : pr.GetString(2);
@@ -167,6 +170,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     pisoContrato   = pr.IsDBNull(5) ? null : pr.GetString(5);
                 }
             }
+
+            // El cobro es de un contrato que existe: de esa tienda y, con Reg, de ese Reg (B-56). Antes, sin fila (tienda inexistente, Reg de
+            // otra tienda o que no existe, contrato anulado) seguía igual y dejaba un recibo válido sin contrato, que entraba a la caja y al
+            // tablero. Va antes de tomar el número de recibo: un cobro rechazado no usa la numeración.
+            if (ReglasCobro.MotivoSinContrato(hayContrato, tienda, reg) is { } motivoSinContrato)
+                throw new InvalidOperationException(motivoSinContrato);
+
+            var recibo = await GenerarReciboAsync(connection, transaction, empresaId, prefix, cancellationToken);
 
             // Regla de negocio (quien paga es el cliente; nosotros registramos):
             //  - ALQUILER se cobra en la moneda del contrato; MANTENIMIENTO siempre en soles.
@@ -1601,10 +1612,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         // primero los contratos del cliente (por el DNI del padrón, de sus cargos o de sus recibos) y
         // de ellos se leen, igual que en el estado de cuenta por tienda, los cargos, las cuotas, los
         // descuentos y los recibos válidos.
-        //   - JOIN Padron en Puesto+Reg para excluir cancela_al='CANCELADO' y activo='N' (como FoxPro).
+        //   - JOIN Padron en Puesto+Reg para excluir los contratos ya cancelados y los activo='N' (como FoxPro).
+        //     «Cancelado» sale de las cuotas del concepto que se mira (SqlBanderas), no de la marca guardada: una
+        //     marca vieja escondía la deuda de un contrato con cuotas por cobrar. Antes, además, mantenimiento
+        //     miraba la marca de alquiler: con la marca calculada, el contrato que ya pagó todo su alquiler
+        //     desaparecería de «Ver deudas del cliente» aunque debiera mantenimiento.
         //   - ALQUILER: Fecha=FechaVen1, Concepto con el rango de fechas.
         //   - MANTENIMIENTO: Fecha=Hasta.
         //   - Con incluirAnulados los recibos anulados vuelven con Op='A': se ven, pero no suman.
+        var banderaDelGrupo = grupo.Trim().Equals("MANTENIMIENTO", StringComparison.OrdinalIgnoreCase)
+            ? SqlBanderas.Mantenimiento("p")
+            : SqlBanderas.Alquiler("p");
         var sql = $"""
             WITH Claves AS (
                 SELECT LTRIM(RTRIM(p.Puesto)) AS Puesto, p.Reg
@@ -1627,7 +1645,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                  AND LTRIM(RTRIM(p.Puesto)) = k.Puesto
                  AND p.Reg = k.Reg
                 WHERE (@SoloTienda = 0 OR k.Puesto = @Tienda)
-                  AND (p.CancelaAlquiler IS NULL OR UPPER(LTRIM(RTRIM(p.CancelaAlquiler))) <> 'CANCELADO')
+                  AND ISNULL(UPPER(LTRIM(RTRIM({banderaDelGrupo}))), '') <> 'CANCELADO'
                   AND (p.Activo IS NULL OR UPPER(LTRIM(RTRIM(p.Activo))) <> 'N')
             )
             -- Cargos de CTA_CTE (Op='E'); los que tienen cuota se muestran desde la cuota

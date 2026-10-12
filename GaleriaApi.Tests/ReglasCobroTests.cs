@@ -99,4 +99,34 @@ public class ReglasCobroTests
     {
         Assert.Equal("Neg", ReglasCobro.EvaluarExceso(100, 0, aceptarSinSaldo: true, "S/"));
     }
+
+    [Theory]
+    [InlineData("101", 52766)]
+    [InlineData("101", 0)]
+    public void MotivoSinContrato_ConContrato_NoRechaza(string tienda, int reg)
+    {
+        Assert.Null(ReglasCobro.MotivoSinContrato(hayContrato: true, tienda, reg));
+    }
+
+    [Fact]
+    public void MotivoSinContrato_ConRegQueNoCorresponde_NombraLaTiendaYElReg()
+    {
+        // B-56: tienda que no existe, Reg de otra tienda, Reg inexistente o contrato anulado llegan aquí con «no hay contrato».
+        var motivo = ReglasCobro.MotivoSinContrato(hayContrato: false, "ZZZ999", 1);
+
+        Assert.NotNull(motivo);
+        Assert.Contains("ZZZ999", motivo);
+        Assert.Contains("Reg 1", motivo);
+        Assert.Contains("contrato activo", motivo);
+    }
+
+    [Fact]
+    public void MotivoSinContrato_SinRegYSinContratoEnLaTienda_NombraLaTienda()
+    {
+        var motivo = ReglasCobro.MotivoSinContrato(hayContrato: false, "ZZZ998", 0);
+
+        Assert.NotNull(motivo);
+        Assert.Contains("ZZZ998", motivo);
+        Assert.DoesNotContain("Reg", motivo);
+    }
 }
