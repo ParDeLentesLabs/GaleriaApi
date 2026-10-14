@@ -64,7 +64,7 @@ public sealed class LocalComercialService : ILocalComercialService
         await ValidarAccesoAsync(usuarioId, empresaId);
 
         if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, null, cancellationToken))
-            throw new InvalidOperationException($"Ya existe un local con el código '{dto.Codigo}' en esta galería.");
+            throw new InvalidOperationException($"Ya existe una tienda con el número '{dto.Codigo}' en esta galería.");
         await ValidarPisoAsync(empresaId, dto.PisoId, cancellationToken);
 
         var local = MapToEntity(dto, empresaId);
@@ -82,7 +82,7 @@ public sealed class LocalComercialService : ILocalComercialService
         if (existing is null || existing.EmpresaId != empresaId) return null;
 
         if (await _localRepository.ExisteCodigoAsync(empresaId, dto.Codigo, tiendaId, cancellationToken))
-            throw new InvalidOperationException($"Ya existe otro local con el código '{dto.Codigo}' en esta galería.");
+            throw new InvalidOperationException($"Ya existe otra tienda con el número '{dto.Codigo}' en esta galería.");
         await ValidarPisoAsync(empresaId, dto.PisoId, cancellationToken);
 
         var local = MapToEntity(dto, empresaId);

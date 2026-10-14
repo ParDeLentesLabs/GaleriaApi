@@ -14,6 +14,7 @@ public sealed class PadronService : IPadronService
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ILocalComercialRepository _localComercialRepository;
     private readonly IDeudaRepository _deudaRepository;
+    private readonly IInquilinoRepository _inquilinoRepository;
     private readonly ILogger<PadronService> _logger;
 
     public PadronService(
@@ -21,12 +22,14 @@ public sealed class PadronService : IPadronService
         IEmpresaRepository empresaRepository,
         ILocalComercialRepository localComercialRepository,
         IDeudaRepository deudaRepository,
+        IInquilinoRepository inquilinoRepository,
         ILogger<PadronService> logger)
     {
         _padronRepository = padronRepository;
         _empresaRepository = empresaRepository;
         _localComercialRepository = localComercialRepository;
         _deudaRepository = deudaRepository;
+        _inquilinoRepository = inquilinoRepository;
         _logger = logger;
     }
 
@@ -464,6 +467,15 @@ public sealed class PadronService : IPadronService
     {
         var tiendaId = await ResolveTiendaIdAsync(empresaId, dto, cancellationToken);
 
+        // El nombre del contrato es el de quien alquila: si no se escribe, el del inquilino elegido (el nombre del local no cuenta).
+        string? nombreInquilino = null;
+        if (string.IsNullOrWhiteSpace(dto.Nombre) && dto.InquilinoId is > 0)
+        {
+            nombreInquilino = (await _inquilinoRepository.ObtenerPorIdAsync(dto.InquilinoId.Value, empresaId, cancellationToken))?.Nombre;
+        }
+
+        var nombre = NombreContrato.Resolver(dto.Nombre, nombreInquilino);
+
         // Situaciones conocidas. FUTURO no se elige: el alta y la edición lo deciden por la fecha de inicio (un FUTURO
         // pedido sin fecha quedaba así para siempre, B-25). Vacío se conserva en los contratos antiguos que lo tienen.
         var situacion = dto.Situacion?.Trim().ToUpperInvariant();
@@ -498,7 +510,8 @@ public sealed class PadronService : IPadronService
             Reg = dto.Reg,
             PisoId = dto.PisoId,
             PisoTexto = dto.PisoTexto,
-            Nombre = dto.Nombre,
+            // El nombre del contrato es el de quien alquila (su razón social), no el nombre del local: sin uno escrito sale del inquilino.
+            Nombre = nombre,
             Situacion = situacion,
             Ruc = dto.Ruc,
             Dni = dto.Dni,
