@@ -148,9 +148,10 @@ public sealed class PadronController : ControllerBase
             return error;
         }
 
-        if (dto is null || string.IsNullOrWhiteSpace(dto.Puesto) || string.IsNullOrWhiteSpace(dto.Nombre))
+        // El nombre no se pide aquí: lo resuelve el servicio (el escrito o, si falta, el del inquilino elegido).
+        if (dto is null || string.IsNullOrWhiteSpace(dto.Puesto))
         {
-            return BadRequest(new { message = "Puesto y nombre son obligatorios." });
+            return BadRequest(new { message = "El número de tienda es obligatorio." });
         }
 
         try
@@ -204,9 +205,9 @@ public sealed class PadronController : ControllerBase
             return error;
         }
 
-        if (dto is null || string.IsNullOrWhiteSpace(dto.Puesto) || string.IsNullOrWhiteSpace(dto.Nombre))
+        if (dto is null || string.IsNullOrWhiteSpace(dto.Puesto))
         {
-            return BadRequest(new { message = "Puesto y nombre son obligatorios." });
+            return BadRequest(new { message = "El número de tienda es obligatorio." });
         }
 
         try
