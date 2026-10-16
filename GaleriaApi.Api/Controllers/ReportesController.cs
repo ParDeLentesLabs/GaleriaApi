@@ -54,8 +54,9 @@ public sealed class ReportesController : ControllerBase
         }
     }
 
-    /// <summary>Listado de recibos anulados.</summary>
+    /// <summary>Listado de recibos anulados. Es un reporte de auditoría: lo pide su propio módulo (Recibos Anulados), no cualquiera de Reportes.</summary>
     [HttpGet("recibos-anulados")]
+    [Modulo(4016)]
     public async Task<ActionResult<IReadOnlyList<ReciboAnuladoDto>>> RecibosAnulados(
         [FromQuery] string? fechaDesde,
         [FromQuery] string? fechaHasta,
@@ -63,6 +64,25 @@ public sealed class ReportesController : ControllerBase
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
         return Ok(await _service.ObtenerRecibosAnuladosAsync(empresaId, fechaDesde, fechaHasta, ct));
+    }
+
+    /// <summary>
+    /// Cobros contra anulados (reporte «Cobros y Anulaciones»): de lo cobrado en el período, cuánto se anuló, por día, concepto y cajero, y qué
+    /// anulados volvieron a cobrarse. El período es el de la fecha del recibo; sin fechas, el mes en curso. Reporte de auditoría: lo
+    /// pide su propio módulo (Cobros y Anulaciones).
+    /// </summary>
+    [HttpGet("cobros-anulaciones")]
+    [Modulo(4028)]
+    public async Task<ActionResult<CobrosAnulacionesDto>> CobrosAnulaciones(
+        [FromQuery] string? fechaDesde,
+        [FromQuery] string? fechaHasta,
+        [FromQuery] string? grupo,
+        [FromQuery] string? usuario,
+        [FromQuery] string? tienda,
+        CancellationToken ct)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        return Ok(await _service.ObtenerCobrosAnulacionesAsync(empresaId, fechaDesde, fechaHasta, grupo, usuario, tienda, ct));
     }
 
     /// <summary>Fechas de vencimiento de contratos/padron.</summary>

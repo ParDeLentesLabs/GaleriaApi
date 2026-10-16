@@ -93,10 +93,16 @@ public interface ICobranzaRepository
         bool conservarTipoCambio,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Anula un egreso de caja (Estado = 0 y FechaAnu) y deja su registro: quién, cuándo y por qué. Devuelve las filas anuladas
+    /// (0 si no hay un egreso vigente con ese número).
+    /// </summary>
     Task<int> AnularEgresoCajaAsync(
         int empresaId,
+        int usuarioId,
         string recibo,
         string usuario,
+        string? motivo,
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<EstadoCuentaLinea>> ObtenerEstadoCuentaAsync(
@@ -177,13 +183,32 @@ public interface ICobranzaRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Anula un recibo: marca Estado=0, guarda FechaAnu y revierte SituacionActual.
+    /// Anula un recibo: marca Estado=0, guarda FechaAnu, deshace sus pagos a cuota, revierte SituacionActual, deja la bandera guardada del
+    /// padrón en PENDIENTE si el contrato vuelve a deber y registra quién, cuándo y por qué, todo en una transacción.
     /// Lanza InvalidOperationException si el recibo no existe, ya está anulado o no pertenece a la empresa.
     /// </summary>
-    Task<Movimiento> AnularReciboAsync(
+    Task<AnulacionRecibo> AnularReciboAsync(
         int empresaId,
+        int usuarioId,
         string recibo,
         string usuario,
+        string? motivo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Lo que pasaría si se anula ese recibo (cuotas que se reabren, caja del día). Null si el recibo no existe.</summary>
+    Task<ResumenAnulacionRecibo?> ObtenerResumenAnulacionReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Los recibos de cobro anulados de un contrato (de la tienda y, con Reg, de ese Reg), con quién, cuándo y por qué si quedó
+    /// registrado y los meses que pagaban. Sin ninguno, lista vacía.
+    /// </summary>
+    Task<IReadOnlyList<ReciboAnuladoContrato>> ObtenerRecibosAnuladosDeContratoAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
         CancellationToken cancellationToken = default);
 
     /// <summary>

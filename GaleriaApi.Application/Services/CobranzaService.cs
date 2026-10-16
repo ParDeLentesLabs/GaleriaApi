@@ -387,6 +387,7 @@ public sealed class CobranzaService : ICobranzaService
         int empresaId,
         string recibo,
         string usuario,
+        string? motivo,
         CancellationToken cancellationToken = default)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
@@ -394,8 +395,15 @@ public sealed class CobranzaService : ICobranzaService
         if (string.IsNullOrWhiteSpace(recibo))
             throw new ArgumentException("El número de recibo es obligatorio.");
 
-        var mov = await _cobranzaRepository.AnularReciboAsync(
-            empresaId, recibo.Trim(), usuario, cancellationToken);
+        var motivoLimpio = ReglasAnulacionRecibo.NormalizarMotivo(motivo);
+
+        var anulado = await _cobranzaRepository.AnularReciboAsync(
+            empresaId, usuarioId, recibo.Trim(), usuario, motivoLimpio, cancellationToken);
+        var mov = anulado.Recibo;
+
+        var cuotas = anulado.CuotasReabiertas > 0
+            ? $" {anulado.CuotasReabiertas} cuota(s) vuelven a quedar pendientes."
+            : string.Empty;
 
         return new AnulacionResultDto
         {
@@ -404,8 +412,85 @@ public sealed class CobranzaService : ICobranzaService
             Grupo   = mov.Grupo,
             Monto   = mov.MontoD ?? mov.MontoS,
             Moneda  = mov.Moneda,
-            Mensaje = $"Recibo '{mov.Recibo}' anulado correctamente.",
+            Mensaje = $"Recibo '{mov.Recibo}' anulado correctamente.{cuotas}",
+            CuotasReabiertas = anulado.CuotasReabiertas,
+            Motivo  = motivoLimpio,
         };
+    }
+
+    public async Task<ResumenAnulacionReciboDto?> ObtenerResumenAnulacionReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(recibo))
+            throw new ArgumentException("El número de recibo es obligatorio.");
+
+        var resumen = await _cobranzaRepository.ObtenerResumenAnulacionReciboAsync(empresaId, recibo.Trim(), cancellationToken);
+        if (resumen is null)
+            return null;
+
+        var hoy = HoraPeru.Hoy();
+        var evaluacion = ReglasAnulacionRecibo.Evaluar(resumen, hoy);
+        return new ResumenAnulacionReciboDto
+        {
+            Recibo = resumen.Recibo,
+            Op = resumen.Op,
+            Tienda = resumen.Tienda,
+            Reg = resumen.Reg,
+            Grupo = resumen.Grupo,
+            Inquilino = resumen.Inquilino,
+            Fecha = resumen.Fecha,
+            Monto = resumen.Monto,
+            Moneda = resumen.Moneda,
+            Cajero = resumen.Cajero,
+            OtroDia = resumen.Fecha is { } f && f.Date != hoy.Date,
+            PuedeAnular = evaluacion.PuedeAnular,
+            Impedimentos = evaluacion.Impedimentos,
+            Efectos = evaluacion.Efectos,
+            Cuotas = resumen.Cuotas
+                .Select(c => new CuotaDeReciboDto(
+                    c.CuotaId, c.Mes, c.Anno, ReglasAnulacionRecibo.EtiquetaPeriodo(c.Mes, c.Anno), c.Moneda, c.Importe, c.Aplicado, c.OtrosPagos))
+                .ToList(),
+        };
+    }
+
+    public async Task<IReadOnlyList<ReciboAnuladoContratoDto>> ObtenerRecibosAnuladosDeContratoAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            throw new ArgumentException("La tienda es obligatoria.");
+
+        var anulados = await _cobranzaRepository.ObtenerRecibosAnuladosDeContratoAsync(empresaId, tienda.Trim(), reg, cancellationToken);
+        return anulados.Select(a => new ReciboAnuladoContratoDto
+        {
+            MovimientoId = a.MovimientoId,
+            Recibo = a.Recibo,
+            Op = a.Op,
+            Grupo = a.Grupo,
+            Concepto = a.Concepto,
+            Reg = a.Reg,
+            Fecha = a.Fecha,
+            FechaAnulacion = a.FechaAnulacion,
+            AnuladoEl = a.AnuladoEl,
+            AnuladoPor = a.AnuladoPor,
+            Motivo = a.Motivo,
+            Moneda = a.Moneda,
+            Monto = a.Monto,
+            Soles = a.Soles,
+            Cajero = a.Cajero,
+            Periodo = a.Periodo,
+            CuotasReabiertas = a.CuotasReabiertas,
+        }).ToList();
     }
 
     public async Task<IReadOnlyList<ReciboImpresionDto>> BuscarReciboImpresionAsync(

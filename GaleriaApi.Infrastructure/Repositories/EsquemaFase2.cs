@@ -6,8 +6,9 @@ namespace GaleriaApi.Infrastructure.Repositories;
 /// Crea al vuelo las tablas de la migración 027 (renovaciones de contrato y memorándums emitidos),
 /// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
 /// la 031, el tipo de cambio del día de la 032, las ampliaciones de contrato con adenda de la 033 y el
-/// histórico del factor del agua de la 035 y las sesiones, los avisos y el bloqueo de cuentas de la 036. Las usan Renovar, Ampliar, el historial del cliente, el
-/// memorándum, Impuestos y la deuda de agua, así que cualquiera de ellos deja el esquema listo aunque
+/// histórico del factor del agua de la 035 y las sesiones, los avisos y el bloqueo de cuentas de la 036, la anulación de contratos de la 037 y el registro de
+/// anulación de recibos de la 039. Las usan Renovar, Ampliar, el historial del cliente, el
+/// memorándum, Impuestos, la deuda de agua y la Anulación de Recibos, así que cualquiera de ellos deja el esquema listo aunque
 /// las migraciones todavía no se hayan corrido.
 /// </summary>
 internal static class EsquemaFase2
@@ -105,6 +106,34 @@ internal static class EsquemaFase2
         );
         CREATE INDEX IX_ContratoAnulacion_Padron ON dbo.ContratoAnulacion (EmpresaId, PadronId);
         CREATE INDEX IX_ContratoAnulacion_Tienda ON dbo.ContratoAnulacion (EmpresaId, Tienda);
+        """;
+
+    // Migración 039: anulación de recibos (cobros y egresos de caja). El recibo anulado solo quedaba con Estado = 0 y el día de la
+    // anulación: ni quién, ni a qué hora, ni por qué. Cada anulación deja ahora su registro, con el detalle de las cuotas que se
+    // reabrieron. La hora es la de Lima, como la muestra la pantalla.
+    private const string SqlReciboAnulacion = """
+        CREATE TABLE dbo.ReciboAnulacion (
+            ReciboAnulacionId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_ReciboAnulacion PRIMARY KEY,
+            EmpresaId         int            NOT NULL,
+            MovimientoId      int            NOT NULL,
+            Op                nvarchar(5)    NOT NULL,
+            Recibo            nvarchar(30)   NOT NULL,
+            Tienda            nvarchar(40)   NULL,
+            Reg               int            NULL,
+            Grupo             nvarchar(30)   NULL,
+            Monto             decimal(18,2)  NOT NULL,
+            Moneda            nvarchar(20)   NULL,
+            CuotasReabiertas  int            NOT NULL,
+            PagosAnulados     int            NOT NULL,
+            Motivo            nvarchar(400)  NULL,
+            Detalle           nvarchar(max)  NULL,
+            Usuario           nvarchar(100)  NULL,
+            UsuarioId         int            NULL,
+            FechaRegistro     datetime2(3)   NOT NULL   -- hora de Lima, al milisegundo: varias anulaciones caben en un segundo y hay que saber cuál fue antes
+                CONSTRAINT DF_ReciboAnulacion_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(3)))
+        );
+        CREATE INDEX IX_ReciboAnulacion_Movimiento ON dbo.ReciboAnulacion (EmpresaId, MovimientoId);
+        CREATE INDEX IX_ReciboAnulacion_Tienda ON dbo.ReciboAnulacion (EmpresaId, Tienda, Reg);
         """;
 
     private const string SqlContratoRenovacion = """
@@ -313,6 +342,8 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlAvisoSeguridad, ct);
             if (!await ExisteTablaAsync(conn, "dbo.ContratoAnulacion", ct))
                 await EjecutarAsync(conn, SqlContratoAnulacion, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.ReciboAnulacion", ct))
+                await EjecutarAsync(conn, SqlReciboAnulacion, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);

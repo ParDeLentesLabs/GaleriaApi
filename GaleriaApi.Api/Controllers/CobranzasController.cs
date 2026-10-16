@@ -423,13 +423,80 @@ public sealed class CobranzasController : ControllerBase
         }
     }
 
-    /// <summary>Anula un recibo: marca Estado=0 y revierte SituacionActual.</summary>
+    /// <summary>
+    /// Qué pasaría al anular un recibo: las cuotas que vuelven a deberse (y cuánto conservan de otros recibos), qué le pasa a la caja de su
+    /// día y si ya estaba anulado. La pantalla de Anulación de Recibos lo muestra antes de pedir el motivo.
+    /// </summary>
+    [HttpGet("recibo/{recibo}/anulacion")]
+    [Modulo(34)]
+    public async Task<ActionResult<ResumenAnulacionReciboDto>> ObtenerResumenAnulacion(
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            var resumen = await _cobranzaService.ObtenerResumenAnulacionReciboAsync(usuarioId, empresaId, recibo, cancellationToken);
+            return resumen is null
+                ? NotFound(new { message = $"No se encontró el recibo '{recibo}'." })
+                : Ok(resumen);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Los recibos de cobro anulados de un contrato (la tienda y, con <c>reg</c>, ese contrato), con quién, cuándo y por qué los anuló
+    /// quien los anuló y los meses que pagaban. Lo usa «Ver anulados» en la Cobranza del contrato: el botón solo aparece si hay alguno.
+    /// </summary>
+    [HttpGet("anulados")]
+    [Modulo(30, 34, 36)]
+    public async Task<ActionResult<IReadOnlyList<ReciboAnuladoContratoDto>>> ObtenerAnuladosDeContrato(
+        [FromQuery] string tienda,
+        [FromQuery] int? reg,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        if (string.IsNullOrWhiteSpace(tienda))
+            return BadRequest(new { message = "El parámetro 'tienda' es obligatorio." });
+
+        try
+        {
+            var anulados = await _cobranzaService.ObtenerRecibosAnuladosDeContratoAsync(
+                usuarioId, empresaId, tienda.Trim(), reg, cancellationToken);
+            return Ok(anulados);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Anula un recibo: marca Estado=0, deshace sus pagos a cuota, revierte SituacionActual y deja quién, cuándo y por qué lo anuló
+    /// (<c>motivo</c> es opcional para el API; la pantalla lo exige).
+    /// </summary>
     // Anular es del módulo 34 (Anulación de Recibos), no del 30: Cobranzas cobra pero no anula,
     // como el nivel 2 de FoxPro.
     [HttpDelete("recibo/{recibo}")]
     [Modulo(34)]
     public async Task<ActionResult<AnulacionResultDto>> AnularRecibo(
         string recibo,
+        [FromQuery] string? motivo = null,
         CancellationToken cancellationToken = default)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
@@ -442,7 +509,7 @@ public sealed class CobranzasController : ControllerBase
         try
         {
             var result = await _cobranzaService.AnularReciboAsync(
-                usuarioId, empresaId, recibo, usuario, cancellationToken);
+                usuarioId, empresaId, recibo, usuario, motivo, cancellationToken);
             return Ok(result);
         }
         catch (InvalidOperationException ex)
