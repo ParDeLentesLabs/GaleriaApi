@@ -120,7 +120,8 @@ public interface ICobranzaService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Anula un recibo: marca Estado=0, revierte SituacionActual.
+    /// Anula un recibo: marca Estado=0, deshace sus pagos a cuota, revierte SituacionActual y registra quién, cuándo y por qué.
+    /// El motivo es opcional para el API (una pantalla anterior no lo mandaba); la pantalla lo exige.
     /// Lanza InvalidOperationException si no existe o ya está anulado.
     /// </summary>
     Task<AnulacionResultDto> AnularReciboAsync(
@@ -128,6 +129,22 @@ public interface ICobranzaService
         int empresaId,
         string recibo,
         string usuario,
+        string? motivo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Qué pasaría al anular el recibo, en palabras para quien opera. Null si el recibo no existe.</summary>
+    Task<ResumenAnulacionReciboDto?> ObtenerResumenAnulacionReciboAsync(
+        int usuarioId,
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Los recibos de cobro anulados de un contrato (tienda y, con Reg, ese Reg).</summary>
+    Task<IReadOnlyList<ReciboAnuladoContratoDto>> ObtenerRecibosAnuladosDeContratoAsync(
+        int usuarioId,
+        int empresaId,
+        string tienda,
+        int? reg,
         CancellationToken cancellationToken = default);
 
     /// <summary>Recibos para reimprimir por número (con o sin serie).</summary>

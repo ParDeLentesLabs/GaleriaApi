@@ -68,14 +68,14 @@ public sealed class EgresoCajaController : ControllerBase
 
     [HttpDelete("recibo/{recibo}")]
     [SoloAdministracion("Anular un egreso lo hace la administración: el administrador de la galería o el SuperAdmin.")]
-    public async Task<IActionResult> Anular(string recibo, CancellationToken cancellationToken)
+    public async Task<IActionResult> Anular(string recibo, [FromQuery] string? motivo, CancellationToken cancellationToken)
     {
         if (!TryGetContext(out var usuarioId, out var empresaId, out var error)) return error;
         var usuario = User.FindFirst(ClaimTypes.Name)?.Value ?? User.FindFirst("username")?.Value ?? "sistema";
 
         try
         {
-            var anulado = await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, cancellationToken);
+            var anulado = await _service.AnularAsync(usuarioId, empresaId, recibo, usuario, motivo, cancellationToken);
             if (!anulado)
             {
                 var existente = await _service.ObtenerPorReciboAsync(usuarioId, empresaId, recibo, cancellationToken);

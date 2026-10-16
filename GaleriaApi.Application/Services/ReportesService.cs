@@ -43,6 +43,33 @@ public sealed class ReportesService : IReportesService
         return await _repo.ObtenerRecibosAnuladosAsync(empresaId, desde, hasta, ct);
     }
 
+    /// <summary>Lo más que se puede pedir de una vez: un año y un mes.</summary>
+    public const int DiasMaximosCobrosAnulaciones = 400;
+
+    public async Task<CobrosAnulacionesDto> ObtenerCobrosAnulacionesAsync(
+        int empresaId, string? fechaDesde, string? fechaHasta, string? grupo, string? usuario, string? tienda, CancellationToken ct = default)
+    {
+        var hoy = HoraPeru.Hoy();
+        var hasta = ParseFecha(fechaHasta) ?? hoy;
+        var desde = ParseFecha(fechaDesde) ?? new DateTime(hasta.Year, hasta.Month, 1);
+
+        if (desde.Date > hasta.Date)
+            throw new ArgumentException("La fecha inicial no puede ser posterior a la final.");
+        if ((hasta.Date - desde.Date).TotalDays > DiasMaximosCobrosAnulaciones)
+            throw new ArgumentException($"Pida un período de hasta {DiasMaximosCobrosAnulaciones} días: con más, el reporte tarda y no se lee.");
+
+        var grupoNormal = string.IsNullOrWhiteSpace(grupo) ? null : grupo.Trim().ToUpperInvariant();
+        if (grupoNormal is not null && grupoNormal != "ALQUILER" && grupoNormal != "MANTENIMIENTO")
+            throw new ArgumentException("El concepto debe ser ALQUILER, MANTENIMIENTO o ambos.");
+
+        var datos = await _repo.ObtenerCruceCobrosAnulacionesAsync(
+            empresaId, desde, hasta, grupoNormal,
+            string.IsNullOrWhiteSpace(usuario) ? null : usuario.Trim(),
+            string.IsNullOrWhiteSpace(tienda) ? null : tienda.Trim(), ct);
+
+        return CobrosAnulacionesCalculo.Armar(datos, desde, hasta);
+    }
+
     public async Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
         int empresaId, int anio, string? grupo, CancellationToken ct = default)
         => await _repo.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct);

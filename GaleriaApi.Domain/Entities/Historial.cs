@@ -50,7 +50,10 @@ public sealed record HistorialContrato
     public decimal PendienteDolares { get; init; }
 }
 
-/// <summary>Un recibo cobrado (o anulado). Los importes de «ingreso» son los que entraron a la caja, con la regla única de ingresos.</summary>
+/// <summary>
+/// Un recibo cobrado (o anulado). Los importes de «ingreso» son los que entraron a la caja, con la regla única de ingresos. De los anulados
+/// desde que se lleva el registro de la anulación (migración 039) también se sabe cuándo (hora de Lima), quién y por qué.
+/// </summary>
 public sealed record HistorialRecibo(
     int MovimientoId,
     DateTime Fecha,
@@ -67,7 +70,10 @@ public sealed record HistorialRecibo(
     DateTime? FechaAnulacion,
     string? Cajero,
     string? Cliente,
-    string? Observacion);
+    string? Observacion,
+    DateTime? AnuladoEl = null,
+    string? AnuladoPor = null,
+    string? MotivoAnulacion = null);
 
 /// <summary>Una cuota generada (alquiler, mantenimiento…): cobrada, a cuenta o pendiente.</summary>
 public sealed record HistorialCuota(

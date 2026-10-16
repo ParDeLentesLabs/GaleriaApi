@@ -81,6 +81,18 @@ public sealed class ReciboAnuladoDto
     public int? Reg { get; init; }
     /// <summary>I = recibo de cobranza, EC = egreso de caja.</summary>
     public string Op { get; init; } = string.Empty;
+    /// <summary>Fecha y hora de Lima de la anulación; solo la tienen los anulados desde que se lleva el registro (migración 039).</summary>
+    public DateTime? FechaHoraAnulacion { get; init; }
+    /// <summary>Quién anuló el recibo.</summary>
+    public string? AnuladoPor { get; init; }
+    /// <summary>Por qué se anuló.</summary>
+    public string? Motivo { get; init; }
+    /// <summary>Los meses que pagaba el recibo, como «OCTUBRE 2026, NOVIEMBRE 2026»; nulo si no pagaba cuotas. Se completa después de leer las filas.</summary>
+    public string? Periodo { get; set; }
+    /// <summary>Cuántas cuotas dejó de nuevo por cobrar la anulación (las que el recibo había cerrado); solo con registro de la anulación.</summary>
+    public int? CuotasReabiertas { get; init; }
+    /// <summary>Cuántos pagos por cuota anuló; solo con registro de la anulación.</summary>
+    public int? PagosAnulados { get; init; }
 }
 
 public sealed class FechaVencimientoDto

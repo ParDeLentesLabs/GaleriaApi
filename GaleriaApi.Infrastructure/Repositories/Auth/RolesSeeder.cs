@@ -128,6 +128,7 @@ public sealed class RolesSeeder : BaseRepository
             await SembrarMatrizAsync(cn, "Contabilidad", ModulosContabilidad, cancellationToken);
 
             await SembrarModuloHistorialAsync(cn, cancellationToken);
+            await SembrarModuloCobrosAnulacionesAsync(cn, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -156,6 +157,29 @@ public sealed class RolesSeeder : BaseRepository
             SELECT DISTINCT rm.RoleId, 5016, 1, SYSUTCDATETIME()
             FROM dbo.RoleModulos rm
             WHERE rm.ModuloId = 13;
+        END
+        """, ct);
+
+    /// <summary>
+    /// El reporte «Cobros y Anulaciones» (lo cobrado en un periodo contra lo anulado, y que anulados volvieron a cobrarse): un
+    /// modulo mas dentro de Reportes (38), con el mismo Id en todas las bases porque el controlador lo pide por Id. Se crea una
+    /// sola vez y, con el, se reparte a los roles que ya ven «Recibos Anulados» (4016): es un reporte de auditoria y lo ve quien
+    /// ya audita las anulaciones. Desde entonces manda la pantalla de Accesos.
+    ///
+    /// Equivale a Database/migrations/040_modulo_reporte_cobros_anulaciones.sql. Cualquier cambio va en los dos sitios.
+    /// </summary>
+    private static Task SembrarModuloCobrosAnulacionesAsync(SqlConnection cn, CancellationToken ct) => EjecutarAsync(cn, """
+        IF NOT EXISTS (SELECT 1 FROM dbo.Modulos WHERE ModuloId = 4028 OR Url = N'/reportes/cobros-anulaciones')
+        BEGIN
+            SET IDENTITY_INSERT dbo.Modulos ON;
+            INSERT INTO dbo.Modulos (ModuloId, Nombre, ParentModuloId, Url, Icono, Orden, IsClickable, Habilitado)
+            VALUES (4028, N'Cobros y Anulaciones', 38, N'/reportes/cobros-anulaciones', N'bi-arrow-left-right', 14, 1, 1);
+            SET IDENTITY_INSERT dbo.Modulos OFF;
+
+            INSERT INTO dbo.RoleModulos (RoleId, ModuloId, PermiteVer, FechaAsignacion)
+            SELECT DISTINCT rm.RoleId, 4028, 1, SYSUTCDATETIME()
+            FROM dbo.RoleModulos rm
+            WHERE rm.ModuloId = 4016;
         END
         """, ct);
 

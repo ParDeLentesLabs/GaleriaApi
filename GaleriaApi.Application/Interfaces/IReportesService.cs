@@ -14,6 +14,13 @@ public interface IReportesService
     Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, string? fechaDesde, string? fechaHasta, CancellationToken ct = default);
 
+    /// <summary>
+    /// Cobros contra anulados de un período: cuánto se cobró, cuánto se anuló, por día, concepto y cajero, y qué anulados volvieron a cobrarse.
+    /// Sin fechas: el mes en curso (Lima).
+    /// </summary>
+    Task<CobrosAnulacionesDto> ObtenerCobrosAnulacionesAsync(
+        int empresaId, string? fechaDesde, string? fechaHasta, string? grupo, string? usuario, string? tienda, CancellationToken ct = default);
+
     /// <summary>Egresos del año agrupados por concepto.</summary>
     Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
         int empresaId, int anio, string? grupo, CancellationToken ct = default);

@@ -60,6 +60,23 @@ internal static class SqlMontos
         """;
 
     /// <summary>
+    /// Soles que el recibo metería a la caja SI estuviera vigente: la misma regla que <see cref="IngresoSoles"/> sin mirar si está anulado.
+    /// Sirve para decir cuánto se anuló (el reporte de Cobros y Anulaciones).
+    /// </summary>
+    public static string IngresoSolesDelRecibo(string m) => $"""
+        (CASE WHEN {EsDolares($"{m}.Moneda")} = 0 THEN COALESCE(NULLIF({m}.MontoS, 0), {m}.MontoD, 0)
+              WHEN ISNULL({m}.Soles, 0) > 0 THEN {m}.Soles
+              ELSE 0 END)
+        """;
+
+    /// <summary>Dólares que el recibo metería a la caja si estuviera vigente: la misma regla que <see cref="IngresoDolares"/> sin mirar si está anulado.</summary>
+    public static string IngresoDolaresDelRecibo(string m) => $"""
+        (CASE WHEN {EsDolares($"{m}.Moneda")} = 1 AND ISNULL({m}.Soles, 0) <= 0
+                   THEN COALESCE(NULLIF({m}.MontoD, 0), {m}.MontoS, 0)
+              ELSE 0 END)
+        """;
+
+    /// <summary>
     /// Importe del recibo en su moneda (lo que dice el recibo, aunque se haya pagado en soles), con la otra columna
     /// de respaldo para los registros antiguos. No es el ingreso de la caja: para sumar ingresos van las de arriba.
     /// </summary>
