@@ -456,9 +456,19 @@ public sealed class HistorialRepository : BaseRepository, IHistorialRepository
                    m.FechaAnu,
                    NULLIF(LTRIM(RTRIM(m.Usuario)), '')                             AS Cajero,
                    NULLIF(LTRIM(RTRIM(m.Afiliado)), '')                            AS Cliente,
-                   NULLIF(LTRIM(RTRIM(m.Obs)), '')                                 AS Obs
+                   NULLIF(LTRIM(RTRIM(m.Obs)), '')                                 AS Obs,
+                   an.FechaRegistro                                                AS AnuladoEl,
+                   an.Usuario                                                      AS AnuladoPor,
+                   an.Motivo                                                       AS MotivoAnulacion
             FROM dbo.Movimiento m
             {filtro.Join}
+            -- Quién, cuándo y por qué se anuló (migración 039); los anulados de antes del registro no lo tienen.
+            OUTER APPLY (
+                SELECT TOP 1 x.FechaRegistro, x.Usuario, x.Motivo
+                FROM dbo.ReciboAnulacion x
+                WHERE x.EmpresaId = m.EmpresaId AND x.MovimientoId = m.MovimientoId
+                ORDER BY x.ReciboAnulacionId DESC
+            ) an
             WHERE m.EmpresaId = @EmpresaId AND m.Op = 'I' AND m.Serie IS NOT NULL {filtro.Donde}
             ORDER BY ISNULL(m.Fecha, CAST(m.FechaCreacion AS date)) DESC, m.MovimientoId DESC;
             """, conn) { CommandTimeout = 60 };
@@ -486,7 +496,10 @@ public sealed class HistorialRepository : BaseRepository, IHistorialRepository
                 FechaAnulacion: Fecha(r, 12),
                 Cajero: Texto(r, 13),
                 Cliente: Texto(r, 14),
-                Observacion: Texto(r, 15)));
+                Observacion: Texto(r, 15),
+                AnuladoEl: Fecha(r, 16),
+                AnuladoPor: Texto(r, 17),
+                MotivoAnulacion: Texto(r, 18)));
         }
 
         return lista;

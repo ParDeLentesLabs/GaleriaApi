@@ -221,6 +221,227 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         };
     }
 
+    public async Task<CruceDatosDto> ObtenerCruceCobrosAnulacionesAsync(
+        int empresaId, DateTime desde, DateTime hasta, string? grupo, string? usuario, string? tienda, CancellationToken ct = default)
+    {
+        // Los filtros opcionales se aplican igual a lo cobrado y a las anulaciones hechas en el período.
+        var filtros = string.Empty;
+        if (!string.IsNullOrWhiteSpace(grupo)) filtros += " AND UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = @Grupo";
+        if (!string.IsNullOrWhiteSpace(usuario)) filtros += " AND LTRIM(RTRIM(ISNULL(m.Usuario, ''))) = @Usuario";
+        if (!string.IsNullOrWhiteSpace(tienda)) filtros += " AND LTRIM(RTRIM(ISNULL(m.Codigo, ''))) = @Tienda";
+
+        void Parametros(SqlCommand c)
+        {
+            c.Parameters.AddWithValue("@EmpresaId", empresaId);
+            c.Parameters.AddWithValue("@Desde", desde.Date);
+            c.Parameters.AddWithValue("@Hasta", hasta.Date);
+            if (!string.IsNullOrWhiteSpace(grupo)) c.Parameters.AddWithValue("@Grupo", grupo.Trim().ToUpperInvariant());
+            if (!string.IsNullOrWhiteSpace(usuario)) c.Parameters.AddWithValue("@Usuario", usuario.Trim());
+            if (!string.IsNullOrWhiteSpace(tienda)) c.Parameters.AddWithValue("@Tienda", tienda.Trim());
+        }
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await EsquemaFase2.AsegurarAsync(conn, ct);
+
+        // 1. Los cobros del período (por fecha del recibo), con quién, cuándo y por qué se anuló cada anulado.
+        var sqlRecibos = $"""
+            SELECT m.MovimientoId,
+                   LTRIM(RTRIM(ISNULL(m.Recibo, ''))),
+                   m.Fecha,
+                   LTRIM(RTRIM(ISNULL(m.Codigo, ''))),
+                   m.Reg,
+                   UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))),
+                   NULLIF(LTRIM(RTRIM(m.Afiliado)), ''),
+                   LTRIM(RTRIM(ISNULL(m.Usuario, ''))),
+                   {string.Format(SqlEsDolares, "m")},
+                   CAST({SqlMontos.ReciboEnSuMoneda("m")} AS decimal(18,2)),
+                   CAST({SqlMontos.IngresoSolesDelRecibo("m")} AS decimal(18,2)),
+                   CAST({SqlMontos.IngresoDolaresDelRecibo("m")} AS decimal(18,2)),
+                   {SqlMontos.ReciboAnulado("m")},
+                   m.FechaAnu,
+                   a.AnuladoEl,
+                   a.AnuladoPor,
+                   a.Motivo
+            FROM dbo.Movimiento m
+            OUTER APPLY (
+                SELECT TOP 1 x.FechaRegistro AS AnuladoEl, x.Usuario AS AnuladoPor, x.Motivo AS Motivo
+                FROM dbo.ReciboAnulacion x
+                WHERE x.EmpresaId = m.EmpresaId AND x.MovimientoId = m.MovimientoId
+                ORDER BY x.ReciboAnulacionId DESC
+            ) a
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Op = 'I'
+              AND m.Serie IS NOT NULL
+              AND m.Fecha >= @Desde AND m.Fecha <= @Hasta
+              {filtros}
+            ORDER BY m.Fecha, m.MovimientoId;
+            """;
+
+        var filas = new List<(int Id, string Recibo, DateTime Fecha, string Tienda, int? Reg, string Grupo, string? Afiliado, string Cajero,
+            bool Dolares, decimal Monto, decimal Soles, decimal Dolar, bool Anulado, DateTime? FechaAnu, DateTime? AnuladoEl, string? AnuladoPor, string? Motivo)>();
+        await using (var cmd = new SqlCommand(sqlRecibos, conn) { CommandTimeout = 60 })
+        {
+            Parametros(cmd);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                filas.Add((
+                    r.GetInt32(0), r.GetString(1), r.GetDateTime(2), r.GetString(3),
+                    r.IsDBNull(4) ? null : r.GetInt32(4), r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6), r.GetString(7),
+                    r.GetInt32(8) == 1, r.GetDecimal(9), r.GetDecimal(10), r.GetDecimal(11), r.GetInt32(12) == 1,
+                    r.IsDBNull(13) ? null : r.GetDateTime(13), r.IsDBNull(14) ? null : r.GetDateTime(14),
+                    r.IsDBNull(15) ? null : r.GetString(15), r.IsDBNull(16) ? null : r.GetString(16)));
+            }
+        }
+
+        // 2. Las anulaciones HECHAS en el período, de cobros de cualquier fecha: cuántas por día y cuántas eran de cobros anteriores.
+        var sqlAnulaciones = $"""
+            SELECT m.FechaAnu, COUNT(*), SUM(CASE WHEN m.Fecha < @Desde THEN 1 ELSE 0 END)
+            FROM dbo.Movimiento m
+            WHERE m.EmpresaId = @EmpresaId
+              AND m.Op = 'I'
+              AND m.Serie IS NOT NULL
+              AND m.FechaAnu >= @Desde AND m.FechaAnu <= @Hasta
+              {filtros}
+            GROUP BY m.FechaAnu;
+            """;
+        var porDia = new List<(DateTime Dia, int Cantidad, int DeCobrosAnteriores)>();
+        await using (var cmd = new SqlCommand(sqlAnulaciones, conn) { CommandTimeout = 60 })
+        {
+            Parametros(cmd);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                porDia.Add((r.GetDateTime(0), r.GetInt32(1), r.GetInt32(2)));
+        }
+
+        // 3 y 4. De los anulados: qué cuotas pagaban (y si hoy están cobradas) y qué recibos vigentes las cobraron después.
+        var cuotasPorRecibo = new Dictionary<int, List<CuotaDeReciboReporte>>();
+        var nuevosPorRecibo = new Dictionary<int, SortedSet<string>>();
+        var idsAnulados = filas.Where(f => f.Anulado).Select(f => f.Id).ToList();
+        var hayPagoCuota = false;
+        await using (var existe = new SqlCommand("SELECT CASE WHEN OBJECT_ID('dbo.PagoCuota', 'U') IS NULL THEN 0 ELSE 1 END;", conn))
+            hayPagoCuota = Convert.ToInt32(await existe.ExecuteScalarAsync(ct)) == 1;
+
+        if (hayPagoCuota)
+        {
+            foreach (var trozo in idsAnulados.Chunk(800))
+            {
+                var lista = string.Join(",", trozo);
+
+                foreach (var (id, cuotas) in await LeerCuotasDeRecibosAsync(conn, empresaId, trozo, ct))
+                    cuotasPorRecibo[id] = cuotas;
+
+                // «Después»: un recibo vigente creado después de la anulación. FechaCreacion es UTC y el registro de la anulación, de Lima;
+                // un anulado de antes del registro (sin hora) se compara solo por orden de creación.
+                await using (var cmd = new SqlCommand($"""
+                    SELECT DISTINCT pa.ReciboId, LTRIM(RTRIM(r2.Recibo))
+                    FROM dbo.PagoCuota pa
+                    JOIN dbo.Movimiento ra ON ra.MovimientoId = pa.ReciboId AND ra.EmpresaId = pa.EmpresaId
+                    JOIN dbo.PagoCuota pn ON pn.EmpresaId = pa.EmpresaId AND pn.CuotaId = pa.CuotaId AND pn.Anulado = 0 AND pn.ReciboId <> pa.ReciboId
+                    JOIN dbo.Movimiento r2 ON r2.MovimientoId = pn.ReciboId AND r2.EmpresaId = pn.EmpresaId
+                    OUTER APPLY (
+                        SELECT TOP 1 x.FechaRegistro FROM dbo.ReciboAnulacion x
+                        WHERE x.EmpresaId = ra.EmpresaId AND x.MovimientoId = ra.MovimientoId ORDER BY x.ReciboAnulacionId DESC
+                    ) an
+                    WHERE pa.EmpresaId = @EmpresaId
+                      AND pa.ReciboId IN ({lista})
+                      AND ISNULL(r2.Estado, 0) = 1 AND r2.FechaAnu IS NULL
+                      AND r2.MovimientoId > ra.MovimientoId
+                      AND (an.FechaRegistro IS NULL OR DATEADD(HOUR, -5, r2.FechaCreacion) >= an.FechaRegistro);
+                    """, conn) { CommandTimeout = 60 })
+                {
+                    cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                    await using var r = await cmd.ExecuteReaderAsync(ct);
+                    while (await r.ReadAsync(ct))
+                    {
+                        var id = r.GetInt32(0);
+                        if (!nuevosPorRecibo.TryGetValue(id, out var l)) nuevosPorRecibo[id] = l = new SortedSet<string>(StringComparer.Ordinal);
+                        l.Add(r.GetString(1));
+                    }
+                }
+            }
+        }
+
+        var recibos = filas.Select(f =>
+        {
+            cuotasPorRecibo.TryGetValue(f.Id, out var cuotas);
+            nuevosPorRecibo.TryGetValue(f.Id, out var nuevos);
+            return new ReciboCruceDto
+            {
+                MovimientoId = f.Id,
+                Recibo = f.Recibo,
+                Fecha = f.Fecha,
+                Tienda = f.Tienda,
+                Reg = f.Reg,
+                Grupo = f.Grupo,
+                Afiliado = f.Afiliado,
+                Cajero = f.Cajero,
+                Moneda = f.Dolares ? Monedas.Dolares : Monedas.Soles,
+                Monto = f.Monto,
+                IngresoSoles = f.Soles,
+                IngresoDolares = f.Dolar,
+                Anulado = f.Anulado,
+                FechaAnulacion = f.FechaAnu,
+                AnuladoEl = f.AnuladoEl,
+                AnuladoPor = f.AnuladoPor,
+                Motivo = f.Motivo,
+                Periodo = EtiquetaMeses(cuotas),
+                Cuotas = cuotas?.Select(c => c.CuotaId).Distinct().Count() ?? 0,
+                CuotasCobradasDeNuevo = cuotas?.Where(c => c.Cerrada).Select(c => c.CuotaId).Distinct().Count() ?? 0,
+                CobradoDeNuevoCon = nuevos is { Count: > 0 } ? string.Join(", ", nuevos) : null,
+            };
+        }).ToList();
+
+        return new CruceDatosDto { Recibos = recibos, AnulacionesPorDia = porDia };
+    }
+
+    /// <summary>Una cuota a la que un recibo aplicó pagos, con su mes y si hoy está cobrada del todo.</summary>
+    private readonly record struct CuotaDeReciboReporte(int CuotaId, int Mes, int Anno, bool Cerrada);
+
+    /// <summary>
+    /// Las cuotas a las que cada recibo aplicó pagos (también los ya anulados: la historia del recibo). Los recibos sin pagos por cuota
+    /// (adelantos, contratos sin cuotas) no salen.
+    /// </summary>
+    private static async Task<Dictionary<int, List<CuotaDeReciboReporte>>> LeerCuotasDeRecibosAsync(
+        SqlConnection conn, int empresaId, IEnumerable<int> reciboIds, CancellationToken ct)
+    {
+        var resultado = new Dictionary<int, List<CuotaDeReciboReporte>>();
+        var lista = string.Join(",", reciboIds);
+        if (lista.Length == 0) return resultado;
+
+        await using var existe = new SqlCommand("SELECT CASE WHEN OBJECT_ID('dbo.PagoCuota', 'U') IS NULL THEN 0 ELSE 1 END;", conn);
+        if (Convert.ToInt32(await existe.ExecuteScalarAsync(ct)) != 1) return resultado;
+
+        await using var cmd = new SqlCommand($"""
+            SELECT DISTINCT pc.ReciboId, c.MovimientoId, TRY_CAST(c.Mes AS int), c.Anno, CAST(ISNULL(c.Estado, 0) AS bit)
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento c ON c.MovimientoId = pc.CuotaId AND c.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId AND pc.ReciboId IN ({lista});
+            """, conn) { CommandTimeout = 60 };
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            var id = r.GetInt32(0);
+            if (!resultado.TryGetValue(id, out var l)) resultado[id] = l = [];
+            l.Add(new CuotaDeReciboReporte(r.GetInt32(1), r.IsDBNull(2) ? 0 : r.GetInt32(2), r.IsDBNull(3) ? 0 : r.GetInt32(3), r.GetBoolean(4)));
+        }
+
+        return resultado;
+    }
+
+    /// <summary>Los meses de las cuotas como «OCTUBRE 2026, NOVIEMBRE 2026», en orden; nulo si no hay.</summary>
+    private static string? EtiquetaMeses(IEnumerable<CuotaDeReciboReporte>? cuotas)
+    {
+        var meses = cuotas?
+            .Where(c => c.Mes is >= 1 and <= 12 && c.Anno > 0)
+            .Select(c => (c.Anno, c.Mes)).Distinct().OrderBy(c => c.Anno).ThenBy(c => c.Mes)
+            .Select(c => ReglasAnulacionRecibo.EtiquetaMesCompleto(c.Mes, c.Anno))
+            .ToList();
+        return meses is { Count: > 0 } ? string.Join(", ", meses) : null;
+    }
+
     public async Task<IReadOnlyList<ReciboAnuladoDto>> ObtenerRecibosAnuladosAsync(
         int empresaId, DateTime? fechaDesde, DateTime? fechaHasta, CancellationToken ct = default)
     {
@@ -235,7 +456,8 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         if (fechaHasta.HasValue) where += " AND COALESCE(FechaAnu, Fecha) <= @FechaHasta";
 
         var sql = $"""
-            SELECT ISNULL(Recibo,'') AS Recibo, Fecha,
+            SELECT m.MovimientoId,
+                   ISNULL(Recibo,'') AS Recibo, Fecha,
                    ISNULL(Codigo,'')    AS Tienda,
                    ISNULL(Concepto,'') AS Concepto,
                    ISNULL(Grupo,'')    AS Grupo,
@@ -246,39 +468,72 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
                    ISNULL(Usuario,'')  AS Usuario,
                    FechaAnu            AS FechaAnulacion,
                    Reg,
-                   UPPER(LTRIM(RTRIM(ISNULL(Op,'')))) AS Op
+                   UPPER(LTRIM(RTRIM(ISNULL(Op,'')))) AS Op,
+                   a.AnuladoEl,
+                   a.AnuladoPor,
+                   a.MotivoAnulacion,
+                   a.CuotasReabiertas,
+                   a.PagosAnulados
             FROM dbo.Movimiento m
+            -- Quién, cuándo y por qué (migración 039). Los anulados de antes no lo tienen: salen sin esos datos.
+            OUTER APPLY (
+                SELECT TOP 1 x.FechaRegistro AS AnuladoEl, x.Usuario AS AnuladoPor, x.Motivo AS MotivoAnulacion,
+                       x.CuotasReabiertas, x.PagosAnulados
+                FROM dbo.ReciboAnulacion x
+                WHERE x.EmpresaId = m.EmpresaId AND x.MovimientoId = m.MovimientoId
+                ORDER BY x.ReciboAnulacionId DESC
+            ) a
             {where}
-            ORDER BY COALESCE(FechaAnu, Fecha) DESC, Recibo DESC;
+            -- Dentro del mismo día, el más reciente primero: la hora del registro (los anulados de antes no la tienen y van al final del día).
+            ORDER BY COALESCE(FechaAnu, Fecha) DESC, a.AnuladoEl DESC, Recibo DESC;
             """;
 
         await using var conn = CreateConnection();
         await conn.OpenAsync(ct);
-        await using var cmd = new SqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
-        if (fechaDesde.HasValue) cmd.Parameters.AddWithValue("@FechaDesde", fechaDesde.Value.Date);
-        if (fechaHasta.HasValue) cmd.Parameters.AddWithValue("@FechaHasta", fechaHasta.Value.Date);
+        await EsquemaFase2.AsegurarAsync(conn, ct);
 
-        var list = new List<ReciboAnuladoDto>();
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct))
-            list.Add(new ReciboAnuladoDto
-            {
-                Recibo         = r.GetString(r.GetOrdinal("Recibo")),
-                Fecha          = r.IsDBNull(r.GetOrdinal("Fecha")) ? DateTime.MinValue : r.GetDateTime(r.GetOrdinal("Fecha")),
-                Tienda         = r.GetString(r.GetOrdinal("Tienda")),
-                Concepto       = r.GetString(r.GetOrdinal("Concepto")),
-                Grupo          = r.GetString(r.GetOrdinal("Grupo")),
-                MontoS         = r.GetDecimal(r.GetOrdinal("MontoS")),
-                MontoD         = r.GetDecimal(r.GetOrdinal("MontoD")),
-                Moneda         = r.GetString(r.GetOrdinal("Moneda")),
-                Afiliado       = r.GetString(r.GetOrdinal("Afiliado")),
-                Usuario        = r.GetString(r.GetOrdinal("Usuario")),
-                FechaAnulacion = r.IsDBNull(r.GetOrdinal("FechaAnulacion")) ? null : r.GetDateTime(r.GetOrdinal("FechaAnulacion")),
-                Reg            = r.IsDBNull(r.GetOrdinal("Reg")) ? null : r.GetInt32(r.GetOrdinal("Reg")),
-                Op             = r.GetString(r.GetOrdinal("Op")),
-            });
-        return list;
+        var filas = new List<(int Id, ReciboAnuladoDto Dato)>();
+        await using (var cmd = new SqlCommand(sql, conn))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            if (fechaDesde.HasValue) cmd.Parameters.AddWithValue("@FechaDesde", fechaDesde.Value.Date);
+            if (fechaHasta.HasValue) cmd.Parameters.AddWithValue("@FechaHasta", fechaHasta.Value.Date);
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                filas.Add((r.GetInt32(r.GetOrdinal("MovimientoId")), new ReciboAnuladoDto
+                {
+                    Recibo         = r.GetString(r.GetOrdinal("Recibo")),
+                    Fecha          = r.IsDBNull(r.GetOrdinal("Fecha")) ? DateTime.MinValue : r.GetDateTime(r.GetOrdinal("Fecha")),
+                    Tienda         = r.GetString(r.GetOrdinal("Tienda")),
+                    Concepto       = r.GetString(r.GetOrdinal("Concepto")),
+                    Grupo          = r.GetString(r.GetOrdinal("Grupo")),
+                    MontoS         = r.GetDecimal(r.GetOrdinal("MontoS")),
+                    MontoD         = r.GetDecimal(r.GetOrdinal("MontoD")),
+                    Moneda         = r.GetString(r.GetOrdinal("Moneda")),
+                    Afiliado       = r.GetString(r.GetOrdinal("Afiliado")),
+                    Usuario        = r.GetString(r.GetOrdinal("Usuario")),
+                    FechaAnulacion = r.IsDBNull(r.GetOrdinal("FechaAnulacion")) ? null : r.GetDateTime(r.GetOrdinal("FechaAnulacion")),
+                    Reg            = r.IsDBNull(r.GetOrdinal("Reg")) ? null : r.GetInt32(r.GetOrdinal("Reg")),
+                    Op             = r.GetString(r.GetOrdinal("Op")),
+                    FechaHoraAnulacion = r.IsDBNull(r.GetOrdinal("AnuladoEl")) ? null : r.GetDateTime(r.GetOrdinal("AnuladoEl")),
+                    AnuladoPor     = r.IsDBNull(r.GetOrdinal("AnuladoPor")) ? null : r.GetString(r.GetOrdinal("AnuladoPor")),
+                    Motivo         = r.IsDBNull(r.GetOrdinal("MotivoAnulacion")) ? null : r.GetString(r.GetOrdinal("MotivoAnulacion")),
+                    CuotasReabiertas = r.IsDBNull(r.GetOrdinal("CuotasReabiertas")) ? null : r.GetInt32(r.GetOrdinal("CuotasReabiertas")),
+                    PagosAnulados  = r.IsDBNull(r.GetOrdinal("PagosAnulados")) ? null : r.GetInt32(r.GetOrdinal("PagosAnulados")),
+                }));
+        }
+
+        // Los meses que pagaba cada recibo de cobranza anulado (los egresos de caja no pagan cuotas).
+        var meses = new Dictionary<int, List<CuotaDeReciboReporte>>();
+        foreach (var trozo in filas.Where(f => f.Dato.Op == "I").Select(f => f.Id).Chunk(800))
+            foreach (var (id, cuotas) in await LeerCuotasDeRecibosAsync(conn, empresaId, trozo, ct))
+                meses[id] = cuotas;
+
+        foreach (var (id, dato) in filas)
+            dato.Periodo = EtiquetaMeses(meses.GetValueOrDefault(id));
+
+        return filas.Select(f => f.Dato).ToList();
     }
 
     public async Task<IReadOnlyList<FechaVencimientoDto>> ObtenerFechasVencimientoAsync(

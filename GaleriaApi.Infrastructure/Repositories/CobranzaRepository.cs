@@ -843,32 +843,83 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
     public async Task<int> AnularEgresoCajaAsync(
         int empresaId,
+        int usuarioId,
         string recibo,
         string usuario,
+        string? motivo,
         CancellationToken cancellationToken = default)
     {
-        // Antes se reemplazaban el beneficiario y el concepto por «ANULADO» y el importe por 0:
-        // el reporte de anulados ya no podía decir a quién era el egreso ni por cuánto
-        // (FoxPro conservaba el beneficiario). Estado = 0 y FechaAnu bastan para excluirlo de
-        // la caja; el usuario sigue siendo el que lo registró.
-        var sql = $"""
-            UPDATE dbo.Movimiento
-            SET Estado = 0,
-                FechaAnu = {HoraPeru.SqlHoy},
-                FechaMod = {HoraPeru.SqlHoy}
-            WHERE EmpresaId = @EmpresaId
-              AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
-              AND UPPER(LTRIM(RTRIM(Op))) = 'EC'
-              AND ISNULL(Estado, 1) <> 0;
-            """;
-
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        await using var command = new SqlCommand(sql, connection);
-        command.Parameters.AddWithValue("@EmpresaId", empresaId);
-        command.Parameters.AddWithValue("@Recibo", recibo.Trim());
-        command.Parameters.AddWithValue("@Usuario", usuario);
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+        await using var transaction = connection.BeginTransaction();
+
+        try
+        {
+            // El egreso vigente con ese número, bloqueado hasta el final: dos anulaciones a la vez no dejan dos registros.
+            const string selectSql = """
+                SELECT TOP 1 MovimientoId, Recibo, Fecha, Op, DNI, Afiliado, Concepto, Codigo,
+                       Obs, MontoS, MontoD, TC, Soles, Moneda, Grupo, Reg, Piso,
+                       FInicio, FFinal, Usuario, Estado, FechaCreacion
+                FROM dbo.Movimiento WITH (UPDLOCK, ROWLOCK)
+                WHERE EmpresaId = @EmpresaId
+                  AND UPPER(LTRIM(RTRIM(Recibo))) = UPPER(@Recibo)
+                  AND UPPER(LTRIM(RTRIM(Op))) = 'EC'
+                  AND ISNULL(Estado, 1) <> 0;
+                """;
+
+            Movimiento? mov = null;
+            await using (var selectCmd = new SqlCommand(selectSql, connection, transaction))
+            {
+                selectCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                selectCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+                await using var reader = await selectCmd.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                    mov = MapMovimiento(reader);
+            }
+
+            if (mov is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return 0;
+            }
+
+            // Antes se reemplazaban el beneficiario y el concepto por «ANULADO» y el importe por 0:
+            // el reporte de anulados ya no podía decir a quién era el egreso ni por cuánto
+            // (FoxPro conservaba el beneficiario). Estado = 0 y FechaAnu bastan para excluirlo de
+            // la caja; el usuario sigue siendo el que lo registró.
+            var sql = $"""
+                UPDATE dbo.Movimiento
+                SET Estado = 0,
+                    FechaAnu = {HoraPeru.SqlHoy},
+                    FechaMod = {HoraPeru.SqlHoy}
+                WHERE EmpresaId = @EmpresaId
+                  AND MovimientoId = @MovimientoId
+                  AND ISNULL(Estado, 1) <> 0;
+                """;
+
+            int filas;
+            await using (var command = new SqlCommand(sql, connection, transaction))
+            {
+                command.Parameters.AddWithValue("@EmpresaId", empresaId);
+                command.Parameters.AddWithValue("@MovimientoId", mov.MovimientoId);
+                filas = await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            if (filas > 0)
+            {
+                await RegistrarAnulacionReciboAsync(
+                    connection, transaction, empresaId, usuarioId, usuario, motivo, mov, 0, 0, null, cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return filas;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -2314,14 +2365,18 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         return items;
     }
 
-    public async Task<Movimiento> AnularReciboAsync(
+    public async Task<AnulacionRecibo> AnularReciboAsync(
         int empresaId,
+        int usuarioId,
         string recibo,
         string usuario,
+        string? motivo,
         CancellationToken cancellationToken = default)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
+        // El registro de la anulación (migración 039) se asegura fuera de la transacción.
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
         await using var transaction = connection.BeginTransaction();
 
         try
@@ -2369,18 +2424,32 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             if (await updateCmd.ExecuteNonQueryAsync(cancellationToken) == 0)
                 throw new InvalidOperationException($"El recibo '{recibo}' ya se encuentra anulado.");
 
-            // 2b. Deshacer la aplicación del cobro sobre las cuotas: se anulan sus
+            // 2b. Qué cuotas había pagado este recibo, antes de anular sus pagos: va al registro de la anulación.
+            await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
+            var cuotasDelRecibo = await LeerCuotasDeReciboAsync(
+                connection, transaction, empresaId, mov.MovimientoId, soloVigentes: true, cancellationToken);
+
+            // 2c. Deshacer la aplicación del cobro sobre las cuotas: se anulan sus
             //     asignaciones y vuelven a quedar pendientes las cuotas que recuperan saldo
             //     (antes la cuota seguía marcada como pagada tras anular el recibo).
-            await AsegurarPagoCuotaAsync(connection, transaction, cancellationToken);
-
-            var revertirCuotasSql = $"""
+            int pagosAnulados;
+            await using (var pagosCmd = new SqlCommand($"""
                 UPDATE dbo.PagoCuota
                 SET Anulado = 1, FechaAnu = {HoraPeru.SqlAhora}
                 WHERE EmpresaId = @EmpresaId AND ReciboId = @ReciboId AND Anulado = 0;
+                """, connection, transaction))
+            {
+                pagosCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                pagosCmd.Parameters.AddWithValue("@ReciboId", mov.MovimientoId);
+                pagosAnulados = await pagosCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
 
+            // Cuenta solo las cuotas que estaban CERRADAS: una que ya estaba a medias sigue pendiente y no se «reabre».
+            var revertirCuotasSql = $"""
+                DECLARE @afectadas TABLE (EstabaCerrada bit);
                 UPDATE m
                 SET m.Estado = 0, m.Recibo = NULL, m.FechaMod = GETDATE()
+                OUTPUT deleted.Estado INTO @afectadas
                 FROM dbo.Movimiento m
                 WHERE m.EmpresaId = @EmpresaId
                   AND m.Serie IS NULL
@@ -2400,14 +2469,17 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                                  WHERE pc.EmpresaId = m.EmpresaId
                                    AND pc.CuotaId   = m.MovimientoId
                                    AND pc.Anulado   = 0), 0)) > 0.005;
+
+                SELECT COUNT(*) FROM @afectadas WHERE EstabaCerrada = 1;
                 """;
 
+            int cuotasReabiertas;
             await using (var revCuotasCmd = new SqlCommand(revertirCuotasSql, connection, transaction))
             {
                 revCuotasCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
                 revCuotasCmd.Parameters.AddWithValue("@ReciboId", mov.MovimientoId);
                 revCuotasCmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
-                await revCuotasCmd.ExecuteNonQueryAsync(cancellationToken);
+                cuotasReabiertas = Convert.ToInt32(await revCuotasCmd.ExecuteScalarAsync(cancellationToken));
             }
 
             // 3. Revertir SituacionActual solo para cobros (Op='I')
@@ -2427,8 +2499,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                         : !enDolares ? mov.MontoS ?? 0m
                         : tc > 0 ? (mov.MontoD ?? 0m) * tc
                         : mov.MontoD ?? 0m;
-                    // El cobro si filtra por contrato, la reversion no lo hacia: anular un
-                    // recibo le devolvia la deuda a TODOS los contratos de la tienda. Con una
+                    // El cobro si filtra por contrato, la reversión no lo hacía: anular un
+                    // recibo le devolvía la deuda a TODOS los contratos de la tienda. Con una
                     // tienda renovada varias veces, anular 340 en un contrato le sumaba 340 de
                     // deuda inexistente a los otros, y la caja se los cobraba al inquilino.
                     const string revAlquiler = """
@@ -2477,16 +2549,372 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     revCmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
                     await revCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
+
+                // 4. La bandera guardada del padrón («Alquileres» / «Mantenimiento»): el cobro la pudo dejar en CANCELADO y,
+                //    si con la anulación el contrato vuelve a deber, tiene que volver a PENDIENTE. Con cuotas la pantalla la
+                //    calcula sola, pero un contrato sin cuotas (o en dólares con Situación Actual) muestra la guardada: seguía
+                //    diciendo CANCELADO con la deuda ya devuelta.
+                await RestablecerBanderaTrasAnularAsync(connection, transaction, empresaId, mov, grupoUp, cancellationToken);
             }
 
+            // 5. Quién, cuándo y por qué (la hora la pone la base, de Lima) y qué cuotas se reabrieron.
+            var detalle = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                cuotas = cuotasDelRecibo.Select(c => new { c.CuotaId, c.Mes, c.Anno, c.Moneda, c.Importe, c.Aplicado, c.OtrosPagos }),
+            });
+            await RegistrarAnulacionReciboAsync(
+                connection, transaction, empresaId, usuarioId, usuario, motivo, mov, cuotasReabiertas, pagosAnulados, detalle, cancellationToken);
+
             await transaction.CommitAsync(cancellationToken);
-            return mov;
+            return new AnulacionRecibo(mov, cuotasReabiertas, pagosAnulados);
         }
         catch
         {
             await transaction.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Las cuotas a las que un recibo aplicó pagos (con lo que otros recibos vigentes le aplicaron a cada una). Con
+    /// <paramref name="soloVigentes"/> solo los pagos que siguen en pie; sin él también los anulados, para contar la historia de un
+    /// recibo ya anulado.
+    /// </summary>
+    private static async Task<List<CuotaDeRecibo>> LeerCuotasDeReciboAsync(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        int empresaId,
+        int reciboId,
+        bool soloVigentes,
+        CancellationToken cancellationToken)
+    {
+        var sql = $"""
+            SELECT pc.CuotaId,
+                   TRY_CAST(m.Mes AS int),
+                   m.Anno,
+                   m.Moneda,
+                   CAST({string.Format(SqlMontoCuota, "m")} AS decimal(18,2)),
+                   CAST(pc.Monto AS decimal(18,2)),
+                   CAST(ISNULL((SELECT SUM(x.Monto) FROM dbo.PagoCuota x
+                                WHERE x.EmpresaId = pc.EmpresaId AND x.CuotaId = pc.CuotaId
+                                  AND x.ReciboId <> pc.ReciboId AND x.Anulado = 0), 0) AS decimal(18,2))
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId
+              AND pc.ReciboId  = @ReciboId
+              {(soloVigentes ? "AND pc.Anulado = 0" : string.Empty)}
+            ORDER BY m.Anno, TRY_CAST(m.Mes AS int), pc.PagoCuotaId;
+            """;
+
+        var cuotas = new List<CuotaDeRecibo>();
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@ReciboId", reciboId);
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            cuotas.Add(new CuotaDeRecibo(
+                r.GetInt32(0),
+                r.IsDBNull(1) ? null : r.GetInt32(1),
+                r.IsDBNull(2) ? null : r.GetInt32(2),
+                Monedas.Normalizar(r.IsDBNull(3) ? null : r.GetString(3)),
+                r.GetDecimal(4),
+                r.GetDecimal(5),
+                r.GetDecimal(6)));
+        }
+
+        return cuotas;
+    }
+
+    /// <summary>
+    /// Después de anular un cobro de alquiler o de mantenimiento: si el contrato vuelve a deber algo, su bandera guardada deja de
+    /// decir CANCELADO. La deuda se calcula igual que al cobrar (<see cref="ObtenerDeudaContratoAsync"/>): cuotas con saldo,
+    /// cargos heredados y, en un contrato sin cuotas, lo que falta del total pactado.
+    /// </summary>
+    private static async Task RestablecerBanderaTrasAnularAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        Movimiento mov,
+        string grupo,
+        CancellationToken cancellationToken)
+    {
+        var esAlquiler = grupo == "ALQUILER";
+        if (!esAlquiler && grupo != "MANTENIMIENTO")
+            return;
+
+        var deuda = await ObtenerDeudaContratoAsync(
+            connection, transaction, empresaId, mov.Codigo!.Trim(), mov.Reg ?? 0, grupo, esAlquiler,
+            esAlquiler && Monedas.EsDolares(mov.Moneda), cancellationToken);
+        if (deuda <= ToleranciaMonto)
+            return;
+
+        var columna = esAlquiler ? "CancelaAlquiler" : "CancelaMantenimiento";
+        var sql = $"""
+            UPDATE dbo.Padron
+            SET {columna} = 'PENDIENTE'
+            WHERE EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(Puesto)) = @Tienda
+              AND (@Reg IS NULL OR Reg = @Reg)
+              AND ISNULL(Activo, '') <> 'N'
+              AND UPPER(LTRIM(RTRIM(ISNULL({columna}, '')))) = 'CANCELADO';
+            """;
+
+        await using var cmd = new SqlCommand(sql, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Tienda", mov.Codigo!.Trim());
+        cmd.Parameters.AddWithValue("@Reg", mov.Reg is > 0 ? (object)mov.Reg.Value : DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Deja el registro de una anulación (cobro o egreso): quién, por qué y qué cuotas se reabrieron.</summary>
+    private static async Task RegistrarAnulacionReciboAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        int empresaId,
+        int usuarioId,
+        string? usuario,
+        string? motivo,
+        Movimiento mov,
+        int cuotasReabiertas,
+        int pagosAnulados,
+        string? detalle,
+        CancellationToken cancellationToken)
+    {
+        var enDolares = Monedas.EsDolares(mov.Moneda);
+        var monto = enDolares ? (mov.MontoD is > 0m ? mov.MontoD.Value : mov.MontoS ?? 0m) : mov.MontoS ?? mov.MontoD ?? 0m;
+
+        await using var cmd = new SqlCommand("""
+            INSERT INTO dbo.ReciboAnulacion
+                (EmpresaId, MovimientoId, Op, Recibo, Tienda, Reg, Grupo, Monto, Moneda, CuotasReabiertas, PagosAnulados, Motivo, Detalle, Usuario, UsuarioId)
+            VALUES
+                (@EmpresaId, @MovimientoId, @Op, @Recibo, @Tienda, @Reg, @Grupo, @Monto, @Moneda, @Cuotas, @Pagos, @Motivo, @Detalle, @Usuario, @UsuarioId);
+            """, connection, transaction);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@MovimientoId", mov.MovimientoId);
+        cmd.Parameters.AddWithValue("@Op", Recortar(string.IsNullOrWhiteSpace(mov.Op) ? "I" : mov.Op.Trim().ToUpperInvariant(), 5)!);
+        cmd.Parameters.AddWithValue("@Recibo", Recortar(mov.Recibo?.Trim() ?? string.Empty, 30)!);
+        cmd.Parameters.AddWithValue("@Tienda", (object?)Recortar(mov.Codigo?.Trim(), 40) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Reg", (object?)mov.Reg ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Grupo", (object?)Recortar(mov.Grupo?.Trim().ToUpperInvariant(), 30) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Monto", monto);
+        cmd.Parameters.AddWithValue("@Moneda", enDolares ? Monedas.Dolares : Monedas.Soles);
+        cmd.Parameters.AddWithValue("@Cuotas", cuotasReabiertas);
+        cmd.Parameters.AddWithValue("@Pagos", pagosAnulados);
+        cmd.Parameters.AddWithValue("@Motivo", (object?)Recortar(motivo, 400) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Detalle", (object?)detalle ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Usuario", (object?)Recortar(usuario, 100) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@UsuarioId", usuarioId > 0 ? (object)usuarioId : DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static string? Recortar(string? texto, int largo)
+        => texto is null ? null : texto.Length <= largo ? texto : texto[..largo];
+
+    public async Task<ResumenAnulacionRecibo?> ObtenerResumenAnulacionReciboAsync(
+        int empresaId,
+        string recibo,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await AsegurarPagoCuotaAsync(connection, null, cancellationToken);
+
+        // El mismo recibo que elegiría la anulación: con serie primero, y no la cuota que lleva su número.
+        const string sql = """
+            SELECT TOP 1 r.MovimientoId,
+                   LTRIM(RTRIM(r.Recibo)),
+                   UPPER(LTRIM(RTRIM(ISNULL(r.Op, 'I')))),
+                   LTRIM(RTRIM(ISNULL(r.Codigo, ''))),
+                   r.Reg,
+                   UPPER(LTRIM(RTRIM(ISNULL(r.Grupo, '')))),
+                   NULLIF(LTRIM(RTRIM(r.Afiliado)), ''),
+                   r.Fecha,
+                   r.MontoS,
+                   r.MontoD,
+                   r.Moneda,
+                   r.Soles,
+                   NULLIF(LTRIM(RTRIM(r.Usuario)), ''),
+                   CAST(ISNULL(r.Estado, 0) AS bit),
+                   r.FechaAnu
+            FROM dbo.Movimiento r
+            WHERE r.EmpresaId = @EmpresaId
+              AND LTRIM(RTRIM(r.Recibo)) = @Recibo
+            ORDER BY CASE WHEN r.Serie IS NOT NULL THEN 0 ELSE 1 END, r.MovimientoId;
+            """;
+
+        int movimientoId;
+        ResumenAnulacionRecibo? resumen;
+        await using (var cmd = new SqlCommand(sql, connection))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Recibo", recibo.Trim());
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (!await r.ReadAsync(cancellationToken))
+                return null;
+
+            var moneda = Monedas.Normalizar(r.IsDBNull(10) ? null : r.GetString(10));
+            decimal? montoS = r.IsDBNull(8) ? null : r.GetDecimal(8);
+            decimal? montoD = r.IsDBNull(9) ? null : r.GetDecimal(9);
+            movimientoId = r.GetInt32(0);
+            resumen = new ResumenAnulacionRecibo
+            {
+                MovimientoId = movimientoId,
+                Recibo = r.GetString(1),
+                Op = r.GetString(2),
+                Tienda = r.GetString(3),
+                Reg = r.IsDBNull(4) ? null : r.GetInt32(4),
+                Grupo = r.GetString(5),
+                Inquilino = r.IsDBNull(6) ? null : r.GetString(6),
+                Fecha = r.IsDBNull(7) ? null : r.GetDateTime(7),
+                Moneda = moneda,
+                Monto = moneda == Monedas.Dolares ? (montoD is > 0m ? montoD.Value : montoS ?? 0m) : montoS ?? montoD ?? 0m,
+                Soles = r.IsDBNull(11) ? null : r.GetDecimal(11),
+                Cajero = r.IsDBNull(12) ? null : r.GetString(12),
+                YaAnulado = !r.GetBoolean(13),
+                FechaAnulacion = r.IsDBNull(14) ? null : r.GetDateTime(14),
+            };
+        }
+
+        var cuotas = await LeerCuotasDeReciboAsync(connection, null, empresaId, movimientoId, soloVigentes: true, cancellationToken);
+        return new ResumenAnulacionRecibo
+        {
+            MovimientoId = resumen.MovimientoId,
+            Recibo = resumen.Recibo,
+            Op = resumen.Op,
+            Tienda = resumen.Tienda,
+            Reg = resumen.Reg,
+            Grupo = resumen.Grupo,
+            Inquilino = resumen.Inquilino,
+            Fecha = resumen.Fecha,
+            Monto = resumen.Monto,
+            Moneda = resumen.Moneda,
+            Soles = resumen.Soles,
+            Cajero = resumen.Cajero,
+            YaAnulado = resumen.YaAnulado,
+            FechaAnulacion = resumen.FechaAnulacion,
+            Cuotas = cuotas,
+        };
+    }
+
+    public async Task<IReadOnlyList<ReciboAnuladoContrato>> ObtenerRecibosAnuladosDeContratoAsync(
+        int empresaId,
+        string tienda,
+        int? reg,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+        await EsquemaFase2.AsegurarAsync(connection, cancellationToken);
+        await AsegurarPagoCuotaAsync(connection, null, cancellationToken);
+
+        // Los anulados de este contrato (de esa tienda y, con Reg, de ese Reg). La misma condición que el reporte de recibos anulados:
+        // Serie para no confundirlos con las cuotas, y Estado = 0 o FechaAnu (los anulados viejos no tienen registro de quién).
+        const string sql = """
+            SELECT r.MovimientoId,
+                   LTRIM(RTRIM(r.Recibo)),
+                   UPPER(LTRIM(RTRIM(ISNULL(r.Op, 'I')))),
+                   UPPER(LTRIM(RTRIM(ISNULL(r.Grupo, '')))),
+                   NULLIF(LTRIM(RTRIM(r.Concepto)), ''),
+                   r.Reg,
+                   r.Fecha,
+                   r.FechaAnu,
+                   a.AnuladoEl,
+                   a.AnuladoPor,
+                   a.Motivo,
+                   r.Moneda,
+                   r.MontoS,
+                   r.MontoD,
+                   r.Soles,
+                   NULLIF(LTRIM(RTRIM(r.Usuario)), ''),
+                   a.CuotasReabiertas
+            FROM dbo.Movimiento r
+            OUTER APPLY (
+                SELECT TOP 1 x.FechaRegistro AS AnuladoEl, x.Usuario AS AnuladoPor, x.Motivo AS Motivo, x.CuotasReabiertas AS CuotasReabiertas
+                FROM dbo.ReciboAnulacion x
+                WHERE x.EmpresaId = r.EmpresaId AND x.MovimientoId = r.MovimientoId
+                ORDER BY x.ReciboAnulacionId DESC
+            ) a
+            WHERE r.EmpresaId = @EmpresaId
+              AND r.Op = 'I'
+              AND r.Serie IS NOT NULL
+              AND LTRIM(RTRIM(r.Codigo)) = @Tienda
+              AND (@Reg IS NULL OR r.Reg = @Reg)
+              AND (r.FechaAnu IS NOT NULL OR ISNULL(r.Estado, 0) = 0)
+            ORDER BY COALESCE(a.AnuladoEl, r.FechaAnu, r.Fecha) DESC, r.MovimientoId DESC;
+            """;
+
+        var lista = new List<ReciboAnuladoContrato>();
+        var ids = new List<int>();
+        await using (var cmd = new SqlCommand(sql, connection))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Tienda", tienda.Trim());
+            cmd.Parameters.AddWithValue("@Reg", reg is > 0 ? (object)reg.Value : DBNull.Value);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                var moneda = Monedas.Normalizar(r.IsDBNull(11) ? null : r.GetString(11));
+                decimal? montoS = r.IsDBNull(12) ? null : r.GetDecimal(12);
+                decimal? montoD = r.IsDBNull(13) ? null : r.GetDecimal(13);
+                ids.Add(r.GetInt32(0));
+                lista.Add(new ReciboAnuladoContrato
+                {
+                    MovimientoId = r.GetInt32(0),
+                    Recibo = r.IsDBNull(1) ? string.Empty : r.GetString(1),
+                    Op = r.GetString(2),
+                    Grupo = r.GetString(3),
+                    Concepto = r.IsDBNull(4) ? null : r.GetString(4),
+                    Reg = r.IsDBNull(5) ? null : r.GetInt32(5),
+                    Fecha = r.IsDBNull(6) ? null : r.GetDateTime(6),
+                    FechaAnulacion = r.IsDBNull(7) ? null : r.GetDateTime(7),
+                    AnuladoEl = r.IsDBNull(8) ? null : r.GetDateTime(8),
+                    AnuladoPor = r.IsDBNull(9) ? null : r.GetString(9),
+                    Motivo = r.IsDBNull(10) ? null : r.GetString(10),
+                    Moneda = moneda,
+                    Monto = moneda == Monedas.Dolares ? (montoD is > 0m ? montoD.Value : montoS ?? 0m) : montoS ?? montoD ?? 0m,
+                    Soles = r.IsDBNull(14) ? null : r.GetDecimal(14),
+                    Cajero = r.IsDBNull(15) ? null : r.GetString(15),
+                    CuotasReabiertas = r.IsDBNull(16) ? null : r.GetInt32(16),
+                });
+            }
+        }
+
+        if (lista.Count == 0)
+            return lista;
+
+        // Los meses que pagaba cada uno (con sus pagos anulados incluidos: es la historia del recibo).
+        var meses = new Dictionary<int, List<(int Anno, int Mes)>>();
+        await using (var cmd = new SqlCommand($"""
+            SELECT pc.ReciboId, m.Anno, TRY_CAST(m.Mes AS int)
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId
+              AND pc.ReciboId IN ({string.Join(",", ids)})
+              AND TRY_CAST(m.Mes AS int) IS NOT NULL
+              AND m.Anno IS NOT NULL;
+            """, connection))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                var id = r.GetInt32(0);
+                if (!meses.TryGetValue(id, out var l))
+                    meses[id] = l = [];
+                l.Add((r.GetInt32(1), r.GetInt32(2)));
+            }
+        }
+
+        return lista.Select(x => !meses.TryGetValue(x.MovimientoId, out var l) || l.Count == 0
+            ? x
+            : new ReciboAnuladoContrato
+            {
+                MovimientoId = x.MovimientoId, Recibo = x.Recibo, Op = x.Op, Grupo = x.Grupo, Concepto = x.Concepto, Reg = x.Reg,
+                Fecha = x.Fecha, FechaAnulacion = x.FechaAnulacion, AnuladoEl = x.AnuladoEl, AnuladoPor = x.AnuladoPor, Motivo = x.Motivo,
+                Moneda = x.Moneda, Monto = x.Monto, Soles = x.Soles, Cajero = x.Cajero, CuotasReabiertas = x.CuotasReabiertas,
+                Periodo = string.Join(", ", l.Distinct().OrderBy(p => p.Anno).ThenBy(p => p.Mes).Select(p => ReglasAnulacionRecibo.EtiquetaMesCompleto(p.Mes, p.Anno))),
+            }).ToList();
     }
 
     // ── Reimpresión de recibos ───────────────────────────────────────────────
