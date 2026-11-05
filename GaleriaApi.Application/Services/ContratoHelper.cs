@@ -1,6 +1,7 @@
 using GaleriaApi.Domain.Entities;
 using GaleriaApi.Domain.Interfaces.Repositories;
 using GaleriaApi.Domain.Services;
+using System.Text.RegularExpressions;
 
 namespace GaleriaApi.Application.Services;
 
@@ -12,7 +13,7 @@ public static class ContratoHelper
     private static readonly string[] _meses =
     [
         "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-        "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+        "Julio", "Agosto", "Setiembre", "Octubre", "Noviembre", "Diciembre"
     ];
 
     /// <summary>
@@ -73,6 +74,79 @@ public static class ContratoHelper
 
     // ── resolución de placeholders ───────────────────────────────────────────────
     public static string Resolver(string plantilla, ContratoData d, AmpliacionContrato? adenda = null)
+    {
+        foreach (var (key, value) in Reemplazos(d, adenda))
+            plantilla = plantilla.Replace(key, value);
+
+        return Concordar(plantilla);
+    }
+
+    /// <summary>
+    /// Concordancia del plazo cuando es de un mes: la plantilla dice «{{PLAZO_MESES_NUM}} ({{PLAZO_MESES_TEXTO}}) MESES» y
+    /// con 1 salía «01 (UNO) MESES»; con 21, «(VEINTIUNO) MESES».
+    /// </summary>
+    private static string Concordar(string texto)
+    {
+        texto = Regex.Replace(texto, @"\b(0?1) \(UNO\) MESES\b", "$1 (UN) MES");
+        texto = Regex.Replace(texto, @"\(UNO\) MESES\b", "(UN) MES");
+        texto = Regex.Replace(texto, @"\b(?<n>\d+) \((?<p>[^()]*?)UNO\) MESES\b",
+            m => $"{m.Groups["n"].Value} ({m.Groups["p"].Value}{(m.Groups["p"].Value.EndsWith("VEINTI") ? "ÚN" : "UN")}) MESES");
+        return texto;
+    }
+
+    /// <summary>Los marcadores que se pueden escribir en la plantilla del contrato (con sus llaves).</summary>
+    // Perezoso: los campos estáticos de los números en palabras se inicializan más abajo en el archivo.
+    public static IReadOnlySet<string> MarcadoresContrato => _marcadoresContrato.Value;
+    private static readonly Lazy<HashSet<string>> _marcadoresContrato =
+        new(() => new HashSet<string>(Reemplazos(DatosDeEjemplo(null), null).Keys, StringComparer.Ordinal));
+
+    /// <summary>
+    /// Lo que en un texto de la plantilla no es un marcador conocido: un marcador mal escrito ({{NOMBRES}}), uno de la
+    /// adenda, o llaves sueltas ({NOMBRE}}, {{NOMBRE). Sin este control se guardaban y salían impresos tal cual en el contrato.
+    /// </summary>
+    public static IReadOnlyList<string> ProblemasDeMarcadores(string? texto)
+    {
+        if (string.IsNullOrEmpty(texto)) return [];
+        var problemas = new List<string>();
+        var resto = Regex.Replace(texto, @"\{\{[^{}]*\}\}", m =>
+        {
+            if (!MarcadoresContrato.Contains(m.Value)) problemas.Add(m.Value);
+            return " ";
+        });
+        foreach (Match m in Regex.Matches(resto, @"\S{0,25}[{}]+\S{0,25}"))
+            problemas.Add(m.Value);
+        return problemas.Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// Datos inventados para la vista previa de la plantilla: se ve cómo queda el contrato sin tocar uno real. El arrendador
+    /// es la galería (si se conoce); el arrendatario y la tienda dicen que son de ejemplo.
+    /// </summary>
+    public static ContratoData DatosDeEjemplo(GaleriaApi.Domain.Entities.Auth.Empresa? empresa)
+    {
+        var hoy = HoraPeru.Ahora().Date;
+        var inicio = new DateTime(hoy.Year, hoy.Month, 1).AddMonths(1);
+        return new ContratoData(
+            PadronId: 0,
+            Puesto: "101",
+            Nombre: "NOMBRE DEL ARRENDATARIO (EJEMPLO)",
+            Dni: "12345678",
+            Ruc: null,
+            Direccion: "Av. Ejemplo 123, Lima",
+            Metraje: 12.5m,
+            PagoMensual: 1500m,
+            NumeroMeses: 12,
+            FechaInicio: inicio,
+            FechaFin: inicio.AddMonths(12).AddDays(-1),
+            Moneda: "SOLES",
+            Upe: "101",
+            PisoNombre: "PRIMER PISO",
+            ArrendadorNombre: string.IsNullOrWhiteSpace(empresa?.RazonSocial) ? (empresa?.NombreComercial ?? "RAZÓN SOCIAL DE LA GALERÍA") : empresa!.RazonSocial,
+            ArrendadorRuc: empresa?.Ruc ?? "20123456789",
+            ArrendadorDireccion: empresa?.Direccion ?? "Dirección de la galería");
+    }
+
+    private static Dictionary<string, string> Reemplazos(ContratoData d, AmpliacionContrato? adenda)
     {
         var esDolares = Monedas.EsDolares(d.Moneda);
 
@@ -143,10 +217,7 @@ public static class ContratoHelper
             replacements["{{ADENDA_FECHA}}"]             = FechaLarga(HoraPeru.Ahora(adenda.FechaRegistroUtc));
         }
 
-        foreach (var (key, value) in replacements)
-            plantilla = plantilla.Replace(key, value);
-
-        return plantilla;
+        return replacements;
     }
 
     // ── número a palabras (español, enteros hasta 999 999) ──────────────────────

@@ -320,6 +320,9 @@ public sealed class ProteccionDeEndpointsTests
         // (Lo que sí queda abierto a cualquier sesión son los datos de apoyo sin personas: pisos, tipo de cambio, series…)
         var abiertas = Foto()
             .Where(l => l.Contains("| lectura-libre", StringComparison.Ordinal) || l.Contains("| acceso-libre", StringComparison.Ordinal))
+            // Con [SoloAdministracion] no queda abierto: lo ven solo el administrador de la galería y el SuperAdmin (la
+            // plantilla del contrato, que no tiene datos de personas).
+            .Where(l => !l.Contains("| solo-administracion", StringComparison.Ordinal))
             .Where(l => new[] { "propietario", "documento", "inquilino", "padron", "contrato", "situacion-actual" }.Any(p => l.Contains(p, StringComparison.OrdinalIgnoreCase)))
             .ToList();
 
