@@ -6,6 +6,8 @@ public sealed class PadronDto
     public int EmpresaId { get; init; }
     public string Puesto { get; init; } = string.Empty;
     public int? Reg { get; init; }
+    /// <summary>Archivos del contrato firmado (escaneado) que tiene; solo lo llena la lista paginada.</summary>
+    public int ContratoFirmados { get; set; }
     public int? PisoId { get; init; }
     public string? Piso { get; init; }
     public string? PisoTexto { get; init; }

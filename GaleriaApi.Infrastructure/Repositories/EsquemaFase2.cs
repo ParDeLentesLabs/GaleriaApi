@@ -7,7 +7,7 @@ namespace GaleriaApi.Infrastructure.Repositories;
 /// aplica el ensanche de columnas de la 028, agrega las columnas del impuesto de arrendamiento de
 /// la 031, el tipo de cambio del día de la 032, las ampliaciones de contrato con adenda de la 033 y el
 /// histórico del factor del agua de la 035 y las sesiones, los avisos y el bloqueo de cuentas de la 036, la anulación de contratos de la 037 y el registro de
-/// anulación de recibos de la 039. Las usan Renovar, Ampliar, el historial del cliente, el
+/// anulación de recibos de la 039 y las versiones de la plantilla y los contratos firmados de la 041. Las usan Renovar, Ampliar, el historial del cliente, el
 /// memorándum, Impuestos, la deuda de agua y la Anulación de Recibos, así que cualquiera de ellos deja el esquema listo aunque
 /// las migraciones todavía no se hayan corrido.
 /// </summary>
@@ -134,6 +134,63 @@ internal static class EsquemaFase2
         );
         CREATE INDEX IX_ReciboAnulacion_Movimiento ON dbo.ReciboAnulacion (EmpresaId, MovimientoId);
         CREATE INDEX IX_ReciboAnulacion_Tienda ON dbo.ReciboAnulacion (EmpresaId, Tienda, Reg);
+        """;
+
+    // Migración 041: versiones de la plantilla del contrato. dbo.PlantillaContrato guardaba una sola por galería y cada cambio
+    // pisaba al anterior: un contrato viejo, al volver a imprimirse, salía con las cláusulas de hoy. Cada guardado deja ahora su
+    // versión (no se borra ni se edita) y cada contrato queda con la que regía cuando se registró.
+    private const string SqlPlantillaContratoVersion = """
+        CREATE TABLE dbo.PlantillaContratoVersion (
+            PlantillaContratoVersionId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_PlantillaContratoVersion PRIMARY KEY,
+            EmpresaId                  int            NOT NULL,
+            Version                    int            NOT NULL,
+            Clausulas                  nvarchar(max)  NOT NULL,   -- JSON: [{Numero, Cuerpo}], como dbo.PlantillaContrato
+            Usuario                    nvarchar(150)  NULL,
+            FechaRegistro              datetime2(0)   NOT NULL
+                CONSTRAINT DF_PlantillaContratoVersion_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0)))
+        );
+        CREATE UNIQUE INDEX UX_PlantillaContratoVersion ON dbo.PlantillaContratoVersion (EmpresaId, Version);
+        """;
+
+    // Migración 041: la versión de la plantilla con que se imprime cada contrato. Se fija al registrarlo (alta o renovación);
+    // los contratos de antes se fijan la primera vez que se imprimen, con la versión vigente en ese momento.
+    private const string SqlContratoPlantilla = """
+        CREATE TABLE dbo.ContratoPlantilla (
+            EmpresaId                  int            NOT NULL,
+            PadronId                   int            NOT NULL,
+            PlantillaContratoVersionId int            NOT NULL
+                CONSTRAINT FK_ContratoPlantilla_Version REFERENCES dbo.PlantillaContratoVersion (PlantillaContratoVersionId),
+            Origen                     nvarchar(20)   NOT NULL,   -- ALTA | RENOVACION | PRIMERA_IMPRESION
+            FechaRegistro              datetime2(0)   NOT NULL
+                CONSTRAINT DF_ContratoPlantilla_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0))),
+            CONSTRAINT PK_ContratoPlantilla PRIMARY KEY (EmpresaId, PadronId)
+        );
+        """;
+
+    // Migración 041: el contrato firmado a mano y escaneado (o sus fotos), y las adendas firmadas. El archivo va al disco
+    // (UploadSettings:BasePath/contratos/...); aquí quedan quién lo subió y cuándo. Quitarlo no lo borra: queda marcado con
+    // quién, cuándo y por qué, y el archivo se conserva.
+    private const string SqlContratoArchivo = """
+        CREATE TABLE dbo.ContratoArchivo (
+            ContratoArchivoId    int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_ContratoArchivo PRIMARY KEY,
+            EmpresaId            int            NOT NULL,
+            PadronId             int            NOT NULL,
+            ContratoAmpliacionId int            NULL,         -- la adenda firmada; NULL = el contrato
+            NombreOriginal       nvarchar(260)  NOT NULL,
+            ContentType          nvarchar(100)  NOT NULL,
+            TamanioBytes         bigint         NOT NULL,
+            RutaRelativa         nvarchar(400)  NOT NULL,
+            Observacion          nvarchar(200)  NULL,
+            Usuario              nvarchar(100)  NULL,
+            UsuarioId            int            NULL,
+            FechaRegistro        datetime2(0)   NOT NULL
+                CONSTRAINT DF_ContratoArchivo_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0))),
+            Quitado              bit            NOT NULL CONSTRAINT DF_ContratoArchivo_Quitado DEFAULT (0),
+            QuitadoPor           nvarchar(100)  NULL,
+            QuitadoEl            datetime2(0)   NULL,
+            MotivoQuitado        nvarchar(400)  NULL
+        );
+        CREATE INDEX IX_ContratoArchivo_Padron ON dbo.ContratoArchivo (EmpresaId, PadronId, Quitado);
         """;
 
     private const string SqlContratoRenovacion = """
@@ -300,6 +357,15 @@ internal static class EsquemaFase2
         ColumnaNueva("Usuario", "CuentaBloqueada", "bit NOT NULL CONSTRAINT DF_Usuario_CuentaBloqueada DEFAULT (0)"),
         ColumnaNueva("Usuario", "CuentaBloqueadaEn", "datetime2 NULL"),
         ColumnaNueva("Usuario", "UltimoFalloIngreso", "datetimeoffset NULL"),
+        // Migración 041: la plantilla que ya tenía guardada cada galería pasa a ser su versión 1 (con su fecha y su autor).
+        """
+        IF OBJECT_ID('dbo.PlantillaContrato', 'U') IS NOT NULL AND OBJECT_ID('dbo.PlantillaContratoVersion', 'U') IS NOT NULL
+            INSERT INTO dbo.PlantillaContratoVersion (EmpresaId, Version, Clausulas, Usuario, FechaRegistro)
+            SELECT p.EmpresaId, 1, p.Clausulas, p.ModificadoPor,
+                   CAST(SWITCHOFFSET(TODATETIMEOFFSET(p.FechaModificacion, '+00:00'), '-05:00') AS datetime2(0))
+            FROM dbo.PlantillaContrato p
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.PlantillaContratoVersion v WHERE v.EmpresaId = p.EmpresaId);
+        """,
     ];
 
     /// <summary>
@@ -344,6 +410,12 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlContratoAnulacion, ct);
             if (!await ExisteTablaAsync(conn, "dbo.ReciboAnulacion", ct))
                 await EjecutarAsync(conn, SqlReciboAnulacion, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.PlantillaContratoVersion", ct))
+                await EjecutarAsync(conn, SqlPlantillaContratoVersion, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.ContratoPlantilla", ct))
+                await EjecutarAsync(conn, SqlContratoPlantilla, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.ContratoArchivo", ct))
+                await EjecutarAsync(conn, SqlContratoArchivo, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);

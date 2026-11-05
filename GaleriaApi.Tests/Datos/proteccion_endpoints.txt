@@ -55,6 +55,8 @@ GET /api/cobranzas/sobre | AccessToken | modulo(30)
 GET /api/conceptos-egreso | AccessToken | lectura-libre
 GET /api/configuracion-galeria | AccessToken | modulo(16)
 GET /api/configuracion/plantilla-contrato | AccessToken | solo-superadmin
+GET /api/configuracion/plantilla-contrato/versiones | AccessToken | solo-superadmin
+GET /api/configuracion/plantilla-contrato/versiones/{version:int} | AccessToken | solo-superadmin
 GET /api/constantes | AccessToken | modulo(16)
 GET /api/descuentos | AccessToken | modulo(37)
 GET /api/descuentos/calcular | AccessToken | modulo(37)
@@ -105,6 +107,8 @@ GET /api/padron/{padronId:int}/anulacion | AccessToken | modulo(13,5014) | solo-
 GET /api/padron/{padronId:int}/contrato/adenda/{ampliacionId:int}/pdf | AccessToken | modulo(13,5014)
 GET /api/padron/{padronId:int}/contrato/adenda/{ampliacionId:int}/word | AccessToken | modulo(13,5014)
 GET /api/padron/{padronId:int}/contrato/descargas | AccessToken | modulo(5014)
+GET /api/padron/{padronId:int}/contrato/documentos | AccessToken | modulo(13,5014)
+GET /api/padron/{padronId:int}/contrato/firmados/{archivoId:int}/archivo | AccessToken | modulo(13,5014)
 GET /api/padron/{padronId:int}/contrato/pdf | AccessToken | modulo(13,5014)
 GET /api/padron/{padronId:int}/contrato/word | AccessToken | modulo(13,5014)
 GET /api/pisos-edificio | AccessToken | lectura-libre
@@ -181,6 +185,8 @@ POST /api/memorandum/preview | AccessToken | modulo(13,35,1016) | consulta-por-p
 POST /api/padron | AccessToken | modulo(13)
 POST /api/padron/{padronId:int}/ampliar | AccessToken | modulo(13,5014)
 POST /api/padron/{padronId:int}/anular | AccessToken | modulo(13,5014) | solo-administracion
+POST /api/padron/{padronId:int}/contrato/firmados | AccessToken | modulo(13,5014)
+POST /api/padron/{padronId:int}/contrato/firmados/{archivoId:int}/quitar | AccessToken | modulo(13,5014) | solo-administracion
 POST /api/padron/{padronId:int}/generar-cuotas | AccessToken | modulo(13)
 POST /api/padron/{padronId:int}/renovar | AccessToken | modulo(13,5014)
 POST /api/pisos-edificio | AccessToken | modulo(20)
