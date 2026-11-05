@@ -30,6 +30,27 @@ public class PlantillaContratoVersion
     public DateTime FechaRegistro { get; set; }
     /// <summary>Contratos que se imprimen con esta versión (solo en el listado).</summary>
     public int Contratos { get; set; }
+
+    // Quién la guardó y desde dónde (migración 042; null en las versiones de antes y en la que arma el sistema).
+    public int? UsuarioId { get; set; }
+    public string? Rol { get; set; }
+    public string? Ip { get; set; }
+    public string? Navegador { get; set; }
+    public string? EquipoNombre { get; set; }
+    public string? EquipoId { get; set; }
+}
+
+/// <summary>
+/// Quién hace un cambio y desde dónde: el usuario de la sesión, su rol, la IP con que llegó el pedido (la pública de la
+/// oficina o del celular, la que ve el servidor), el navegador y el equipo. El nombre del equipo lo pone la persona en ese
+/// navegador (el navegador no deja leer el nombre de la PC ni su IP interna); el identificador lo crea el sistema la primera
+/// vez y distingue un equipo de otro aunque compartan la IP.
+/// </summary>
+public sealed record AutoriaCambio(
+    int? UsuarioId, string? Usuario, string? Rol, string? Ip, string? Navegador, string? EquipoNombre, string? EquipoId)
+{
+    /// <summary>Lo que arma el sistema solo (la versión 1 de una galería sin versiones).</summary>
+    public static AutoriaCambio DelSistema(string usuario) => new(null, usuario, null, null, null, null, null);
 }
 
 /// <summary>La versión de la plantilla con que se imprime un contrato y desde cuándo la tiene (dbo.ContratoPlantilla).</summary>

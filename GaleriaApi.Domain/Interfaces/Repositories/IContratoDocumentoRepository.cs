@@ -41,7 +41,7 @@ public interface IContratoDocumentoRepository
     /// idénticas a la última versión no crea ninguna y devuelve esa. <paramref name="soloSiNoHay"/>: solo la crea si la
     /// galería no tiene ninguna (la plantilla de fábrica pasa a ser la versión 1) y no toca dbo.PlantillaContrato.
     /// </summary>
-    Task<PlantillaContratoVersion> GuardarVersionAsync(int empresaId, List<ClausulaContrato> clausulas, string? usuario, bool soloSiNoHay, CancellationToken ct = default);
+    Task<PlantillaContratoVersion> GuardarVersionAsync(int empresaId, List<ClausulaContrato> clausulas, AutoriaCambio autoria, bool soloSiNoHay, CancellationToken ct = default);
     /// <summary>La versión fijada al contrato; null si todavía no tiene.</summary>
     Task<PlantillaDeContrato?> ObtenerPlantillaDeContratoAsync(int empresaId, int padronId, CancellationToken ct = default);
     /// <summary>Le fija al contrato la última versión de la plantilla si todavía no tiene una. No cambia la que ya tenga.</summary>
