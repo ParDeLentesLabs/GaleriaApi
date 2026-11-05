@@ -173,4 +173,359 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
         }
         return result;
     }
+
+    // ── versiones de la plantilla (migración 041) ────────────────────────────────
+
+    private async Task<SqlConnection> AbrirAsync(CancellationToken ct)
+    {
+        var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+        await EsquemaFase2.AsegurarAsync(conn, ct);
+        return conn;
+    }
+
+    private static PlantillaContratoVersion LeerVersion(SqlDataReader r, bool conClausulas)
+    {
+        var v = new PlantillaContratoVersion
+        {
+            Id            = r.GetInt32(r.GetOrdinal("PlantillaContratoVersionId")),
+            EmpresaId     = r.GetInt32(r.GetOrdinal("EmpresaId")),
+            Version       = r.GetInt32(r.GetOrdinal("Version")),
+            Usuario       = r.IsDBNull(r.GetOrdinal("Usuario")) ? null : r.GetString(r.GetOrdinal("Usuario")),
+            FechaRegistro = r.GetDateTime(r.GetOrdinal("FechaRegistro")),
+        };
+        if (conClausulas)
+            v.Clausulas = JsonSerializer.Deserialize<List<ClausulaContrato>>(r.GetString(r.GetOrdinal("Clausulas"))) ?? [];
+        return v;
+    }
+
+    public async Task<PlantillaContratoVersion?> ObtenerVersionVigenteAsync(int empresaId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            FROM dbo.PlantillaContratoVersion
+            WHERE EmpresaId = @EmpresaId
+            ORDER BY Version DESC;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? LeerVersion(r, true) : null;
+    }
+
+    public async Task<PlantillaContratoVersion?> ObtenerVersionAsync(int empresaId, int version, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            FROM dbo.PlantillaContratoVersion
+            WHERE EmpresaId = @EmpresaId AND Version = @Version;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Version", version);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? LeerVersion(r, true) : null;
+    }
+
+    public async Task<IReadOnlyList<PlantillaContratoVersion>> ListarVersionesAsync(int empresaId, CancellationToken ct = default)
+    {
+        // Se cuentan los contratos vivos (sin borrado lógico): uno anulado sigue contando, porque se sigue imprimiendo con
+        // su versión.
+        const string sql = """
+            SELECT v.PlantillaContratoVersionId, v.EmpresaId, v.Version, v.Usuario, v.FechaRegistro,
+                   (SELECT COUNT(1)
+                    FROM dbo.ContratoPlantilla cp
+                    JOIN dbo.Padron pa ON pa.PadronId = cp.PadronId AND pa.EmpresaId = cp.EmpresaId
+                    WHERE cp.PlantillaContratoVersionId = v.PlantillaContratoVersionId
+                      AND ISNULL(pa.BorradoLogico, 0) = 0) AS Contratos
+            FROM dbo.PlantillaContratoVersion v
+            WHERE v.EmpresaId = @EmpresaId
+            ORDER BY v.Version DESC;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        var lista = new List<PlantillaContratoVersion>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            var v = LeerVersion(r, false);
+            v.Contratos = r.GetInt32(r.GetOrdinal("Contratos"));
+            lista.Add(v);
+        }
+        return lista;
+    }
+
+    public async Task<PlantillaContratoVersion> GuardarVersionAsync(
+        int empresaId, List<ClausulaContrato> clausulas, string? usuario, bool soloSiNoHay, CancellationToken ct = default)
+    {
+        var json = JsonSerializer.Serialize(clausulas);
+        // Bajo candado de la galería: dos guardados a la vez no sacan el mismo número de versión.
+        const string sqlUltima = """
+            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            FROM dbo.PlantillaContratoVersion WITH (UPDLOCK, HOLDLOCK)
+            WHERE EmpresaId = @EmpresaId
+            ORDER BY Version DESC;
+            """;
+        const string sqlInsertar = """
+            INSERT INTO dbo.PlantillaContratoVersion (EmpresaId, Version, Clausulas, Usuario)
+            OUTPUT inserted.PlantillaContratoVersionId, inserted.EmpresaId, inserted.Version, inserted.Clausulas,
+                   inserted.Usuario, inserted.FechaRegistro
+            VALUES (@EmpresaId, @Version, @Clausulas, @Usuario);
+            """;
+        const string sqlPlantilla = """
+            MERGE dbo.PlantillaContrato AS tgt
+            USING (SELECT @EmpresaId AS EmpresaId) AS src ON tgt.EmpresaId = src.EmpresaId
+            WHEN MATCHED THEN
+                UPDATE SET Clausulas = @Clausulas, FechaModificacion = SYSUTCDATETIME(), ModificadoPor = @Usuario
+            WHEN NOT MATCHED THEN
+                INSERT (EmpresaId, Clausulas, FechaModificacion, ModificadoPor)
+                VALUES (@EmpresaId, @Clausulas, SYSUTCDATETIME(), @Usuario);
+            """;
+
+        await using var conn = await AbrirAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+
+        PlantillaContratoVersion? ultima = null;
+        await using (var cmd = new SqlCommand(sqlUltima, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct)) ultima = LeerVersion(r, true);
+        }
+
+        if (ultima is not null && (soloSiNoHay || JsonSerializer.Serialize(ultima.Clausulas) == json))
+        {
+            await tx.CommitAsync(ct);
+            return ultima;
+        }
+
+        // Los contratos que todavía no tenían versión se registraron con la que rige hasta ahora: se les fija antes de que
+        // la nueva la reemplace, para que no pasen a imprimirse con el texto nuevo.
+        if (ultima is not null && !soloSiNoHay)
+        {
+            const string sqlFijarAnteriores = """
+                INSERT INTO dbo.ContratoPlantilla (EmpresaId, PadronId, PlantillaContratoVersionId, Origen)
+                SELECT pa.EmpresaId, pa.PadronId, @VersionId, N'ANTERIOR'
+                FROM dbo.Padron pa
+                WHERE pa.EmpresaId = @EmpresaId
+                  AND NOT EXISTS (SELECT 1 FROM dbo.ContratoPlantilla cp WITH (UPDLOCK, HOLDLOCK)
+                                  WHERE cp.EmpresaId = pa.EmpresaId AND cp.PadronId = pa.PadronId);
+                """;
+            await using var cmd = new SqlCommand(sqlFijarAnteriores, conn, tx) { CommandTimeout = 120 };
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@VersionId", ultima.Id);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        PlantillaContratoVersion nueva;
+        await using (var cmd = new SqlCommand(sqlInsertar, conn, tx))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Version", (ultima?.Version ?? 0) + 1);
+            cmd.Parameters.AddWithValue("@Clausulas", json);
+            cmd.Parameters.AddWithValue("@Usuario", (object?)usuario ?? DBNull.Value);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            await r.ReadAsync(ct);
+            nueva = LeerVersion(r, true);
+        }
+
+        if (!soloSiNoHay)
+        {
+            await using var cmd = new SqlCommand(sqlPlantilla, conn, tx);
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            cmd.Parameters.AddWithValue("@Clausulas", json);
+            cmd.Parameters.AddWithValue("@Usuario", (object?)usuario ?? DBNull.Value);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return nueva;
+    }
+
+    public async Task<PlantillaDeContrato?> ObtenerPlantillaDeContratoAsync(int empresaId, int padronId, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT v.PlantillaContratoVersionId, v.EmpresaId, v.Version, v.Clausulas, v.Usuario, v.FechaRegistro,
+                   cp.Origen, cp.FechaRegistro AS FijadaEl
+            FROM dbo.ContratoPlantilla cp
+            JOIN dbo.PlantillaContratoVersion v ON v.PlantillaContratoVersionId = cp.PlantillaContratoVersionId
+            WHERE cp.EmpresaId = @EmpresaId AND cp.PadronId = @PadronId;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@PadronId", padronId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        return new PlantillaDeContrato(
+            LeerVersion(r, true),
+            r.GetString(r.GetOrdinal("Origen")),
+            r.GetDateTime(r.GetOrdinal("FijadaEl")));
+    }
+
+    public async Task FijarPlantillaAsync(int empresaId, int padronId, string origen, CancellationToken ct = default)
+    {
+        // Solo si el contrato es de la galería y todavía no tiene versión: la que tenga no cambia nunca.
+        const string sql = """
+            INSERT INTO dbo.ContratoPlantilla (EmpresaId, PadronId, PlantillaContratoVersionId, Origen)
+            SELECT TOP (1) @EmpresaId, @PadronId, v.PlantillaContratoVersionId, @Origen
+            FROM dbo.PlantillaContratoVersion v
+            WHERE v.EmpresaId = @EmpresaId
+              AND EXISTS (SELECT 1 FROM dbo.Padron pa WHERE pa.PadronId = @PadronId AND pa.EmpresaId = @EmpresaId)
+              AND NOT EXISTS (SELECT 1 FROM dbo.ContratoPlantilla cp WITH (UPDLOCK, HOLDLOCK)
+                              WHERE cp.EmpresaId = @EmpresaId AND cp.PadronId = @PadronId)
+            ORDER BY v.Version DESC;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@PadronId", padronId);
+        cmd.Parameters.AddWithValue("@Origen", origen);
+        try
+        {
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        catch (SqlException ex) when (ex.Number is 2627 or 2601)
+        {
+            // Otra petición se la fijó en el mismo instante: vale la que quedó.
+        }
+    }
+
+    // ── contrato firmado (migración 041) ─────────────────────────────────────────
+
+    private const string ColumnasArchivo = """
+        a.ContratoArchivoId, a.EmpresaId, a.PadronId, a.ContratoAmpliacionId, am.Numero AS NumeroAdenda,
+        a.NombreOriginal, a.ContentType, a.TamanioBytes, a.RutaRelativa, a.Observacion, a.Usuario, a.UsuarioId,
+        a.FechaRegistro, a.Quitado, a.QuitadoPor, a.QuitadoEl, a.MotivoQuitado
+        """;
+
+    private static ContratoArchivo LeerArchivo(SqlDataReader r)
+    {
+        string? Texto(string c) => r.IsDBNull(r.GetOrdinal(c)) ? null : r.GetString(r.GetOrdinal(c));
+        int? Entero(string c) => r.IsDBNull(r.GetOrdinal(c)) ? null : r.GetInt32(r.GetOrdinal(c));
+        return new ContratoArchivo
+        {
+            Id                   = r.GetInt32(r.GetOrdinal("ContratoArchivoId")),
+            EmpresaId            = r.GetInt32(r.GetOrdinal("EmpresaId")),
+            PadronId             = r.GetInt32(r.GetOrdinal("PadronId")),
+            ContratoAmpliacionId = Entero("ContratoAmpliacionId"),
+            NumeroAdenda         = Entero("NumeroAdenda"),
+            NombreOriginal       = r.GetString(r.GetOrdinal("NombreOriginal")),
+            ContentType          = r.GetString(r.GetOrdinal("ContentType")),
+            TamanioBytes         = r.GetInt64(r.GetOrdinal("TamanioBytes")),
+            RutaRelativa         = r.GetString(r.GetOrdinal("RutaRelativa")),
+            Observacion          = Texto("Observacion"),
+            Usuario              = Texto("Usuario"),
+            UsuarioId            = Entero("UsuarioId"),
+            FechaRegistro        = r.GetDateTime(r.GetOrdinal("FechaRegistro")),
+            Quitado              = r.GetBoolean(r.GetOrdinal("Quitado")),
+            QuitadoPor           = Texto("QuitadoPor"),
+            QuitadoEl            = r.IsDBNull(r.GetOrdinal("QuitadoEl")) ? null : r.GetDateTime(r.GetOrdinal("QuitadoEl")),
+            MotivoQuitado        = Texto("MotivoQuitado"),
+        };
+    }
+
+    public async Task<IReadOnlyList<ContratoArchivo>> ListarArchivosAsync(int empresaId, int padronId, bool incluirQuitados, CancellationToken ct = default)
+    {
+        const string sql = $"""
+            SELECT {ColumnasArchivo}
+            FROM dbo.ContratoArchivo a
+            LEFT JOIN dbo.ContratoAmpliacion am ON am.ContratoAmpliacionId = a.ContratoAmpliacionId
+            WHERE a.EmpresaId = @EmpresaId AND a.PadronId = @PadronId
+              AND (@IncluirQuitados = 1 OR a.Quitado = 0)
+            ORDER BY a.Quitado, CASE WHEN a.ContratoAmpliacionId IS NULL THEN 0 ELSE 1 END, am.Numero, a.FechaRegistro, a.ContratoArchivoId;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@PadronId", padronId);
+        cmd.Parameters.AddWithValue("@IncluirQuitados", incluirQuitados);
+        var lista = new List<ContratoArchivo>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) lista.Add(LeerArchivo(r));
+        return lista;
+    }
+
+    public async Task<ContratoArchivo?> ObtenerArchivoAsync(int empresaId, int padronId, int archivoId, CancellationToken ct = default)
+    {
+        const string sql = $"""
+            SELECT {ColumnasArchivo}
+            FROM dbo.ContratoArchivo a
+            LEFT JOIN dbo.ContratoAmpliacion am ON am.ContratoAmpliacionId = a.ContratoAmpliacionId
+            WHERE a.EmpresaId = @EmpresaId AND a.PadronId = @PadronId AND a.ContratoArchivoId = @Id;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@PadronId", padronId);
+        cmd.Parameters.AddWithValue("@Id", archivoId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? LeerArchivo(r) : null;
+    }
+
+    public async Task<int> CrearArchivoAsync(ContratoArchivo a, CancellationToken ct = default)
+    {
+        const string sql = """
+            INSERT INTO dbo.ContratoArchivo
+                (EmpresaId, PadronId, ContratoAmpliacionId, NombreOriginal, ContentType, TamanioBytes, RutaRelativa,
+                 Observacion, Usuario, UsuarioId)
+            OUTPUT inserted.ContratoArchivoId
+            VALUES (@EmpresaId, @PadronId, @AmpliacionId, @Nombre, @ContentType, @Tamanio, @Ruta, @Observacion, @Usuario, @UsuarioId);
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", a.EmpresaId);
+        cmd.Parameters.AddWithValue("@PadronId", a.PadronId);
+        cmd.Parameters.AddWithValue("@AmpliacionId", (object?)a.ContratoAmpliacionId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Nombre", a.NombreOriginal);
+        cmd.Parameters.AddWithValue("@ContentType", a.ContentType);
+        cmd.Parameters.AddWithValue("@Tamanio", a.TamanioBytes);
+        cmd.Parameters.AddWithValue("@Ruta", a.RutaRelativa);
+        cmd.Parameters.AddWithValue("@Observacion", (object?)a.Observacion ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Usuario", (object?)a.Usuario ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@UsuarioId", (object?)a.UsuarioId ?? DBNull.Value);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+    }
+
+    public async Task<bool> QuitarArchivoAsync(int empresaId, int padronId, int archivoId, string? usuario, string motivo, CancellationToken ct = default)
+    {
+        const string sql = """
+            UPDATE dbo.ContratoArchivo
+            SET Quitado = 1, QuitadoPor = @Usuario, MotivoQuitado = @Motivo,
+                QuitadoEl = CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0))
+            WHERE EmpresaId = @EmpresaId AND PadronId = @PadronId AND ContratoArchivoId = @Id AND Quitado = 0;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@PadronId", padronId);
+        cmd.Parameters.AddWithValue("@Id", archivoId);
+        cmd.Parameters.AddWithValue("@Usuario", (object?)usuario ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Motivo", motivo);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task<IReadOnlyDictionary<int, int>> ContarArchivosAsync(int empresaId, IReadOnlyCollection<int> padronIds, CancellationToken ct = default)
+    {
+        var conteo = new Dictionary<int, int>();
+        if (padronIds.Count == 0) return conteo;
+        // La lista llega de una página del listado: va como JSON para no armar el SQL con los números.
+        const string sql = """
+            SELECT a.PadronId, COUNT(1) AS Archivos
+            FROM dbo.ContratoArchivo a
+            WHERE a.EmpresaId = @EmpresaId AND a.Quitado = 0
+              AND a.PadronId IN (SELECT CAST([value] AS int) FROM OPENJSON(@Ids))
+            GROUP BY a.PadronId;
+            """;
+        await using var conn = await AbrirAsync(ct);
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Ids", JsonSerializer.Serialize(padronIds));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct)) conteo[r.GetInt32(0)] = r.GetInt32(1);
+        return conteo;
+    }
 }

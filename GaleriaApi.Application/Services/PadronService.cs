@@ -15,6 +15,7 @@ public sealed class PadronService : IPadronService
     private readonly ILocalComercialRepository _localComercialRepository;
     private readonly IDeudaRepository _deudaRepository;
     private readonly IInquilinoRepository _inquilinoRepository;
+    private readonly IContratoDocumentoService _contratoDocumentos;
     private readonly ILogger<PadronService> _logger;
 
     public PadronService(
@@ -23,6 +24,7 @@ public sealed class PadronService : IPadronService
         ILocalComercialRepository localComercialRepository,
         IDeudaRepository deudaRepository,
         IInquilinoRepository inquilinoRepository,
+        IContratoDocumentoService contratoDocumentos,
         ILogger<PadronService> logger)
     {
         _padronRepository = padronRepository;
@@ -30,6 +32,7 @@ public sealed class PadronService : IPadronService
         _localComercialRepository = localComercialRepository;
         _deudaRepository = deudaRepository;
         _inquilinoRepository = inquilinoRepository;
+        _contratoDocumentos = contratoDocumentos;
         _logger = logger;
     }
 
@@ -67,9 +70,23 @@ public sealed class PadronService : IPadronService
 
         var totalPages = pageSize <= 0 ? 0 : (int)Math.Ceiling(totalCount / (double)pageSize);
 
+        // Cuántos archivos del contrato firmado tiene cada fila, para la marca «Firmado» de la lista de contratos.
+        var dtos = items.Select(MapToDto).ToList();
+        try
+        {
+            var firmados = await _contratoDocumentos.ContarFirmadosAsync(empresaId, dtos.Select(d => d.Id).ToList(), cancellationToken);
+            foreach (var d in dtos)
+                d.ContratoFirmados = firmados.TryGetValue(d.Id, out var n) ? n : 0;
+        }
+        catch (Exception ex)
+        {
+            // La marca es una ayuda: si falla, la lista sale igual (sin ella).
+            _logger.LogError(ex, "No se pudo contar los contratos firmados de la lista.");
+        }
+
         return new PadronPagedResponseDto
         {
-            Items = items.Select(MapToDto).ToList(),
+            Items = dtos,
             TotalCount = totalCount,
             Page = page < 1 ? 1 : page,
             PageSize = pageSize < 1 ? 25 : pageSize,
@@ -90,6 +107,7 @@ public sealed class PadronService : IPadronService
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
         var alta = await _padronRepository.CrearAsync(empresaId, await MapToModelAsync(empresaId, dto, cancellationToken), cancellationToken);
+        await FijarPlantillaAsync(empresaId, alta.PadronId, "ALTA", cancellationToken);
         return new AltaContratoDto
         {
             Id               = alta.PadronId,
@@ -158,6 +176,7 @@ public sealed class PadronService : IPadronService
         }
 
         var contrato = renovacion.Nuevo;
+        await FijarPlantillaAsync(empresaId, contrato.PadronId, "RENOVACION", cancellationToken);
 
         // Renovar solo creaba el contrato: el inquilino quedaba con el plazo ampliado pero
         // sin deuda, asi que en Cobranzas no habia nada que cobrarle. Se generan las cuotas
@@ -201,6 +220,23 @@ public sealed class PadronService : IPadronService
             Situacion       = renovacion.SituacionNueva,
             AnteriorCerrado = renovacion.AnteriorCerrado,
         };
+    }
+
+    /// <summary>
+    /// El contrato nuevo queda con la versión de la plantilla que rige hoy: si la plantilla cambia después, se sigue
+    /// imprimiendo con la suya. Si esto falla, el contrato ya está creado y no se deshace: la versión se le fija la primera
+    /// vez que se imprima.
+    /// </summary>
+    private async Task FijarPlantillaAsync(int empresaId, int padronId, string origen, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _contratoDocumentos.FijarPlantillaAsync(empresaId, padronId, origen, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "No se fijó la versión de la plantilla del contrato {PadronId}.", padronId);
+        }
     }
 
     /// <summary>

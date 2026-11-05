@@ -45,6 +45,91 @@ public sealed class ContratoDocumentoController : ControllerBase
         => Archivo(() => _svc.GenerarAdendaPdfAsync(UsuarioId, EmpresaId, padronId, ampliacionId, UsuarioNombre, ct),
                    "application/pdf", $"adenda_{padronId}_{ampliacionId}.pdf");
 
+    // ── documentos del contrato: versión de la plantilla y contrato firmado ─────
+
+    /// <summary>La versión de la plantilla con que se imprime el contrato y sus archivos firmados (y los quitados).</summary>
+    [HttpGet("documentos")]
+    public async Task<IActionResult> Documentos(int padronId, CancellationToken ct)
+    {
+        try
+        {
+            return Ok(await _svc.ObtenerDocumentosAsync(UsuarioId, EmpresaId, padronId, ct));
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>Sube el contrato firmado y escaneado (PDF o foto); con ampliacionId, la adenda firmada.</summary>
+    [HttpPost("firmados")]
+    [RequestSizeLimit(TopePeticion)]
+    [RequestFormLimits(MultipartBodyLengthLimit = TopePeticion)]
+    public async Task<IActionResult> SubirFirmado(int padronId, IFormFile? archivo, [FromForm] int? ampliacionId,
+        [FromForm] string? observacion, CancellationToken ct)
+    {
+        if (archivo is null || archivo.Length == 0)
+            return BadRequest(new { message = "Elija el archivo del contrato firmado." });
+
+        try
+        {
+            await using var stream = archivo.OpenReadStream();
+            var dto = await _svc.SubirFirmadoAsync(UsuarioId, EmpresaId, padronId, stream, archivo.FileName, archivo.Length,
+                ampliacionId, observacion, UsuarioNombre, ct);
+            return Ok(dto);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>El archivo firmado, para verlo o bajarlo (también uno quitado: queda para consulta).</summary>
+    [HttpGet("firmados/{archivoId:int}/archivo")]
+    public async Task<IActionResult> AbrirFirmado(int padronId, int archivoId, CancellationToken ct)
+    {
+        try
+        {
+            var r = await _svc.AbrirFirmadoAsync(UsuarioId, EmpresaId, padronId, archivoId, ct);
+            if (r is null) return NotFound(new { message = "No se encontró el archivo." });
+            return File(r.Value.Contenido, r.Value.Archivo.ContentType, r.Value.Archivo.NombreOriginal);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>
+    /// Quita un archivo firmado (subido por error, ilegible…). Lo hace la administración y pide el motivo: el archivo no se
+    /// borra, queda marcado con quién, cuándo y por qué.
+    /// </summary>
+    [HttpPost("firmados/{archivoId:int}/quitar")]
+    [SoloAdministracion("Quitar un contrato firmado lo hace la administración: el administrador de la galería o el SuperAdmin.")]
+    public async Task<IActionResult> QuitarFirmado(int padronId, int archivoId, [FromBody] QuitarFirmadoDto dto, CancellationToken ct)
+    {
+        try
+        {
+            var ok = await _svc.QuitarFirmadoAsync(UsuarioId, EmpresaId, padronId, archivoId, dto?.Motivo, UsuarioNombre, ct);
+            return ok ? NoContent() : NotFound(new { message = "No se encontró el archivo o ya estaba quitado." });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    /// <summary>20 MB del archivo más el resto del formulario.</summary>
+    private const long TopePeticion = 21L * 1024 * 1024;
+
     private async Task<IActionResult> Archivo(Func<Task<byte[]>> generar, string tipo, string nombre)
     {
         try
@@ -99,10 +184,23 @@ public sealed class PlantillaContratoController : ControllerBase
         return Ok(dto);
     }
 
+    /// <summary>Guarda la plantilla como versión nueva: los contratos ya registrados siguen con la suya.</summary>
     [HttpPut]
     public async Task<IActionResult> Guardar([FromBody] GuardarPlantillaDto dto, CancellationToken ct)
     {
-        await _svc.GuardarPlantillaAsync(EmpresaId, dto, UsuarioNombre, ct);
-        return NoContent();
+        return Ok(await _svc.GuardarPlantillaAsync(EmpresaId, dto, UsuarioNombre, ct));
+    }
+
+    /// <summary>Las versiones de la plantilla, la más nueva primero, con cuántos contratos se imprimen con cada una.</summary>
+    [HttpGet("versiones")]
+    public async Task<IActionResult> Versiones(CancellationToken ct)
+        => Ok(await _svc.ListarVersionesAsync(EmpresaId, ct));
+
+    /// <summary>El texto de una versión (solo para leerlo: las versiones no se editan).</summary>
+    [HttpGet("versiones/{version:int}")]
+    public async Task<IActionResult> Version(int version, CancellationToken ct)
+    {
+        var v = await _svc.ObtenerVersionAsync(EmpresaId, version, ct);
+        return v is null ? NotFound(new { message = $"No existe la versión {version}." }) : Ok(v);
     }
 }
