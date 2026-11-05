@@ -36,8 +36,46 @@ public static class WordGenerator
         {
             var mainPart = doc.AddMainDocumentPart();
             mainPart.Document = BuildDocument(d, clausulas, encabezado, adenda);
+
+            // Pie de cada hoja: iniciales de las dos partes y «Página N de M» (campos que Word calcula al abrirlo).
+            var piePart = mainPart.AddNewPart<FooterPart>();
+            piePart.Footer = PieDePagina();
+            var sect = mainPart.Document.Body!.Elements<SectionProperties>().Last();
+            // El esquema exige que las referencias de encabezado y pie vayan primero dentro de w:sectPr.
+            sect.InsertAt(new FooterReference { Type = HeaderFooterValues.Default, Id = mainPart.GetIdOfPart(piePart) }, 0);
         }
         return mem.ToArray();
+    }
+
+    /// <summary>Ancho útil de la hoja en twips (A4 menos 2.5 cm a cada lado): ahí va la tabulación del número de página.</summary>
+    private const int AnchoUtilTwips = 11906 - 1418 * 2;
+    private const int PieHalfPts = 17;   // 8.5 pt
+
+    private static Footer PieDePagina()
+    {
+        Run Texto(string t) => new(PropiedadesPie(), new Text(t) { Space = SpaceProcessingModeValues.Preserve });
+        RunProperties PropiedadesPie()
+        {
+            var rpr = new RunProperties();
+            rpr.Append(new RunFonts { Ascii = FontName, HighAnsi = FontName, ComplexScript = "Arial" });
+            rpr.Append(new Color { Val = "444444" });
+            rpr.Append(new FontSize { Val = PieHalfPts.ToString() });
+            rpr.Append(new FontSizeComplexScript { Val = PieHalfPts.ToString() });
+            return rpr;
+        }
+        SimpleField Campo(string instruccion) => new(new Run(PropiedadesPie(), new Text("1"))) { Instruction = instruccion };
+
+        var ppr = new ParagraphProperties(
+            new Tabs(new TabStop { Val = TabStopValues.Right, Position = AnchoUtilTwips }),
+            new SpacingBetweenLines { After = "0", Line = "240", LineRule = LineSpacingRuleValues.Auto });
+        var p = new Paragraph(ppr,
+            Texto("Iniciales:   ____________   ____________"),
+            new Run(PropiedadesPie(), new TabChar()),
+            Texto("Página "),
+            Campo(" PAGE "),
+            Texto(" de "),
+            Campo(" NUMPAGES "));
+        return new Footer(p);
     }
 
     private static Document BuildDocument(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
@@ -47,7 +85,7 @@ public static class WordGenerator
         // A4 (11906 x 16838 twips); márgenes: 1.25 cm arriba/abajo (709), 2.5 cm laterales (1418)
         body.Append(new SectionProperties(
             new PageSize   { Width = 11906, Height = 16838 },
-            new PageMargin { Top = 709, Right = 1418, Bottom = 709, Left = 1418, Header = 709, Footer = 709, Gutter = 0 }
+            new PageMargin { Top = 709, Right = 1418, Bottom = 709, Left = 1418, Header = 709, Footer = 360, Gutter = 0 }
         ));
 
         var (_, idArrendatarioFirma) = ContratoHelper.IdentificacionArrendatario(d);
@@ -66,17 +104,20 @@ public static class WordGenerator
         body.InsertBefore(ParrafoVacio(), body.LastChild!);
 
         // ── cláusulas ─────────────────────────────────────────────────────────────
-        foreach (var c in clausulas)
+        // La última va «junto con la siguiente» hasta las firmas: Word no deja las firmas solas en una hoja aparte.
+        for (var i = 0; i < clausulas.Count; i++)
         {
+            var c = clausulas[i];
+            var ultima = i == clausulas.Count - 1;
             var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d, adenda);
             body.InsertBefore(ParrafoRuns(
                 [Run($"{c.Numero}.- ", bold: true), Run(cuerpo)],
-                justified: true), body.LastChild!);
-            body.InsertBefore(ParrafoVacio(), body.LastChild!);
+                justified: true, keepNext: ultima), body.LastChild!);
+            body.InsertBefore(ParrafoVacio(keepNext: ultima), body.LastChild!);
         }
 
         // ── firmas ────────────────────────────────────────────────────────────────
-        for (var i = 0; i < 3; i++) body.InsertBefore(ParrafoVacio(), body.LastChild!);
+        for (var i = 0; i < 3; i++) body.InsertBefore(ParrafoVacio(keepNext: true), body.LastChild!);
         body.InsertBefore(TablaFirmas(d, rucArrendador, idArrendatarioFirma), body.LastChild!);
 
         return new Document(body);
@@ -106,10 +147,11 @@ public static class WordGenerator
         return new Run(rpr, new Text(TextoXml(text)) { Space = SpaceProcessingModeValues.Preserve });
     }
 
-    private static Paragraph ParrafoRuns(Run[] runs, bool centered = false, bool justified = false, int spacingAfter = 200)
+    private static Paragraph ParrafoRuns(Run[] runs, bool centered = false, bool justified = false, int spacingAfter = 200, bool keepNext = false)
     {
-        // Orden exigido por el esquema dentro de w:pPr: spacing antes que jc.
+        // Orden exigido por el esquema dentro de w:pPr: keepNext, spacing y después jc.
         var ppr = new ParagraphProperties();
+        if (keepNext) ppr.Append(new KeepNext());
         ppr.Append(new SpacingBetweenLines { After = spacingAfter.ToString(), Line = "276", LineRule = LineSpacingRuleValues.Auto });
         if (centered)       ppr.Append(new Justification { Val = JustificationValues.Center });
         else if (justified) ppr.Append(new Justification { Val = JustificationValues.Both });
@@ -119,9 +161,13 @@ public static class WordGenerator
         return p;
     }
 
-    private static Paragraph ParrafoVacio() =>
-        new(new ParagraphProperties(new SpacingBetweenLines { After = "0", Line = "276", LineRule = LineSpacingRuleValues.Auto }),
-            Run(""));
+    private static Paragraph ParrafoVacio(bool keepNext = false)
+    {
+        var ppr = new ParagraphProperties();
+        if (keepNext) ppr.Append(new KeepNext());
+        ppr.Append(new SpacingBetweenLines { After = "0", Line = "276", LineRule = LineSpacingRuleValues.Auto });
+        return new Paragraph(ppr, Run(""));
+    }
 
     private static Table TablaFirmas(ContratoData d, string rucArrendador, string idArrendatarioFirma)
     {
@@ -145,7 +191,8 @@ public static class WordGenerator
                 new GridColumn { Width = "3630" },
                 new GridColumn { Width = "5440" }
             ),
-            new TableRow(celIzq, celDer)
+            // La fila de las firmas no se parte entre dos hojas.
+            new TableRow(new TableRowProperties(new CantSplit()), celIzq, celDer)
         );
     }
 
@@ -153,6 +200,7 @@ public static class WordGenerator
     {
         Paragraph Centrado(string t) =>
             new(new ParagraphProperties(
+                    new KeepNext(),
                     new SpacingBetweenLines { After = "0", Line = "276", LineRule = LineSpacingRuleValues.Auto },
                     new Justification { Val = JustificationValues.Center }),
                 Run(t, bold: true));

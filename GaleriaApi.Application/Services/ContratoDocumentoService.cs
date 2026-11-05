@@ -144,31 +144,102 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
             null);
     }
 
-    public async Task<GuardarPlantillaResultadoDto> GuardarPlantillaAsync(int empresaId, GuardarPlantillaDto dto, string? usuario, CancellationToken ct = default)
+    public async Task<GuardarPlantillaResultadoDto> GuardarPlantillaAsync(int empresaId, GuardarPlantillaDto dto, AutoriaCambio autoria, CancellationToken ct = default)
     {
         // Una plantilla vacía (o con cláusulas en blanco) dejaba todos los contratos impresos sin texto (B-08 del CODIGO 123).
         var lista = dto.Clausulas ?? [];
         if (lista.Count == 0)
             throw new ArgumentException("La plantilla necesita sus cláusulas: sin ellas todos los contratos salen en blanco.");
-        var vacia = lista.FirstOrDefault(c => string.IsNullOrWhiteSpace(c.Cuerpo));
-        if (vacia is not null)
-            throw new ArgumentException($"La cláusula {vacia.Numero} está vacía: escriba su texto o quítela.");
-
-        var clausulas = lista
-            .Select(c => new ClausulaContrato { Numero = c.Numero, Cuerpo = c.Cuerpo })
-            .ToList();
+        var clausulas = ValidarClausulas(lista);
 
         // La plantilla que regía hasta hoy queda como versión (la de fábrica, si nunca se guardó otra), para que los
         // contratos ya registrados sigan imprimiéndose con ella.
         var anterior = await AsegurarVersionAsync(empresaId, ct);
-        var nueva = await _repo.GuardarVersionAsync(empresaId, clausulas, usuario, soloSiNoHay: false, ct);
+        var nueva = await _repo.GuardarVersionAsync(empresaId, clausulas, autoria, soloSiNoHay: false, ct);
         return new GuardarPlantillaResultadoDto(nueva.Version, nueva.Version != anterior.Version);
+    }
+
+    /// <summary>Máximo de cláusulas de la plantilla y largo de cada una (el contrato tiene 16; un texto pegado por error no pasa).</summary>
+    public const int MaximoClausulas = 60;
+    public const int LargoMaximoClausula = 8000;
+
+    /// <summary>
+    /// Lo que se controla antes de guardar la plantilla o de ver su vista previa: cada cláusula con nombre y texto, y solo
+    /// marcadores que el sistema sabe llenar (un marcador mal escrito salía impreso tal cual en el contrato).
+    /// </summary>
+    public static List<ClausulaContrato> ValidarClausulas(IReadOnlyList<ClausulaDto>? lista)
+    {
+        lista ??= [];
+        if (lista.Count == 0)
+            throw new ArgumentException("La plantilla necesita sus cláusulas: sin ellas todos los contratos salen en blanco.");
+        if (lista.Count > MaximoClausulas)
+            throw new ArgumentException($"La plantilla puede tener hasta {MaximoClausulas} cláusulas.");
+
+        var clausulas = new List<ClausulaContrato>(lista.Count);
+        for (var i = 0; i < lista.Count; i++)
+        {
+            var c = lista[i];
+            var numero = (c?.Numero ?? "").Trim();
+            var nombre = string.IsNullOrEmpty(numero) ? $"La cláusula {i + 1}" : $"La cláusula {numero}";
+            if (string.IsNullOrEmpty(numero))
+                throw new ArgumentException($"{nombre} no tiene nombre (PRIMERO, SEGUNDO…).");
+            if (numero.Length > 40)
+                throw new ArgumentException($"{nombre}: el nombre es demasiado largo (hasta 40 letras).");
+            if (string.IsNullOrWhiteSpace(c!.Cuerpo))
+                throw new ArgumentException($"{nombre} está vacía: escriba su texto o quítela.");
+            if (c.Cuerpo.Length > LargoMaximoClausula)
+                throw new ArgumentException($"{nombre} es demasiado larga (hasta {LargoMaximoClausula} caracteres).");
+            var problemas = ContratoHelper.ProblemasDeMarcadores(c.Cuerpo);
+            if (problemas.Count > 0)
+                throw new ArgumentException(
+                    $"{nombre} tiene {(problemas.Count == 1 ? "un marcador que el sistema no conoce" : "marcadores que el sistema no conoce")}: " +
+                    $"{string.Join(", ", problemas)}. Revise cómo está escrito (por ejemplo {{{{NOMBRE}}}}) o elíjalo de la lista de marcadores.");
+            clausulas.Add(new ClausulaContrato { Numero = numero, Cuerpo = c.Cuerpo });
+        }
+
+        var repetida = clausulas.GroupBy(c => c.Numero, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (repetida is not null)
+            throw new ArgumentException($"Hay dos cláusulas «{repetida.Key}»: cada una necesita su propio nombre.");
+        return clausulas;
+    }
+
+    /// <summary>
+    /// El contrato en PDF con las cláusulas que se están editando (sin guardarlas) y datos de ejemplo: para ver cómo queda
+    /// antes de crear una versión nueva.
+    /// </summary>
+    public async Task<byte[]> VistaPreviaPlantillaAsync(int empresaId, GuardarPlantillaDto dto, CancellationToken ct = default)
+    {
+        var clausulas = ValidarClausulas(dto?.Clausulas);
+        var empresa = await _empresaRepo.ObtenerPorIdAsync(empresaId);
+        return PdfGenerator.GenerarVistaPrevia(ContratoHelper.DatosDeEjemplo(empresa), clausulas);
+    }
+
+    private static AutoriaDto? AutoriaDe(PlantillaContratoVersion v) =>
+        v.Ip is null && v.Navegador is null && v.EquipoNombre is null && v.EquipoId is null && v.Rol is null
+            ? null
+            : new AutoriaDto(v.Rol, v.Ip, v.Navegador, v.EquipoNombre, v.EquipoId);
+
+    /// <summary>
+    /// La autoría de un cambio a partir de lo que llega en el pedido. Lo que manda el navegador (nombre e identificador del
+    /// equipo, navegador) se limpia: sin caracteres de control, recortado al largo de la columna.
+    /// </summary>
+    public static AutoriaCambio Autoria(int? usuarioId, string? usuario, string? rol, string? ip, string? navegador,
+        string? equipoNombre, string? equipoId) => new(
+            usuarioId, Limpio(usuario, 150), Limpio(rol, 40), Limpio(ip, 64), Limpio(navegador, 400),
+            Limpio(equipoNombre, 60), Limpio(equipoId, 40) is { } id && System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9-]{8,40}$") ? id : null);
+
+    private static string? Limpio(string? texto, int largo)
+    {
+        if (string.IsNullOrWhiteSpace(texto)) return null;
+        var limpio = new string(texto.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (limpio.Length == 0) return null;
+        return limpio.Length > largo ? limpio[..largo] : limpio;
     }
 
     public async Task<List<PlantillaVersionDto>> ListarVersionesAsync(int empresaId, CancellationToken ct = default)
     {
         var lista = await _repo.ListarVersionesAsync(empresaId, ct);
-        return lista.Select(v => new PlantillaVersionDto(v.Version, v.FechaRegistro, v.Usuario, v.Contratos)).ToList();
+        return lista.Select(v => new PlantillaVersionDto(v.Version, v.FechaRegistro, v.Usuario, v.Contratos, AutoriaDe(v))).ToList();
     }
 
     public async Task<PlantillaVersionDetalleDto?> ObtenerVersionAsync(int empresaId, int version, CancellationToken ct = default)
@@ -177,7 +248,7 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
         return v is null
             ? null
             : new PlantillaVersionDetalleDto(v.Version, v.FechaRegistro, v.Usuario,
-                v.Clausulas.Select(c => new ClausulaDto(c.Numero, c.Cuerpo)).ToList());
+                v.Clausulas.Select(c => new ClausulaDto(c.Numero, c.Cuerpo)).ToList(), AutoriaDe(v));
     }
 
     public async Task FijarPlantillaAsync(int empresaId, int padronId, string origen, CancellationToken ct = default)
@@ -197,7 +268,7 @@ public sealed class ContratoDocumentoService : IContratoDocumentoService
 
         var actual = await ObtenerODefaultAsync(empresaId, ct);
         var autor = actual.Id == 0 ? AutorPlantillaInicial : actual.ModificadoPor;
-        return await _repo.GuardarVersionAsync(empresaId, actual.Clausulas, autor, soloSiNoHay: true, ct);
+        return await _repo.GuardarVersionAsync(empresaId, actual.Clausulas, AutoriaCambio.DelSistema(autor ?? AutorPlantillaInicial), soloSiNoHay: true, ct);
     }
 
     public async Task<List<ContratoDescargaDto>> ListarDescargasAsync(int usuarioId, int empresaId, int padronId, CancellationToken ct = default)

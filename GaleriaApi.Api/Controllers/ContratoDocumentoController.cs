@@ -1,6 +1,8 @@
 using GaleriaApi.Api.Authorization;
 using GaleriaApi.Application.Dtos;
 using GaleriaApi.Application.Interfaces;
+using GaleriaApi.Application.Services;
+using GaleriaApi.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
@@ -165,17 +167,51 @@ public sealed class ContratoDocumentoController : ControllerBase
     }
 }
 
+/// <summary>
+/// La plantilla del contrato de la galería elegida: la ven y la cambian el SuperAdmin y el administrador de la galería
+/// (antes, solo el SuperAdmin). Cada versión guarda quién la hizo y desde dónde (<see cref="AutoriaDelPedido"/>).
+/// </summary>
 [ApiController]
 [Route("api/configuracion/plantilla-contrato")]
 [Authorize(Policy = "AccessToken")]
+[AccesoLibre]
+[SoloAdministracion("La plantilla del contrato la ven y la cambian el administrador de la galería y el SuperAdmin.")]
 public sealed class PlantillaContratoController : ControllerBase
 {
     private readonly IContratoDocumentoService _svc;
 
     public PlantillaContratoController(IContratoDocumentoService svc) => _svc = svc;
 
+    /// <summary>Cabeceras que manda la pantalla con el equipo: el nombre que se le puso en ese navegador y su identificador.</summary>
+    public const string CabeceraEquipoNombre = "X-Equipo-Nombre";
+    public const string CabeceraEquipoId = "X-Equipo-Id";
+
     private int EmpresaId => int.Parse(User.FindFirstValue("empresa_id")!);
     private string UsuarioNombre => User.FindFirstValue(ClaimTypes.Name) ?? "";
+
+    /// <summary>
+    /// Quién guarda y desde dónde: usuario y rol de la sesión, la IP que ve el servidor (la real del cliente: nginx la pasa en
+    /// X-Forwarded-For y Program.cs solo le cree a la red interna), el navegador y el equipo que declara la pantalla. El nombre
+    /// de la PC y su IP interna no se pueden leer desde un navegador.
+    /// </summary>
+    private AutoriaCambio AutoriaDelPedido()
+    {
+        var ip = HttpContext.Connection.RemoteIpAddress;
+        var rol = User.HasClaim("is_superadmin", "true") || User.IsInRole("SuperAdmin") ? "SuperAdmin"
+                : User.IsInRole("AdminGaleria") ? "AdminGaleria"
+                : User.FindFirstValue(ClaimTypes.Role);
+        var equipoNombre = Request.Headers[CabeceraEquipoNombre].ToString();
+        // El nombre viaja codificado (puede tener tildes, que una cabecera no admite tal cual).
+        try { equipoNombre = Uri.UnescapeDataString(equipoNombre); } catch (UriFormatException) { }
+        return ContratoDocumentoService.Autoria(
+            int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null,
+            UsuarioNombre,
+            rol,
+            ip is null ? null : (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString(),
+            Request.Headers.UserAgent.ToString(),
+            equipoNombre,
+            Request.Headers[CabeceraEquipoId].ToString());
+    }
 
     [HttpGet]
     public async Task<IActionResult> Obtener(CancellationToken ct)
@@ -188,7 +224,24 @@ public sealed class PlantillaContratoController : ControllerBase
     [HttpPut]
     public async Task<IActionResult> Guardar([FromBody] GuardarPlantillaDto dto, CancellationToken ct)
     {
-        return Ok(await _svc.GuardarPlantillaAsync(EmpresaId, dto, UsuarioNombre, ct));
+        return Ok(await _svc.GuardarPlantillaAsync(EmpresaId, dto, AutoriaDelPedido(), ct));
+    }
+
+    /// <summary>
+    /// Vista previa: el contrato en PDF con las cláusulas que se están editando (no se guardan) y datos de ejemplo. Si hay
+    /// un marcador que el sistema no conoce responde 400 con el detalle, igual que al guardar.
+    /// </summary>
+    [HttpPost("vista-previa")]
+    public async Task<IActionResult> VistaPrevia([FromBody] GuardarPlantillaDto dto, CancellationToken ct)
+    {
+        try
+        {
+            return File(await _svc.VistaPreviaPlantillaAsync(EmpresaId, dto, ct), "application/pdf", "vista_previa_contrato.pdf");
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Las versiones de la plantilla, la más nueva primero, con cuántos contratos se imprimen con cada una.</summary>

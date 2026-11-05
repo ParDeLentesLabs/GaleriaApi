@@ -184,6 +184,9 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
         return conn;
     }
 
+    private static string? Texto(SqlDataReader r, string col) { var i = r.GetOrdinal(col); return r.IsDBNull(i) ? null : r.GetString(i); }
+    private static int? Entero(SqlDataReader r, string col) { var i = r.GetOrdinal(col); return r.IsDBNull(i) ? null : r.GetInt32(i); }
+
     private static PlantillaContratoVersion LeerVersion(SqlDataReader r, bool conClausulas)
     {
         var v = new PlantillaContratoVersion
@@ -193,6 +196,12 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
             Version       = r.GetInt32(r.GetOrdinal("Version")),
             Usuario       = r.IsDBNull(r.GetOrdinal("Usuario")) ? null : r.GetString(r.GetOrdinal("Usuario")),
             FechaRegistro = r.GetDateTime(r.GetOrdinal("FechaRegistro")),
+            UsuarioId     = Entero(r, "UsuarioId"),
+            Rol           = Texto(r, "Rol"),
+            Ip            = Texto(r, "Ip"),
+            Navegador     = Texto(r, "Navegador"),
+            EquipoNombre  = Texto(r, "EquipoNombre"),
+            EquipoId      = Texto(r, "EquipoId"),
         };
         if (conClausulas)
             v.Clausulas = JsonSerializer.Deserialize<List<ClausulaContrato>>(r.GetString(r.GetOrdinal("Clausulas"))) ?? [];
@@ -202,7 +211,8 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
     public async Task<PlantillaContratoVersion?> ObtenerVersionVigenteAsync(int empresaId, CancellationToken ct = default)
     {
         const string sql = """
-            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro,
+                   UsuarioId, Rol, Ip, Navegador, EquipoNombre, EquipoId
             FROM dbo.PlantillaContratoVersion
             WHERE EmpresaId = @EmpresaId
             ORDER BY Version DESC;
@@ -217,7 +227,8 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
     public async Task<PlantillaContratoVersion?> ObtenerVersionAsync(int empresaId, int version, CancellationToken ct = default)
     {
         const string sql = """
-            SELECT PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            SELECT PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro,
+                   UsuarioId, Rol, Ip, Navegador, EquipoNombre, EquipoId
             FROM dbo.PlantillaContratoVersion
             WHERE EmpresaId = @EmpresaId AND Version = @Version;
             """;
@@ -235,6 +246,7 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
         // su versión.
         const string sql = """
             SELECT v.PlantillaContratoVersionId, v.EmpresaId, v.Version, v.Usuario, v.FechaRegistro,
+                   v.UsuarioId, v.Rol, v.Ip, v.Navegador, v.EquipoNombre, v.EquipoId,
                    (SELECT COUNT(1)
                     FROM dbo.ContratoPlantilla cp
                     JOIN dbo.Padron pa ON pa.PadronId = cp.PadronId AND pa.EmpresaId = cp.EmpresaId
@@ -259,21 +271,25 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
     }
 
     public async Task<PlantillaContratoVersion> GuardarVersionAsync(
-        int empresaId, List<ClausulaContrato> clausulas, string? usuario, bool soloSiNoHay, CancellationToken ct = default)
+        int empresaId, List<ClausulaContrato> clausulas, AutoriaCambio autoria, bool soloSiNoHay, CancellationToken ct = default)
     {
         var json = JsonSerializer.Serialize(clausulas);
+        var usuario = autoria.Usuario;
         // Bajo candado de la galería: dos guardados a la vez no sacan el mismo número de versión.
         const string sqlUltima = """
-            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro
+            SELECT TOP (1) PlantillaContratoVersionId, EmpresaId, Version, Clausulas, Usuario, FechaRegistro,
+                   UsuarioId, Rol, Ip, Navegador, EquipoNombre, EquipoId
             FROM dbo.PlantillaContratoVersion WITH (UPDLOCK, HOLDLOCK)
             WHERE EmpresaId = @EmpresaId
             ORDER BY Version DESC;
             """;
         const string sqlInsertar = """
-            INSERT INTO dbo.PlantillaContratoVersion (EmpresaId, Version, Clausulas, Usuario)
+            INSERT INTO dbo.PlantillaContratoVersion (EmpresaId, Version, Clausulas, Usuario,
+                                                      UsuarioId, Rol, Ip, Navegador, EquipoNombre, EquipoId)
             OUTPUT inserted.PlantillaContratoVersionId, inserted.EmpresaId, inserted.Version, inserted.Clausulas,
-                   inserted.Usuario, inserted.FechaRegistro
-            VALUES (@EmpresaId, @Version, @Clausulas, @Usuario);
+                   inserted.Usuario, inserted.FechaRegistro, inserted.UsuarioId, inserted.Rol, inserted.Ip,
+                   inserted.Navegador, inserted.EquipoNombre, inserted.EquipoId
+            VALUES (@EmpresaId, @Version, @Clausulas, @Usuario, @UsuarioId, @Rol, @Ip, @Navegador, @EquipoNombre, @EquipoId);
             """;
         const string sqlPlantilla = """
             MERGE dbo.PlantillaContrato AS tgt
@@ -327,6 +343,12 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
             cmd.Parameters.AddWithValue("@Version", (ultima?.Version ?? 0) + 1);
             cmd.Parameters.AddWithValue("@Clausulas", json);
             cmd.Parameters.AddWithValue("@Usuario", (object?)usuario ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@UsuarioId", (object?)autoria.UsuarioId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Rol", (object?)autoria.Rol ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Ip", (object?)autoria.Ip ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Navegador", (object?)autoria.Navegador ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@EquipoNombre", (object?)autoria.EquipoNombre ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@EquipoId", (object?)autoria.EquipoId ?? DBNull.Value);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             await r.ReadAsync(ct);
             nueva = LeerVersion(r, true);
@@ -349,6 +371,7 @@ public sealed class ContratoDocumentoRepository : BaseRepository, IContratoDocum
     {
         const string sql = """
             SELECT v.PlantillaContratoVersionId, v.EmpresaId, v.Version, v.Clausulas, v.Usuario, v.FechaRegistro,
+                   v.UsuarioId, v.Rol, v.Ip, v.Navegador, v.EquipoNombre, v.EquipoId,
                    cp.Origen, cp.FechaRegistro AS FijadaEl
             FROM dbo.ContratoPlantilla cp
             JOIN dbo.PlantillaContratoVersion v ON v.PlantillaContratoVersionId = cp.PlantillaContratoVersionId

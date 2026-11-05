@@ -23,6 +23,13 @@ public static class PdfGenerator
     private const float TamanoTitulo = 16f;
     private const string LineaFirma  = "----------------------------------------------------";
 
+    // Pie de página: 0.55 cm de alto dentro de un margen inferior de 0.7 cm, así el texto del contrato termina a
+    // 1.25 cm del borde, como antes de tener pie.
+    private const float MargenInferiorCm = 0.7f;
+    private const float AltoPieCm = 0.55f;
+    private const float TamanoPie = 8.5f;
+    private const string ColorPie = "#444444";
+
     static PdfGenerator()
     {
         QuestPDF.Settings.License = LicenseType.Community;
@@ -58,6 +65,13 @@ public static class PdfGenerator
     public static byte[] Generar(ContratoData d, List<ClausulaContrato> clausulas)
         => Construir(d, clausulas).GeneratePdf();
 
+    /// <summary>
+    /// Vista previa de la plantilla (sin guardarla) con datos de ejemplo: lleva cruzado «VISTA PREVIA · DATOS DE EJEMPLO»
+    /// para que no se confunda con un contrato.
+    /// </summary>
+    public static byte[] GenerarVistaPrevia(ContratoData ejemplo, List<ClausulaContrato> clausulas)
+        => Construir(ejemplo, clausulas, ContratoHelper.EncabezadoContrato(ejemplo), adenda: null, vistaPrevia: true).GeneratePdf();
+
     /// <summary>La adenda de ampliación de plazo, con el mismo formato que el contrato.</summary>
     public static byte[] GenerarAdenda(ContratoData d, AmpliacionContrato adenda)
         => ConstruirAdenda(d, adenda).GeneratePdf();
@@ -73,7 +87,8 @@ public static class PdfGenerator
         return Construir(datos, PlantillaDefault.ClausulasAdenda(), ContratoHelper.EncabezadoAdenda(datos, adenda), adenda);
     }
 
-    private static Document Construir(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado, AmpliacionContrato? adenda)
+    private static Document Construir(ContratoData d, List<ClausulaContrato> clausulas, EncabezadoDocumento encabezado,
+        AmpliacionContrato? adenda, bool vistaPrevia = false)
     {
         QuestPDF.Settings.License = LicenseType.Community;
 
@@ -85,9 +100,37 @@ public static class PdfGenerator
             container.Page(page =>
             {
                 page.Size(PageSizes.A4);
-                page.MarginVertical(1.25f, Unit.Centimetre);
+                // Abajo el margen es más chico porque ahí va el pie (iniciales y número de página): el texto termina
+                // donde terminaba antes (1.25 cm del borde).
+                page.MarginTop(1.25f, Unit.Centimetre);
+                page.MarginBottom(MargenInferiorCm, Unit.Centimetre);
                 page.MarginHorizontal(2.5f, Unit.Centimetre);
                 page.DefaultTextStyle(t => t.FontFamily(Fuentes).FontSize(TamanoCuerpo).LineHeight(1.15f));
+
+                // Cada hoja lleva espacio para las iniciales de las dos partes y «Página N de M»: así no se puede
+                // cambiar ni quitar una hoja del contrato firmado sin que se note.
+                page.Footer().Height(AltoPieCm, Unit.Centimetre).AlignBottom().Row(pie =>
+                {
+                    pie.RelativeItem().Text(t =>
+                    {
+                        t.DefaultTextStyle(x => x.FontSize(TamanoPie).FontColor(ColorPie));
+                        t.Span("Iniciales:   ____________   ____________");
+                    });
+                    pie.RelativeItem().AlignRight().Text(t =>
+                    {
+                        t.DefaultTextStyle(x => x.FontSize(TamanoPie).FontColor(ColorPie));
+                        t.Span("Página ");
+                        t.CurrentPageNumber();
+                        t.Span(" de ");
+                        t.TotalPages();
+                    });
+                });
+
+                if (vistaPrevia)
+                {
+                    page.Background().AlignCenter().AlignMiddle().Rotate(-40).Text(t =>
+                        t.Span("VISTA PREVIA · DATOS DE EJEMPLO").FontSize(40).Bold().FontColor("#E5E7EB"));
+                }
 
                 page.Content().Column(col =>
                 {
@@ -111,10 +154,10 @@ public static class PdfGenerator
                     col.Item().Height(18);
 
                     // Cláusulas: número en negrita, cuerpo justificado, una línea en blanco entre cada una
-                    foreach (var c in clausulas)
+                    void Clausula(IContainer item, ClausulaContrato c)
                     {
                         var cuerpo = ContratoHelper.Resolver(c.Cuerpo, d, adenda);
-                        col.Item().PaddingBottom(18).Text(t =>
+                        item.PaddingBottom(18).Text(t =>
                         {
                             t.Justify();
                             t.Span($"{c.Numero}.- ").Bold();
@@ -122,15 +165,26 @@ public static class PdfGenerator
                         });
                     }
 
-                    col.Item().Height(40);
+                    foreach (var c in clausulas.Take(Math.Max(0, clausulas.Count - 1)))
+                        col.Item().Element(e => Clausula(e, c));
 
-                    // Firmas: ARRENDADOR a la izquierda, ARRENDATARIO a la derecha, con las medidas de los
-                    // cuadros del Word (izquierdo 6.4 cm, separación 1.5 cm, derecho el resto del ancho útil)
-                    col.Item().ShowEntire().Row(row =>
+                    // La última cláusula va con las firmas: si no entran juntas en la hoja, pasan juntas a la siguiente.
+                    // Antes las firmas podían quedar solas en una hoja aparte, sin nada del contrato encima.
+                    col.Item().PreventPageBreak().Column(fin =>
                     {
-                        row.ConstantItem(6.4f, Unit.Centimetre).Element(e => BloqueFirma(e, d.ArrendadorNombre, rucArrendador, "EL ARRENDADOR"));
-                        row.ConstantItem(1.5f, Unit.Centimetre);
-                        row.RelativeItem().Element(e => BloqueFirma(e, d.Nombre, idArrendatarioFirma, "EL ARRENDATARIO"));
+                        if (clausulas.Count > 0)
+                            fin.Item().Element(e => Clausula(e, clausulas[^1]));
+
+                        fin.Item().Height(40);
+
+                        // Firmas: ARRENDADOR a la izquierda, ARRENDATARIO a la derecha, con las medidas de los
+                        // cuadros del Word (izquierdo 6.4 cm, separación 1.5 cm, derecho el resto del ancho útil)
+                        fin.Item().ShowEntire().Row(row =>
+                        {
+                            row.ConstantItem(6.4f, Unit.Centimetre).Element(e => BloqueFirma(e, d.ArrendadorNombre, rucArrendador, "EL ARRENDADOR"));
+                            row.ConstantItem(1.5f, Unit.Centimetre);
+                            row.RelativeItem().Element(e => BloqueFirma(e, d.Nombre, idArrendatarioFirma, "EL ARRENDATARIO"));
+                        });
                     });
                 });
             });

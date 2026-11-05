@@ -14,9 +14,13 @@ public record GuardarPlantillaDto(List<ClausulaDto> Clausulas);
 /// <summary><see cref="Nueva"/>: false si las cláusulas eran las mismas de la última versión (no se crea otra).</summary>
 public record GuardarPlantillaResultadoDto(int Version, bool Nueva);
 
-public record PlantillaVersionDto(int Version, DateTime FechaRegistro, string? Usuario, int Contratos);
+/// <summary>Quién guardó una versión y desde dónde (null en las de antes de registrarlo y en la que arma el sistema).</summary>
+public record AutoriaDto(string? Rol, string? Ip, string? Navegador, string? EquipoNombre, string? EquipoId);
 
-public record PlantillaVersionDetalleDto(int Version, DateTime FechaRegistro, string? Usuario, List<ClausulaDto> Clausulas);
+public record PlantillaVersionDto(int Version, DateTime FechaRegistro, string? Usuario, int Contratos, AutoriaDto? Autoria = null);
+
+public record PlantillaVersionDetalleDto(int Version, DateTime FechaRegistro, string? Usuario, List<ClausulaDto> Clausulas,
+    AutoriaDto? Autoria = null);
 
 public record ContratoDescargaDto(int Id, string TipoArchivo, DateTime FechaDescarga, string? Usuario);
 

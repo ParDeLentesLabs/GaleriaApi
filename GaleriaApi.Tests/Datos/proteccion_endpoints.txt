@@ -54,9 +54,9 @@ GET /api/cobranzas/recibos/impresion | AccessToken | modulo(30,34,36)
 GET /api/cobranzas/sobre | AccessToken | modulo(30)
 GET /api/conceptos-egreso | AccessToken | lectura-libre
 GET /api/configuracion-galeria | AccessToken | modulo(16)
-GET /api/configuracion/plantilla-contrato | AccessToken | solo-superadmin
-GET /api/configuracion/plantilla-contrato/versiones | AccessToken | solo-superadmin
-GET /api/configuracion/plantilla-contrato/versiones/{version:int} | AccessToken | solo-superadmin
+GET /api/configuracion/plantilla-contrato | AccessToken | acceso-libre | solo-administracion
+GET /api/configuracion/plantilla-contrato/versiones | AccessToken | acceso-libre | solo-administracion
+GET /api/configuracion/plantilla-contrato/versiones/{version:int} | AccessToken | acceso-libre | solo-administracion
 GET /api/constantes | AccessToken | modulo(16)
 GET /api/descuentos | AccessToken | modulo(37)
 GET /api/descuentos/calcular | AccessToken | modulo(37)
@@ -160,6 +160,7 @@ POST /api/auth/select-empresa | PreAuthOrAccessToken | acceso-libre
 POST /api/cobranzas | AccessToken | modulo(30)
 POST /api/cobranzas/control | AccessToken | modulo(36)
 POST /api/conceptos-egreso | AccessToken | modulo(14)
+POST /api/configuracion/plantilla-contrato/vista-previa | AccessToken | acceso-libre | solo-administracion
 POST /api/constantes | AccessToken | modulo(16)
 POST /api/descuentos/aplicar | AccessToken | modulo(37)
 POST /api/descuentos/{id:int}/quitar | AccessToken | modulo(37)
@@ -201,7 +202,7 @@ PUT /api/accesos/usuarios/{usuarioId:int}/estado | GestionUsuarios | acceso-libr
 PUT /api/accesos/usuarios/{usuarioId:int}/galerias | GestionUsuarios | acceso-libre
 PUT /api/conceptos-egreso/{id:int} | AccessToken | modulo(14)
 PUT /api/configuracion-galeria | AccessToken | modulo(16)
-PUT /api/configuracion/plantilla-contrato | AccessToken | solo-superadmin
+PUT /api/configuracion/plantilla-contrato | AccessToken | acceso-libre | solo-administracion
 PUT /api/constantes/{clave} | AccessToken | modulo(16)
 PUT /api/deudas/alquiler/cuotas | AccessToken | modulo(25)
 PUT /api/energia/configuracion | AccessToken | modulo(27)

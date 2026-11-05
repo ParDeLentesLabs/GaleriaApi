@@ -357,6 +357,15 @@ internal static class EsquemaFase2
         ColumnaNueva("Usuario", "CuentaBloqueada", "bit NOT NULL CONSTRAINT DF_Usuario_CuentaBloqueada DEFAULT (0)"),
         ColumnaNueva("Usuario", "CuentaBloqueadaEn", "datetime2 NULL"),
         ColumnaNueva("Usuario", "UltimoFalloIngreso", "datetimeoffset NULL"),
+        // Migración 042: quién guardó cada versión de la plantilla y desde dónde (la administración de la galería también la
+        // edita): usuario, rol, IP con que llegó el pedido, navegador y el equipo (nombre que se le puso en ese navegador y su
+        // identificador). Las versiones de antes quedan sin estos datos.
+        ColumnaNueva("PlantillaContratoVersion", "UsuarioId", "int NULL"),
+        ColumnaNueva("PlantillaContratoVersion", "Rol", "nvarchar(40) NULL"),
+        ColumnaNueva("PlantillaContratoVersion", "Ip", "nvarchar(64) NULL"),
+        ColumnaNueva("PlantillaContratoVersion", "Navegador", "nvarchar(400) NULL"),
+        ColumnaNueva("PlantillaContratoVersion", "EquipoNombre", "nvarchar(60) NULL"),
+        ColumnaNueva("PlantillaContratoVersion", "EquipoId", "nvarchar(40) NULL"),
         // Migración 041: la plantilla que ya tenía guardada cada galería pasa a ser su versión 1 (con su fecha y su autor).
         """
         IF OBJECT_ID('dbo.PlantillaContrato', 'U') IS NOT NULL AND OBJECT_ID('dbo.PlantillaContratoVersion', 'U') IS NOT NULL
