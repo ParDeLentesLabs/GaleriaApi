@@ -44,8 +44,8 @@ jobs:
     env:
       IMAGE: galeriaapi:release-${{ github.sha }}
       TARBALL: api-release-${{ github.sha }}.tar.gz
-      # «aviso» mientras queden los clones viejos en los servidores; luego «error».
-      CANDADO: aviso
+      # «error»: el deploy sale en rojo si vuelve a aparecer código fuente en el servidor (los clones viejos se borraron el 06/11/2026).
+      CANDADO: error
 
     steps:
       - name: Notify test gate passed
@@ -185,7 +185,7 @@ jobs:
             docker image prune -f
 
             # Candado «no queda código»: en el servidor solo deben quedar imágenes, nunca el código fuente.
-            # CANDADO=aviso avisa y deja el deploy en verde; tras borrar los clones viejos pasa a «error».
+            # CANDADO=error deja el deploy en rojo si aparece código; CANDADO=aviso solo avisaría.
             clones=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria -maxdepth 3 -type d -name .git 2>/dev/null | sed 's#/\.git$##')
             sueltos=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria /tmp -maxdepth 6 -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.sln' -o -name '*.jsx' \) -not -path '*/node_modules/*' 2>/dev/null | wc -l)
             if [ -n "$clones" ] || [ "$sueltos" -gt 0 ]; then
