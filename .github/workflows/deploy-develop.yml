@@ -44,6 +44,8 @@ jobs:
     env:
       IMAGE: galeriaapi:develop-${{ github.sha }}
       TARBALL: api-develop-${{ github.sha }}.tar.gz
+      # «aviso» mientras queden los clones viejos en los servidores; luego «error».
+      CANDADO: aviso
 
     steps:
       - name: Notify test gate passed
@@ -56,6 +58,19 @@ jobs:
 
       - name: Build Docker image (en el runner, no en el VPS)
         run: docker build -t "$IMAGE" .
+
+      - name: Comprobar que la imagen no lleva código fuente
+        run: |
+          # Solo debe viajar lo compilado (.dll, .pdb, appsettings). Si aparece código, el deploy se detiene aquí.
+          cid=$(docker create "$IMAGE")
+          docker export "$cid" | tar -t > contenido-imagen.txt
+          docker rm "$cid" > /dev/null
+          if grep -E '^app/.*\.(cs|csproj|sln)$' contenido-imagen.txt > codigo-en-imagen.txt; then
+            echo "::error::La imagen lleva código fuente ($(wc -l < codigo-en-imagen.txt) archivos). Primeros:"
+            head -20 codigo-en-imagen.txt
+            exit 1
+          fi
+          echo "✅ La imagen no lleva código fuente ($(grep -c '^app/' contenido-imagen.txt) entradas en /app)"
 
       - name: Exportar imagen Docker
         run: docker save "$IMAGE" | gzip > "./$TARBALL"
@@ -74,6 +89,7 @@ jobs:
         env:
           IMAGE: ${{ env.IMAGE }}
           TARBALL: ${{ env.TARBALL }}
+          CANDADO: ${{ env.CANDADO }}
           DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_DEVELOP }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID_DEVELOP }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_DEVELOP }}
@@ -93,7 +109,7 @@ jobs:
           # Explicito: el default es 10m. Ya no se compila en el VPS, asi que sobra,
           # pero evita que un docker load lento se interprete como "colgado".
           command_timeout: 20m
-          envs: IMAGE,TARBALL,DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN,SUPERADMINS_PERMITIDOS
+          envs: IMAGE,TARBALL,CANDADO,DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN,SUPERADMINS_PERMITIDOS
           script: |
             set -e
             CONTAINER=galeriaapi-dev
@@ -168,5 +184,17 @@ jobs:
               | grep -v -x -e "$IMAGE" -e "${PREV_IMAGE:-__none__}" \
               | xargs -r docker rmi || true
             docker image prune -f
+
+            # Candado «no queda código»: en el servidor solo deben quedar imágenes, nunca el código fuente.
+            # CANDADO=aviso avisa y deja el deploy en verde; tras borrar los clones viejos pasa a «error».
+            clones=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria -maxdepth 3 -type d -name .git 2>/dev/null | sed 's#/\.git$##')
+            sueltos=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria /tmp -maxdepth 6 -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.sln' -o -name '*.jsx' \) -not -path '*/node_modules/*' 2>/dev/null | wc -l)
+            if [ -n "$clones" ] || [ "$sueltos" -gt 0 ]; then
+              echo "⚠️  Queda código fuente en el servidor: $sueltos archivos de código y estos clones:"
+              echo "$clones" | sed '/^$/d; s/^/   /'
+              if [ "$CANDADO" = "error" ]; then echo "::error::Queda código fuente en el servidor"; exit 1; fi
+            else
+              echo "✅ No queda código fuente en el servidor"
+            fi
 
             echo "✅ Deploy DEVELOP completado: $IMAGE"
