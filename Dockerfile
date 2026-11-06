@@ -35,4 +35,10 @@ ENV ASPNETCORE_URLS=http://+:8080
 
 COPY --from=build /app/publish .
 
+# Commit con el que se compiló la imagen (lo pasa el workflow). Se ve con
+# docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' <contenedor>
+ARG GIT_SHA=desconocido
+LABEL org.opencontainers.image.revision=$GIT_SHA \
+      org.opencontainers.image.source=https://github.com/ParDeLentesLabs/GaleriaApi
+
 ENTRYPOINT ["dotnet", "GaleriaApi.Api.dll"]
