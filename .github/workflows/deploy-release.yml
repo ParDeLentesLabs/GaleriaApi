@@ -4,6 +4,11 @@ on:
   push:
     branches: [ release ]
 
+# Un release a la vez: si llegan dos merges seguidos, el segundo espera al primero.
+concurrency:
+  group: deploy-api-release
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -29,6 +34,16 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     environment: RELEASE
+    timeout-minutes: 30
+
+    # La imagen se construye AQUI (runner de GitHub) y viaja ya compilada al servidor de QA,
+    # igual que en deploy-develop.yml. Antes se clonaba el repositorio en
+    # /apps/galeria-api/release con GH_PAT y se compilaba en el servidor: dejaba el codigo
+    # fuente y su historial en QA y compilaba con 2 GB de RAM compartidos con SQL Server.
+    # Ahora en el servidor solo se carga la imagen: sin git, sin codigo y sin GH_PAT.
+    env:
+      IMAGE: galeriaapi:release-${{ github.sha }}
+      TARBALL: api-release-${{ github.sha }}.tar.gz
 
     steps:
       - name: Notify test gate passed
@@ -39,11 +54,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Deploy to VPS
+      - name: Build Docker image (en el runner, no en el servidor)
+        run: docker build -t "$IMAGE" .
+
+      - name: Exportar imagen Docker
+        run: docker save "$IMAGE" | gzip > "./$TARBALL"
+
+      - name: Copiar imagen al servidor de QA
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST_RELEASE }}
+          username: ${{ secrets.SSH_USER_RELEASE }}
+          key: ${{ secrets.SSH_PRIVATE_KEY_RELEASE }}
+          source: ./${{ env.TARBALL }}
+          target: /tmp/
+
+      - name: Cargar imagen y redesplegar contenedor
         uses: appleboy/ssh-action@v1
         env:
+          IMAGE: ${{ env.IMAGE }}
+          TARBALL: ${{ env.TARBALL }}
           DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_RELEASE }}
-          GH_PAT: ${{ secrets.GH_PAT }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID_RELEASE }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_RELEASE }}
           JWT_ISSUER: ${{ secrets.JWT_ISSUER_RELEASE }}
@@ -59,56 +90,82 @@ jobs:
           host: ${{ secrets.SSH_HOST_RELEASE }}
           username: ${{ secrets.SSH_USER_RELEASE }}
           key: ${{ secrets.SSH_PRIVATE_KEY_RELEASE }}
-          envs: DB_CONNECTION_STRING,GH_PAT,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN,SUPERADMINS_PERMITIDOS
+          # El default es 10m; ya no se compila en el servidor, pero un docker load lento no debe parecer "colgado".
+          command_timeout: 20m
+          envs: IMAGE,TARBALL,DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,LOCAL_FRONTEND_ORIGIN_1,LOCAL_FRONTEND_ORIGIN_2,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN,SUPERADMINS_PERMITIDOS
           script: |
             set -e
-            APP_DIR=/apps/galeria-api/release
-            REPO_URL=https://github.com/${{ github.repository }}.git
-            REPO_URL_AUTH=https://$GH_PAT@github.com/${{ github.repository }}.git
+            CONTAINER=galeriaapi-release
+            PORT=5092
 
-            mkdir -p "$APP_DIR"
+            echo "📦 Cargar imagen $IMAGE"
+            docker load < "/tmp/$TARBALL"
+            rm -f "/tmp/$TARBALL"
 
-            if [ ! -d "$APP_DIR/.git" ]; then
-              echo "Initial clone"
-              git clone --branch release "$REPO_URL_AUTH" "$APP_DIR"
+            # Imagen que corre ahora (para volver atras si el nuevo contenedor no levanta)
+            PREV_IMAGE=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)
+            echo "Imagen previa: ${PREV_IMAGE:-ninguna}"
+
+            run_container() {
+              mkdir -p /apps/galeria-uploads/release
+              docker run -d \
+                -p "$PORT:8080" \
+                --name "$CONTAINER" \
+                --restart unless-stopped \
+                -v /apps/galeria-uploads/release:/app/uploads \
+                -e ASPNETCORE_ENVIRONMENT=Staging \
+                -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
+                -e GoogleAuth__ClientId="$GOOGLE_CLIENT_ID" \
+                -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
+                -e JwtSettings__Issuer="$JWT_ISSUER" \
+                -e JwtSettings__Audience="$JWT_AUDIENCE" \
+                -e JwtSettings__ExpirationMinutes="$JWT_EXPIRATION_MINUTES" \
+                -e PeruApi__ApiToken="$PERUAPI_TOKEN" \
+                -e Seguridad__SuperAdminsPermitidos="$SUPERADMINS_PERMITIDOS" \
+                -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
+                -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
+                -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \
+                "$1"
+            }
+
+            healthcheck() {
+              # El API responde 401 en /api/auth/verify sin token: suficiente para saber que levanto.
+              for i in $(seq 1 30); do
+                code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/api/auth/verify" || true)
+                if [ "$code" = "401" ] || [ "$code" = "200" ]; then
+                  echo "✅ API responde HTTP $code (intento $i)"
+                  return 0
+                fi
+                sleep 2
+              done
+              return 1
+            }
+
+            echo "🛑 Detener contenedor anterior"
+            docker stop "$CONTAINER" || true
+            docker rm "$CONTAINER" || true
+
+            echo "🚀 Iniciar nuevo contenedor en puerto $PORT"
+            run_container "$IMAGE"
+
+            if ! healthcheck; then
+              echo "❌ El nuevo contenedor no respondio en 60s. Logs:"
+              docker logs --tail 60 "$CONTAINER" || true
+              if [ -n "$PREV_IMAGE" ]; then
+                echo "↩️  Volver a $PREV_IMAGE"
+                docker stop "$CONTAINER" || true
+                docker rm "$CONTAINER" || true
+                run_container "$PREV_IMAGE"
+                healthcheck && echo "✅ Vuelta atras OK" || echo "⚠️  La imagen previa tampoco responde"
+              fi
+              exit 1
             fi
 
-            cd "$APP_DIR"
-            git remote set-url origin "$REPO_URL_AUTH"
-
-            echo "Pull latest code"
-            git fetch origin release
-            git reset --hard origin/release
-
-            git remote set-url origin "$REPO_URL"
-
-            echo "Build Docker image"
-            docker build -t galeriaapi:release-${{ github.sha }} .
-
-            echo "Stop old container"
-            docker stop galeriaapi-release || true
-            docker rm galeriaapi-release || true
-
-            echo "Run new container on port 5092"
-            mkdir -p /apps/galeria-uploads/release
-            docker run -d \
-              -p 5092:8080 \
-              --name galeriaapi-release \
-              --restart unless-stopped \
-              -v /apps/galeria-uploads/release:/app/uploads \
-              -e ASPNETCORE_ENVIRONMENT=Staging \
-              -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
-              -e GoogleAuth__ClientId="$GOOGLE_CLIENT_ID" \
-              -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
-              -e JwtSettings__Issuer="$JWT_ISSUER" \
-              -e JwtSettings__Audience="$JWT_AUDIENCE" \
-              -e JwtSettings__ExpirationMinutes="$JWT_EXPIRATION_MINUTES" \
-              -e PeruApi__ApiToken="$PERUAPI_TOKEN" \
-              -e Seguridad__SuperAdminsPermitidos="$SUPERADMINS_PERMITIDOS" \
-              -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
-              -e Cors__AllowedOrigins__1="$LOCAL_FRONTEND_ORIGIN_1" \
-              -e Cors__AllowedOrigins__2="$LOCAL_FRONTEND_ORIGIN_2" \
-              galeriaapi:release-${{ github.sha }}
-
-            echo "Clean old images"
+            echo "🧹 Limpiar imagenes release anteriores (se conserva la actual y la previa)"
+            docker images galeriaapi --format '{{.Repository}}:{{.Tag}}' \
+              | grep '^galeriaapi:release-' \
+              | grep -v -x -e "$IMAGE" -e "${PREV_IMAGE:-__none__}" \
+              | xargs -r docker rmi || true
             docker image prune -f
+
+            echo "✅ Deploy RELEASE completado: $IMAGE"
