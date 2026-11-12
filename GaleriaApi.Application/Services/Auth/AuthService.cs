@@ -622,7 +622,7 @@ public sealed class AuthService : IAuthService
             Direccion = empresa.Direccion,
             Telefono = empresa.Telefono,
             Email = empresa.Email,
-            Logo = empresa.Logo
+            Logo = FotoGaleria.UrlPublica(empresa.EmpresaId, empresa.Logo)
         };
     }
 
