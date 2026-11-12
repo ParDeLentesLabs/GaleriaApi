@@ -9,7 +9,8 @@ using Microsoft.Extensions.Logging;
 namespace GaleriaApi.Application.Services.Auth;
 
 /// <summary>
-/// Datos de las galerías que el SuperAdmin cambia desde Accesos → Galerías: dirección, teléfono de contacto y foto. Nada más:
+/// Datos de las galerías que el SuperAdmin cambia desde Accesos → Galerías: dirección, teléfono de contacto, foto y el orden
+/// en que salen en las listas. Nada más:
 /// el nombre, la razón social, el RUC y el estado siguen siendo solo de la base de datos. Cada cambio queda en
 /// <c>dbo.AuditoriaSeguridad</c> con quién lo hizo, cuándo y qué había antes.
 /// La dirección es también la del arrendador en los contratos que se imprimen desde ese momento.
@@ -46,7 +47,37 @@ public sealed class GaleriasService : IGaleriasService
     {
         if (!actor.EsSuperAdmin) return SinAlcance<List<EmpresaDto>>();
         var empresas = await _empresas.ListarActivasAsync();
-        return ApiResponse<List<EmpresaDto>>.SuccessResponse(empresas.OrderBy(e => e.EmpresaId).Select(Mapear).ToList());
+        // En el orden que fijó el SuperAdmin: el mismo de la pantalla de elegir galería.
+        return ApiResponse<List<EmpresaDto>>.SuccessResponse(empresas.Select(Mapear).ToList());
+    }
+
+    public async Task<ApiResponse<List<EmpresaDto>>> GuardarOrdenAsync(GuardarOrdenGaleriasRequestDto request, ActorAccesos actor)
+    {
+        if (!actor.EsSuperAdmin) return SinAlcance<List<EmpresaDto>>();
+
+        var pedido = request?.EmpresaIds ?? [];
+        var actuales = await _empresas.ListarActivasAsync();
+        var idsActuales = actuales.Select(e => e.EmpresaId).ToList();
+
+        // Tiene que venir cada galería activa una sola vez: así no queda ninguna sin lugar ni se cuela una inactiva.
+        if (pedido.Count != pedido.Distinct().Count())
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("El orden repite una galería. Vuelva a cargar la página e intente de nuevo.");
+        if (pedido.Count != idsActuales.Count || !pedido.ToHashSet().SetEquals(idsActuales))
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("El orden no coincide con las galerías activas (puede que otra persona las haya cambiado). Vuelva a cargar la página e intente de nuevo.");
+
+        if (pedido.SequenceEqual(idsActuales))
+            return ApiResponse<List<EmpresaDto>>.SuccessResponse(actuales.Select(Mapear).ToList(), "No había cambios que guardar.");
+
+        if (!await _datos.GuardarOrdenAsync(pedido))
+            return ApiResponse<List<EmpresaDto>>.ErrorResponse("No se pudo guardar el orden: una de las galerías ya no está activa. Vuelva a cargar la página.");
+
+        var porId = actuales.ToDictionary(e => e.EmpresaId);
+        string Lista(IEnumerable<int> ids) => string.Join(", ", ids.Select((id, i) => $"{i + 1}. {Nombre(porId[id])}"));
+        await _auditoria.RegistrarAsync(actor.UsuarioId, "GALERIAS_ORDEN_ACTUALIZADO", "Empresa", null,
+            $"Orden de las galerías: «{Lista(idsActuales)}» → «{Lista(pedido)}».");
+
+        var guardadas = await _empresas.ListarActivasAsync();
+        return ApiResponse<List<EmpresaDto>>.SuccessResponse(guardadas.Select(Mapear).ToList(), "Orden de las galerías guardado.");
     }
 
     public async Task<ApiResponse<EmpresaDto>> ActualizarDatosAsync(int empresaId, ActualizarGaleriaRequestDto request, ActorAccesos actor)
