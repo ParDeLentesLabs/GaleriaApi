@@ -3,6 +3,7 @@
 #   acceso-libre = cualquier sesión · lectura-libre = cualquier sesión, solo para leer (GET) · modulo(n,…) = necesita alguno
 #   de esos módulos · solo-superadmin = ningún atributo: se deniega por omisión · solo-administracion = además AdminGaleria
 #   o SuperAdmin · consulta-por-post = POST de solo lectura que el rol de consulta sí puede hacer
+DELETE /api/accesos/galerias/{empresaId:int}/foto | GestionAccesos | solo-superadmin
 DELETE /api/accesos/usuarios/{usuarioId:int}/galerias/{empresaId:int} | GestionUsuarios | acceso-libre
 DELETE /api/accesos/usuarios/{usuarioId:int}/roles/{rolId:int} | GestionUsuarios | acceso-libre
 DELETE /api/cobranzas/recibo/{recibo} | AccessToken | modulo(34)
@@ -25,6 +26,7 @@ DELETE /api/tipo-cambio/{fecha} | AccessToken | modulo(19)
 GET /api/accesos/auditoria | GestionAccesos | solo-superadmin
 GET /api/accesos/avisos | GestionAccesos | solo-superadmin
 GET /api/accesos/empresas | GestionUsuarios | acceso-libre
+GET /api/accesos/galerias | GestionAccesos | solo-superadmin
 GET /api/accesos/modulos/catalogo | GestionAccesos | solo-superadmin
 GET /api/accesos/roles | GestionAccesos | solo-superadmin
 GET /api/accesos/roles-asignables | GestionUsuarios | acceso-libre
@@ -37,6 +39,7 @@ GET /api/arbitrios/calculo | AccessToken | modulo(28)
 GET /api/arbitrios/factor/historial | AccessToken | modulo(28)
 GET /api/arbitrios/generaciones | AccessToken | modulo(28)
 GET /api/arbitrios/generaciones/{id:int} | AccessToken | modulo(28)
+GET /api/auth/galerias/{empresaId:int}/foto | PreAuthOrAccessToken | acceso-libre
 GET /api/auth/profile | AccessToken | acceso-libre
 GET /api/auth/verify | AccessToken | acceso-libre
 GET /api/cobranzas/anulados | AccessToken | modulo(30,34,36)
@@ -142,6 +145,7 @@ GET /api/tipo-cambio/hoy | AccessToken | lectura-libre
 GET /api/util/numero-a-letras | AccessToken | acceso-libre
 PATCH /api/padron/{padronId:int}/situacion | AccessToken | modulo(13)
 POST /api/accesos/avisos/{avisoId:int}/atender | GestionAccesos | solo-superadmin
+POST /api/accesos/galerias/{empresaId:int}/foto | GestionAccesos | solo-superadmin
 POST /api/accesos/sesiones/{sesionId:guid}/cerrar | GestionAccesos | solo-superadmin
 POST /api/accesos/usuarios | GestionUsuarios | acceso-libre
 POST /api/accesos/usuarios/{usuarioId:int}/cerrar-sesiones | GestionUsuarios | acceso-libre
@@ -196,6 +200,7 @@ POST /api/series | AccessToken | modulo(21)
 POST /api/tipo-cambio | AccessToken | modulo(19)
 POST /api/tipo-cambio-dia | AccessToken | modulo(19,30,31)
 POST /api/tipo-cambio/sincronizar | AccessToken | modulo(19)
+PUT /api/accesos/galerias/{empresaId:int} | GestionAccesos | solo-superadmin
 PUT /api/accesos/roles/{rolId:int}/modulos | GestionAccesos | solo-superadmin
 PUT /api/accesos/usuarios/{usuarioId:int} | GestionUsuarios | acceso-libre
 PUT /api/accesos/usuarios/{usuarioId:int}/estado | GestionUsuarios | acceso-libre

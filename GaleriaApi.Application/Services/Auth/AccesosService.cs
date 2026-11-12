@@ -1257,7 +1257,7 @@ public sealed class AccesosService : IAccesosService
         Direccion = e.Direccion,
         Telefono = e.Telefono,
         Email = e.Email,
-        Logo = e.Logo
+        Logo = FotoGaleria.UrlPublica(e.EmpresaId, e.Logo)
     };
 
     // ── Matriz y auditoría (solo SuperAdmin) ───────────────────────────────────────────────────────

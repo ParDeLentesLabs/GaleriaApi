@@ -7,8 +7,39 @@ using System.Data;
 
 namespace GaleriaApi.Infrastructure.Repositories.Auth;
 
-public sealed class EmpresaRepository : BaseRepository, IEmpresaRepository
+public sealed class EmpresaRepository : BaseRepository, IEmpresaRepository, IGaleriaDatosRepository
 {
+    public async Task<bool> ActualizarContactoAsync(int empresaId, string direccion, string? telefono)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"UPDATE dbo.Empresa
+                 SET Direccion = @Direccion, Telefono = @Telefono, FechaModificacion = SYSUTCDATETIME()
+               WHERE EmpresaId = @EmpresaId AND Activo = 1;",
+            connection);
+        command.Parameters.Add("@EmpresaId", SqlDbType.Int).Value = empresaId;
+        command.Parameters.Add("@Direccion", SqlDbType.NVarChar, 1000).Value = direccion;
+        command.Parameters.Add("@Telefono", SqlDbType.NVarChar, 100).Value = (object?)telefono ?? DBNull.Value;
+
+        await connection.OpenAsync();
+        return await command.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task<bool> ActualizarLogoAsync(int empresaId, string? logo)
+    {
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"UPDATE dbo.Empresa
+                 SET Logo = @Logo, FechaModificacion = SYSUTCDATETIME()
+               WHERE EmpresaId = @EmpresaId AND Activo = 1;",
+            connection);
+        command.Parameters.Add("@EmpresaId", SqlDbType.Int).Value = empresaId;
+        command.Parameters.Add("@Logo", SqlDbType.NVarChar, 1024).Value = (object?)logo ?? DBNull.Value;
+
+        await connection.OpenAsync();
+        return await command.ExecuteNonQueryAsync() == 1;
+    }
+
     public EmpresaRepository(IConfiguration configuration) : base(configuration)
     {
     }
