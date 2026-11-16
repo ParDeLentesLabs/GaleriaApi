@@ -4,9 +4,10 @@ on:
   push:
     branches: [ release ]
 
-# Un release a la vez: si llegan dos merges seguidos, el segundo espera al primero.
+# Un despliegue a la vez en el servidor de QA, que también aloja producción (deploy-prod.yml usa el mismo grupo):
+# si llegan dos merges seguidos, el segundo espera al primero.
 concurrency:
-  group: deploy-api-release
+  group: deploy-api-servidor-qa
   cancel-in-progress: false
 
 jobs:

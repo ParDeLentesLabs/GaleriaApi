@@ -375,6 +375,23 @@ internal static class EsquemaFase2
             FROM dbo.PlantillaContrato p
             WHERE NOT EXISTS (SELECT 1 FROM dbo.PlantillaContratoVersion v WHERE v.EmpresaId = p.EmpresaId);
         """,
+        // Migración 043: el orden de las galerías en las listas (elegir galería, Accesos, cambiar de galería). Lo fija el
+        // SuperAdmin arrastrándolas en Accesos → Galerías. La galería que no tiene orden (las de siempre la primera vez, o
+        // una creada después en la base) se pone al final, en el orden por nombre en que salían hasta ahora.
+        ColumnaNueva("Empresa", "Orden", "int NULL"),
+        """
+        IF COL_LENGTH('dbo.Empresa', 'Orden') IS NOT NULL
+            EXEC sp_executesql N'
+                WITH sin_orden AS (
+                    SELECT EmpresaId,
+                           ROW_NUMBER() OVER (ORDER BY Activo DESC, NombreComercial, RazonSocial, EmpresaId) AS n
+                    FROM dbo.Empresa
+                    WHERE Orden IS NULL)
+                UPDATE e
+                   SET Orden = (SELECT ISNULL(MAX(Orden), 0) FROM dbo.Empresa) + s.n
+                  FROM dbo.Empresa e
+                  JOIN sin_orden s ON s.EmpresaId = e.EmpresaId;';
+        """,
     ];
 
     /// <summary>

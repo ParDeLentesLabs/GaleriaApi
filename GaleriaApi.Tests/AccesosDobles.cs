@@ -289,7 +289,9 @@ internal sealed class EmpresasEnMemoria : IEmpresaRepository
         foreach (var id in empresaIds) propias.Add(id);
     }
 
-    public Task<List<Empresa>> ListarActivasAsync() => Task.FromResult(Empresas.Values.Where(e => e.Activo).ToList());
+    // Como la base: por el orden fijado y, sin orden, al final (aquí en el orden en que se agregaron).
+    public Task<List<Empresa>> ListarActivasAsync()
+        => Task.FromResult(Empresas.Values.Where(e => e.Activo).OrderBy(e => e.Orden ?? int.MaxValue).ToList());
 
     public Task<List<Empresa>> ListarPorUsuarioAsync(int usuarioId)
         => Task.FromResult((UsuarioEmpresas.GetValueOrDefault(usuarioId) ?? []).Where(Empresas.ContainsKey).Select(id => Empresas[id]).ToList());
