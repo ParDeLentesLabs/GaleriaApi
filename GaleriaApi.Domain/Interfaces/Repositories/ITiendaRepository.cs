@@ -4,5 +4,5 @@ namespace GaleriaApi.Domain.Interfaces.Repositories;
 
 public interface ITiendaRepository
 {
-    Task<IReadOnlyList<Tienda>> GetAllAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Tienda>> GetAllAsync(int empresaId, CancellationToken cancellationToken = default);
 }

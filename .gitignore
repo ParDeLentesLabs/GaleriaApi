@@ -8,7 +8,8 @@
 *.suo
 *.userosscache
 *.sln.docstates
-
+# Scripts manuales y de seed (no versionar)
+Database/Scripts/
 # VS Code
 .vscode/
 
@@ -24,3 +25,9 @@ TestResults/
 *.trx
 *.coverage
 *.coveragexml
+
+# Temporary data migration scratch files
+tmp_padron_tienda_batches/
+tmp_padron_updates_*.sql
+tmp_*.sql
+tmp_*.py

@@ -1,58 +1,247 @@
-name: Deploy API PROD
+name: Deploy API PRODUCCION
 
+# Producción vive en el MISMO servidor que QA (149.34.48.63), con su propio contenedor, su propia base
+# (GaleriaProd), su propia carpeta de archivos y su propio dominio. Se despliega al unir un PR a master.
+# Antes del primer despliegue: Infra/produccion/LEEME.md (repo GaleriaInfra), pasos 1 a 6.
 on:
   push:
     branches: [ master ]
 
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment: PROD
+# Release y producción comparten servidor (2 vCPU, 2 GB de RAM con SQL Server): un despliegue a la vez,
+# en cualquiera de los dos. Mismo grupo que deploy-release.yml.
+concurrency:
+  group: deploy-api-servidor-qa
+  cancel-in-progress: false
 
+jobs:
+  test:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Deploy to VPS
-        uses: appleboy/ssh-action@v1
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
         with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore GaleriaApi.sln
+
+      - name: Build
+        run: dotnet build GaleriaApi.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test GaleriaApi.Tests/GaleriaApi.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category!=Integration"
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    # El Environment PROD solo acepta master. El plan de GitHub no ofrece «Required reviewers» en repos privados:
+    # unir a master es publicar.
+    environment: PROD
+    timeout-minutes: 30
+
+    env:
+      IMAGE: galeriaapi:prod-${{ github.sha }}
+      TARBALL: api-prod-${{ github.sha }}.tar.gz
+      CANDADO: error
+      # Variables del repositorio (Settings → Secrets and variables → Actions → Variables). Sin valores por omisión:
+      # en producción no se adivina el dominio ni quién es SuperAdmin.
+      DOMINIO: ${{ vars.DOMINIO_PROD }}
+      SUPERADMINS_PERMITIDOS: ${{ vars.SUPERADMINS_PERMITIDOS_PROD }}
+
+    steps:
+      - name: Validar la configuración de producción
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST_PROD }}
+          SSH_USER: ${{ secrets.SSH_USER_PROD }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY_PROD }}
+          DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_PROD }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_PROD }}
+          JWT_ISSUER: ${{ secrets.JWT_ISSUER_PROD }}
+          JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_PROD }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID_PROD }}
+        run: |
+          faltan=()
+          for v in SSH_HOST SSH_USER SSH_PRIVATE_KEY DB_CONNECTION_STRING JWT_SECRET_KEY JWT_ISSUER JWT_AUDIENCE GOOGLE_CLIENT_ID DOMINIO SUPERADMINS_PERMITIDOS; do
+            # «PENDIENTE» es el valor provisional con que se crearon los secretos: cuenta como faltante.
+            [ -n "${!v:-}" ] && [ "${!v}" != "PENDIENTE" ] || faltan+=("$v")
+          done
+          if [ ${#faltan[@]} -gt 0 ]; then
+            echo "::error::Faltan (o siguen en PENDIENTE) en el Environment PROD: ${faltan[*]}"
+            exit 1
+          fi
+          if ! printf '%s' "$DOMINIO" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+            echo "::error::DOMINIO_PROD debe ser solo el nombre (p. ej. arrendandogamarra.com), sin https:// ni barras"
+            exit 1
+          fi
+          # S-05 de la revisión 369: producción no se conecta como sa (el mismo SQL atiende a QA).
+          if printf '%s' "$DB_CONNECTION_STRING" | tr 'A-Z' 'a-z' | tr -d ' ' | grep -Eq '(userid|uid|user)=sa(;|$)'; then
+            echo "::error::DB_CONNECTION_STRING_PROD usa el login sa: usar el login propio de producción (Infra/produccion/LEEME.md, paso 3)"
+            exit 1
+          fi
+          if ! printf '%s' "$DB_CONNECTION_STRING" | tr 'A-Z' 'a-z' | grep -q 'galeriaprod'; then
+            echo "::error::DB_CONNECTION_STRING_PROD no apunta a la base GaleriaProd"
+            exit 1
+          fi
+          if [ ${#JWT_SECRET_KEY} -lt 48 ]; then
+            echo "::error::JWT_SECRET_KEY_PROD es muy corta (mínimo 48 caracteres; generar una nueva, distinta de la de QA)"
+            exit 1
+          fi
+          if printf '%s' "$SUPERADMINS_PERMITIDOS" | grep -qi '@ejemplo\.com'; then
+            echo "::error::SUPERADMINS_PERMITIDOS_PROD lleva una cuenta de prueba (@ejemplo.com)"
+            exit 1
+          fi
+          echo "✅ Configuración de producción completa (dominio $DOMINIO)"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image (en el runner, no en el servidor)
+        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t "$IMAGE" .
+
+      - name: Comprobar que la imagen no lleva código fuente
+        run: |
+          cid=$(docker create "$IMAGE")
+          docker export "$cid" | tar -t > contenido-imagen.txt
+          docker rm "$cid" > /dev/null
+          if grep -E '^app/.*\.(cs|csproj|sln)$' contenido-imagen.txt > codigo-en-imagen.txt; then
+            echo "::error::La imagen lleva código fuente ($(wc -l < codigo-en-imagen.txt) archivos). Primeros:"
+            head -20 codigo-en-imagen.txt
+            exit 1
+          fi
+          echo "✅ La imagen no lleva código fuente ($(grep -c '^app/' contenido-imagen.txt) entradas en /app)"
+
+      - name: Exportar imagen Docker
+        run: docker save "$IMAGE" | gzip > "./$TARBALL"
+
+      - name: Copiar imagen al servidor
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST_PROD }}
+          username: ${{ secrets.SSH_USER_PROD }}
+          key: ${{ secrets.SSH_PRIVATE_KEY_PROD }}
+          source: ./${{ env.TARBALL }}
+          target: /tmp/
+
+      - name: Cargar imagen y redesplegar contenedor
+        uses: appleboy/ssh-action@v1
+        env:
+          IMAGE: ${{ env.IMAGE }}
+          TARBALL: ${{ env.TARBALL }}
+          CANDADO: ${{ env.CANDADO }}
+          DB_CONNECTION_STRING: ${{ secrets.DB_CONNECTION_STRING_PROD }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID_PROD }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY_PROD }}
+          JWT_ISSUER: ${{ secrets.JWT_ISSUER_PROD }}
+          JWT_AUDIENCE: ${{ secrets.JWT_AUDIENCE_PROD }}
+          JWT_EXPIRATION_MINUTES: ${{ vars.JWT_EXPIRATION_MINUTES || '720' }}
+          PERUAPI_TOKEN: ${{ secrets.PERUAPI_TOKEN_PROD || secrets.PERUAPI_TOKEN }}
+          SUPERADMINS_PERMITIDOS: ${{ env.SUPERADMINS_PERMITIDOS }}
+          FRONTEND_ORIGIN: https://${{ env.DOMINIO }}
+        with:
+          host: ${{ secrets.SSH_HOST_PROD }}
+          username: ${{ secrets.SSH_USER_PROD }}
+          key: ${{ secrets.SSH_PRIVATE_KEY_PROD }}
+          command_timeout: 20m
+          envs: IMAGE,TARBALL,CANDADO,DB_CONNECTION_STRING,GOOGLE_CLIENT_ID,JWT_SECRET_KEY,JWT_ISSUER,JWT_AUDIENCE,FRONTEND_ORIGIN,JWT_EXPIRATION_MINUTES,PERUAPI_TOKEN,SUPERADMINS_PERMITIDOS
           script: |
             set -e
-            APP_DIR=/apps/galeria-api/prod
-            REPO_URL=https://github.com/${{ github.repository }}.git
+            CONTAINER=galeriaapi-prod
+            PORT=5090
+            UPLOADS=/apps/galeria-uploads/prod
 
-            mkdir -p "$APP_DIR"
-
-            if [ ! -d "$APP_DIR/.git" ]; then
-              echo "Initial clone"
-              git clone --branch master "$REPO_URL" "$APP_DIR"
+            # El servidor tiene que estar preparado (Infra/produccion/preparar-servidor.sh): sin la carpeta de archivos
+            # no se arranca, para no crear una vacía por error y que los contratos firmados queden donde nadie respalda.
+            if [ ! -d "$UPLOADS" ]; then
+              echo "::error::Falta $UPLOADS: correr antes Infra/produccion/preparar-servidor.sh"
+              rm -f "/tmp/$TARBALL"
+              exit 1
             fi
 
-            cd "$APP_DIR"
-            git remote set-url origin "$REPO_URL"
+            echo "📦 Cargar imagen $IMAGE"
+            docker load < "/tmp/$TARBALL"
+            rm -f "/tmp/$TARBALL"
 
-            echo "Pull latest code"
-            git fetch origin master
-            git reset --hard origin/master
+            PREV_IMAGE=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)
+            echo "Imagen previa: ${PREV_IMAGE:-ninguna}"
 
-            echo "Build Docker image"
-            docker build -t galeriaapi:prod-${{ github.sha }} .
+            # Solo en 127.0.0.1: a la API se llega por nginx (https://dominio/api/), nunca por el puerto.
+            # Tope de memoria: comparte 2 GB con SQL Server y con QA; si la API se pasa, la reinicia Docker y no el
+            # kernel matando a SQL Server.
+            run_container() {
+              docker run -d \
+                -p "127.0.0.1:$PORT:8080" \
+                --name "$CONTAINER" \
+                --restart unless-stopped \
+                --memory 512m \
+                --memory-swap 768m \
+                -v "$UPLOADS:/app/uploads" \
+                -e ASPNETCORE_ENVIRONMENT=Production \
+                -e ConnectionStrings__DefaultConnection="$DB_CONNECTION_STRING" \
+                -e GoogleAuth__ClientId="$GOOGLE_CLIENT_ID" \
+                -e JwtSettings__SecretKey="$JWT_SECRET_KEY" \
+                -e JwtSettings__Issuer="$JWT_ISSUER" \
+                -e JwtSettings__Audience="$JWT_AUDIENCE" \
+                -e JwtSettings__ExpirationMinutes="$JWT_EXPIRATION_MINUTES" \
+                -e PeruApi__ApiToken="$PERUAPI_TOKEN" \
+                -e Seguridad__SuperAdminsPermitidos="$SUPERADMINS_PERMITIDOS" \
+                -e Cors__AllowedOrigins__0="$FRONTEND_ORIGIN" \
+                "$1"
+            }
 
-            echo "Stop old container"
-            docker stop galeriaapi-prod || true
-            docker rm galeriaapi-prod || true
+            healthcheck() {
+              for i in $(seq 1 30); do
+                code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/auth/verify" || true)
+                if [ "$code" = "401" ] || [ "$code" = "200" ]; then
+                  echo "✅ API responde HTTP $code (intento $i)"
+                  return 0
+                fi
+                sleep 2
+              done
+              return 1
+            }
 
-            echo "Run new container on port 5090"
-            docker run -d \
-              -p 5090:8080 \
-              --name galeriaapi-prod \
-              --restart unless-stopped \
-              -e ASPNETCORE_ENVIRONMENT=Production \
-              -e ConnectionStrings__DefaultConnection='${{ secrets.DB_CONNECTION_STRING_PROD }}' \
-              galeriaapi:prod-${{ github.sha }}
+            echo "🛑 Detener contenedor anterior"
+            docker stop "$CONTAINER" || true
+            docker rm "$CONTAINER" || true
 
-            echo "Clean old images"
+            echo "🚀 Iniciar nuevo contenedor en 127.0.0.1:$PORT"
+            run_container "$IMAGE"
+
+            if ! healthcheck; then
+              echo "❌ El nuevo contenedor no respondió en 60 s. Logs:"
+              docker logs --tail 60 "$CONTAINER" || true
+              if [ -n "$PREV_IMAGE" ]; then
+                echo "↩️  Volver a $PREV_IMAGE"
+                docker stop "$CONTAINER" || true
+                docker rm "$CONTAINER" || true
+                run_container "$PREV_IMAGE"
+                healthcheck && echo "✅ Vuelta atrás OK" || echo "⚠️  La imagen previa tampoco responde"
+              fi
+              exit 1
+            fi
+
+            if ! docker logs "$CONTAINER" 2>&1 | grep -q "Esquema al día"; then
+              echo "⚠️  La API no anotó «Esquema al día»: revisar los permisos del login de producción (docker logs $CONTAINER)"
+            fi
+
+            echo "🧹 Limpiar imágenes prod anteriores (se conserva la actual y la previa)"
+            docker images galeriaapi --format '{{.Repository}}:{{.Tag}}' \
+              | grep '^galeriaapi:prod-' \
+              | grep -v -x -e "$IMAGE" -e "${PREV_IMAGE:-__none__}" \
+              | xargs -r docker rmi || true
             docker image prune -f
+
+            clones=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria -maxdepth 3 -type d -name .git 2>/dev/null | sed 's#/\.git$##')
+            sueltos=$(find /apps/galeria-api /apps/galeria-frontend /apps/galeria /tmp -maxdepth 6 -type f \( -name '*.cs' -o -name '*.csproj' -o -name '*.sln' -o -name '*.jsx' \) -not -path '*/node_modules/*' 2>/dev/null | wc -l)
+            if [ -n "$clones" ] || [ "$sueltos" -gt 0 ]; then
+              echo "⚠️  Queda código fuente en el servidor: $sueltos archivos de código y estos clones:"
+              echo "$clones" | sed '/^$/d; s/^/   /'
+              if [ "$CANDADO" = "error" ]; then echo "::error::Queda código fuente en el servidor"; exit 1; fi
+            else
+              echo "✅ No queda código fuente en el servidor"
+            fi
+
+            echo "✅ Deploy PRODUCCIÓN completado: $IMAGE"

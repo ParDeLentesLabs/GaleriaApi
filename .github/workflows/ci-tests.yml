@@ -1,0 +1,27 @@
+name: CI Tests
+
+on:
+  pull_request:
+    branches: [ develop, release, master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore GaleriaApi.sln
+
+      - name: Build
+        run: dotnet build GaleriaApi.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test GaleriaApi.Tests/GaleriaApi.Tests.csproj --configuration Release --no-build --verbosity normal --filter "Category!=Integration"

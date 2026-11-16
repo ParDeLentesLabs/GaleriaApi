@@ -15,15 +15,16 @@ public sealed class TiendaRepository : ITiendaRepository
             ?? throw new InvalidOperationException("La cadena de conexion 'DefaultConnection' no esta configurada.");
     }
 
-    public async Task<IReadOnlyList<Tienda>> GetAllAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<Tienda>> GetAllAsync(int empresaId, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
-                Id,
+                EmpresaId AS Id,
                 NombreComercial,
-                Activa
-            FROM dbo.Tiendas
-            ORDER BY Id;
+                Activo AS Activa
+            FROM dbo.Empresa
+            WHERE EmpresaId = @EmpresaId
+            ORDER BY EmpresaId;
             """;
 
         var tiendas = new List<Tienda>();
@@ -32,6 +33,7 @@ public sealed class TiendaRepository : ITiendaRepository
         await connection.OpenAsync(cancellationToken);
 
         await using var command = new SqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@EmpresaId", empresaId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         while (await reader.ReadAsync(cancellationToken))

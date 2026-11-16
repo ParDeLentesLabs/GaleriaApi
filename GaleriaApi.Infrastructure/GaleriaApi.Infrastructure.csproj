@@ -6,9 +6,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.2.0" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.4" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.4" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.4" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.4" />
+    <PackageReference Include="QuestPDF" Version="2025.5.3" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -16,5 +19,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SqlBanderas es interna: su prueba comprueba que las dos formas de la regla no se separen. -->
+    <InternalsVisibleTo Include="GaleriaApi.Tests" />
+  </ItemGroup>
 
 </Project>
