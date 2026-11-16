@@ -129,6 +129,9 @@ public sealed class GaleriasService : IGaleriasService
 
         var tipo = FotoGaleria.TipoPorContenido(bytes);
         if (tipo is null) return ApiResponse<EmpresaDto>.ErrorResponse("Solo se aceptan fotos JPG, PNG o WEBP.");
+        if (FotoGaleria.Medidas(bytes, tipo.Value.Ext) is null)
+            return ApiResponse<EmpresaDto>.ErrorResponse(
+                "La foto está incompleta o dañada, o mide más de 10 000 píxeles por lado. Ábrala y vuelva a guardarla como JPG o PNG.");
 
         var relativa = FotoGaleria.NuevaRuta(empresaId, tipo.Value.Ext);
         var absoluta = Path.Combine(_basePath, relativa.Replace('/', Path.DirectorySeparatorChar));
