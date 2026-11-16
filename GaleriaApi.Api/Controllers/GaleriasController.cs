@@ -7,7 +7,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace GaleriaApi.Api.Controllers;
 
 /// <summary>
-/// Accesos → Galerías: el SuperAdmin cambia la dirección, el teléfono de contacto y la foto de cada galería. Nada más (el
+/// Accesos → Galerías: el SuperAdmin cambia la dirección, el teléfono de contacto y la foto de cada galería, y el orden en
+/// que salen en las listas. Nada más (el
 /// nombre, la razón social, el RUC y el estado no se cambian desde el sistema). Como el resto de Accesos que solo toca el
 /// administrador supremo, va con la política <c>GestionAccesos</c> y fuera del control por módulos.
 /// </summary>
@@ -28,6 +29,11 @@ public sealed class GaleriasController : ControllerBase
     [HttpGet]
     public async Task<ActionResult> Listar()
         => this.Resultado(await _galerias.ListarAsync(Actor));
+
+    /// <summary>El orden en que salen las galerías en todas las listas (todas las activas, la primera arriba).</summary>
+    [HttpPut("orden")]
+    public async Task<ActionResult> GuardarOrden([FromBody] GuardarOrdenGaleriasRequestDto request)
+        => this.Resultado(await _galerias.GuardarOrdenAsync(request, Actor));
 
     /// <summary>Dirección (obligatoria) y teléfono de contacto.</summary>
     [HttpPut("{empresaId:int}")]

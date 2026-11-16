@@ -200,6 +200,7 @@ POST /api/series | AccessToken | modulo(21)
 POST /api/tipo-cambio | AccessToken | modulo(19)
 POST /api/tipo-cambio-dia | AccessToken | modulo(19,30,31)
 POST /api/tipo-cambio/sincronizar | AccessToken | modulo(19)
+PUT /api/accesos/galerias/orden | GestionAccesos | solo-superadmin
 PUT /api/accesos/galerias/{empresaId:int} | GestionAccesos | solo-superadmin
 PUT /api/accesos/roles/{rolId:int}/modulos | GestionAccesos | solo-superadmin
 PUT /api/accesos/usuarios/{usuarioId:int} | GestionUsuarios | acceso-libre
