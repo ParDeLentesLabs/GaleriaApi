@@ -15,7 +15,18 @@ namespace GaleriaApi.Tests;
 /// </summary>
 public sealed class GaleriasServiceTests : IDisposable
 {
-    private static readonly byte[] Jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46];
+    /// <summary>Un JPG de 1×1 con su estructura completa: inicio, APP0, cabecera SOF0 con las medidas y fin (FFD9).</summary>
+    private static readonly byte[] Jpg =
+    [
+        0xFF, 0xD8,
+        0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+        0xFF, 0xD9,
+    ];
+
+    /// <summary>El PNG de 1×1 de siempre (67 bytes): firma, IHDR, IDAT e IEND.</summary>
+    private static readonly byte[] Png = Convert.FromHexString(
+        "89504E470D0A1A0A0000000D4948445200000001000000010806000000" + "1F15C4890000000A49444154789C63000100000500010D0A2DB4" + "0000000049454E44AE426082");
     private static readonly ActorAccesos Super = new(1, EsSuperAdmin: true);
     private static readonly ActorAccesos Admin = new(2, EsSuperAdmin: false);
 
@@ -143,6 +154,55 @@ public sealed class GaleriasServiceTests : IDisposable
         Assert.False((await _svc.SubirFotoAsync(3, new MemoryStream(Jpg), FotoGaleria.TamanioMaximoBytes + 1L, Super)).Success);
         Assert.Null(_empresas.Empresas[3].Logo);
         Assert.Empty(_auditoria.Filas);
+    }
+
+    [Fact]
+    public async Task Acepta_un_png_entero()
+    {
+        var r = await _svc.SubirFotoAsync(3, new MemoryStream(Png), Png.Length, Super);
+        Assert.True(r.Success, r.Message);
+        Assert.Equal((1, 1), FotoGaleria.Medidas(Png, "png"));
+    }
+
+    /// <summary>B-64 (8.º QA): con solo la firma se aceptaba un archivo roto y la tarjeta quedaba con la imagen rota.</summary>
+    [Fact]
+    public async Task Rechaza_una_foto_que_solo_tiene_la_firma_o_esta_cortada()
+    {
+        var soloFirmaPng = Png[..8].Concat(new byte[30]).ToArray();
+        var pngCortado = Png[..^12];                                        // sin el bloque IEND
+        var jpgSinFin = Jpg[..^2];                                          // sin FFD9
+        var jpgSinMedidas = Jpg[..20].Concat(new byte[] { 0xFF, 0xD9 }).ToArray(); // sin SOF
+        foreach (var malo in new[] { soloFirmaPng, pngCortado, jpgSinFin, jpgSinMedidas })
+        {
+            var r = await _svc.SubirFotoAsync(3, new MemoryStream(malo), malo.Length, Super);
+            Assert.False(r.Success);
+            Assert.Contains("incompleta o dañada", r.Message);
+        }
+        Assert.Null(_empresas.Empresas[3].Logo);
+        Assert.Empty(_auditoria.Filas);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    [InlineData(10_001, 10)]
+    public void Medidas_fuera_de_rango_no_valen(int ancho, int alto)
+    {
+        var jpg = (byte[])Jpg.Clone();
+        jpg[25] = (byte)(alto >> 8); jpg[26] = (byte)alto; jpg[27] = (byte)(ancho >> 8); jpg[28] = (byte)ancho;
+        Assert.Null(FotoGaleria.Medidas(jpg, "jpg"));
+    }
+
+    [Fact]
+    public void Lee_las_medidas_de_un_webp_y_rechaza_uno_incompleto()
+    {
+        // RIFF + WEBP + bloque VP8L de 1×1 (firma 0x2F y medidas 0 = 1 píxel)
+        var cuerpo = new byte[] { 0x56, 0x50, 0x38, 0x4C, 0x0A, 0x00, 0x00, 0x00, 0x2F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        var webp = "RIFF"u8.ToArray().Concat(BitConverter.GetBytes(4 + cuerpo.Length)).Concat("WEBP"u8.ToArray()).Concat(cuerpo).ToArray();
+        Assert.Equal((1, 1), FotoGaleria.Medidas(webp, "webp"));
+
+        var cortado = webp[..^4]; // RIFF dice más de lo que llegó
+        Assert.Null(FotoGaleria.Medidas(cortado, "webp"));
     }
 
     [Fact]
