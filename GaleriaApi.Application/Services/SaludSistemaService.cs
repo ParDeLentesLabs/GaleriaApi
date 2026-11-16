@@ -122,7 +122,10 @@ public sealed class SaludSistemaService : ISaludSistemaService
             var estado   = "ok";
             string? obs  = null;
 
-            if (b.Recovery == "FULL" && b.LogMB > 512 && b.LogMB > 5 * datosRef)
+            // Solo si el log además está lleno (≥ 50 %) o no se sabe: un log grande y casi vacío solo es
+            // espacio reservado (p. ej. heredado de un respaldo) y los backups de log lo vacían bien.
+            if (b.Recovery == "FULL" && b.LogMB > 512 && b.LogMB > 5 * datosRef
+                && (b.LogUsadoPct is null || b.LogUsadoPct >= 50))
             {
                 estado = "advertencia";
                 obs    = "Recovery FULL sin backups de log: el log nunca se trunca y crece sin límite.";
