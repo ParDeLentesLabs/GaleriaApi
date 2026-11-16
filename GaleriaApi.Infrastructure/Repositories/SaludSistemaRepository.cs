@@ -91,19 +91,40 @@ public sealed class SaludSistemaRepository : BaseRepository, ISaludSistemaReposi
         END
         CLOSE c; DEALLOCATE c;
 
-        SELECT d.name AS Nombre,
-               d.recovery_model_desc AS Recovery,
-               CAST(SUM(CASE WHEN f.type_desc = 'ROWS' THEN f.size ELSE 0 END) * 8 / 1024.0 AS float) AS DatosMB,
-               CAST(SUM(CASE WHEN f.type_desc = 'LOG'  THEN f.size ELSE 0 END) * 8 / 1024.0 AS float) AS LogMB,
-               u.UsadoMB      AS DatosUsadosMB,
-               l.LogUsadoPct  AS LogUsadoPct,
-               CASE WHEN d.name COLLATE DATABASE_DEFAULT = DB_NAME() THEN 1 ELSE 0 END AS EsAplicacion
+        DECLARE @res TABLE (Nombre sysname, Recovery nvarchar(60), DatosMB float, LogMB float,
+                            DatosUsadosMB float NULL, LogUsadoPct float NULL, EsAplicacion int);
+
+        INSERT INTO @res
+        SELECT d.name,
+               d.recovery_model_desc,
+               CAST(SUM(CASE WHEN f.type_desc = 'ROWS' THEN f.size ELSE 0 END) * 8 / 1024.0 AS float),
+               CAST(SUM(CASE WHEN f.type_desc = 'LOG'  THEN f.size ELSE 0 END) * 8 / 1024.0 AS float),
+               u.UsadoMB,
+               l.LogUsadoPct,
+               CASE WHEN d.name COLLATE DATABASE_DEFAULT = DB_NAME() THEN 1 ELSE 0 END
         FROM sys.databases d
         JOIN sys.master_files f ON f.database_id = d.database_id
         LEFT JOIN @usado u ON u.BaseDatos = d.name COLLATE DATABASE_DEFAULT
         LEFT JOIN @log   l ON l.BaseDatos = d.name COLLATE DATABASE_DEFAULT
         WHERE d.state_desc = 'ONLINE'
-        GROUP BY d.name, d.recovery_model_desc, u.UsadoMB, l.LogUsadoPct
+        GROUP BY d.name, d.recovery_model_desc, u.UsadoMB, l.LogUsadoPct;
+
+        -- Un login de mínimo privilegio (producción: db_owner de su base + VIEW SERVER STATE) no ve
+        -- sys.master_files: sin VIEW ANY DEFINITION la consulta de arriba vuelve vacía. Su propia base
+        -- siempre se puede medir con sys.database_files.
+        IF NOT EXISTS (SELECT 1 FROM @res WHERE EsAplicacion = 1)
+            INSERT INTO @res
+            SELECT DB_NAME(),
+                   (SELECT recovery_model_desc FROM sys.databases WHERE database_id = DB_ID()),
+                   CAST(SUM(CASE WHEN f.type_desc = 'ROWS' THEN f.size ELSE 0 END) * 8 / 1024.0 AS float),
+                   CAST(SUM(CASE WHEN f.type_desc = 'LOG'  THEN f.size ELSE 0 END) * 8 / 1024.0 AS float),
+                   (SELECT TOP 1 UsadoMB FROM @usado WHERE BaseDatos = DB_NAME()),
+                   (SELECT TOP 1 LogUsadoPct FROM @log WHERE BaseDatos = DB_NAME()),
+                   1
+            FROM sys.database_files f;
+
+        SELECT Nombre, Recovery, DatosMB, LogMB, DatosUsadosMB, LogUsadoPct, EsAplicacion
+        FROM @res
         ORDER BY EsAplicacion DESC, DatosMB DESC;";
 
     private const string SqlTablas = @"
