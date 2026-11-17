@@ -493,7 +493,8 @@ public sealed class AuthService : IAuthService
             }
             else
             {
-                var vence = _reloj.GetUtcNow().UtcDateTime.AddMinutes(_minutosDeSesion);
+                var vence = ReglasSesion.Vencimiento(
+                    _reloj.GetUtcNow().UtcDateTime, TimeSpan.FromMinutes(_minutosDeSesion), _sesiones.HoraDeCierre);
                 sesion = await _sesiones.CrearAsync(usuario.UsuarioId, empresa.EmpresaId, vence, contexto.Ip, contexto.Navegador);
                 await RegistrarUltimoIngresoAsync(usuario.UsuarioId);
             }
@@ -516,7 +517,7 @@ public sealed class AuthService : IAuthService
                 Email = usuario.Email,
                 ImagenPerfil = usuario.ImagenPerfil,
                 SesionExpiraEn = sesion.ExpiraEnUtc,
-                InactividadMinutos = (int)_sesiones.Inactividad.TotalMinutes,
+                InactividadMinutos = _sesiones.MinutosDeInactividadParaLaPantalla,
             };
         }
         catch (Exception ex)
