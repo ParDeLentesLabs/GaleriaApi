@@ -7,7 +7,7 @@ namespace GaleriaApi.Api.Filters;
 
 /// <summary>
 /// Un token de acceso solo sirve mientras su sesión del servidor siga vigente (S-11 y F-02): no se cerró, no llegó a su
-/// límite de duración y la persona la usó en los últimos 30 minutos. Cada pedido cuenta como uso, salvo los que la pantalla
+/// límite (12 horas o la hora de cierre del día) y, si hay cierre por inactividad, la persona la usó hace poco. Cada pedido cuenta como uso, salvo los que la pantalla
 /// marca como de segundo plano. Los tokens de ingreso (pre_auth) no tienen sesión todavía y pasan.
 /// <para>
 /// Sin este filtro, un token robado o dejado en una PC compartida servía hasta 12 horas, y quitarle permisos a alguien no
