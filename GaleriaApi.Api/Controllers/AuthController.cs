@@ -180,7 +180,7 @@ public sealed class AuthController : ControllerBase
         return Ok(new LatidoDto
         {
             ExpiraEn = resultado.Sesion.ExpiraEnUtc,
-            InactividadMinutos = (int)_sesiones.Inactividad.TotalMinutes,
+            InactividadMinutos = _sesiones.MinutosDeInactividadParaLaPantalla,
         });
     }
 }

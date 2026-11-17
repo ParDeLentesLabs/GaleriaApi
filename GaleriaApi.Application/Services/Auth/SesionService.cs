@@ -18,14 +18,34 @@ public sealed class SesionService : ISesionService
         _cache = cache;
         _reloj = reloj;
 
-        // Sesion:InactividadMinutos en la configuración; nunca menos de 5.
-        var minutos = int.TryParse(configuration["Sesion:InactividadMinutos"], out var valor) && valor >= 5
-            ? valor
-            : ReglasSesion.MinutosDeInactividad;
-        Inactividad = TimeSpan.FromMinutes(minutos);
+        // Sesion:InactividadMinutos en la configuración; nunca menos de 5. Con 0 no hay cierre por inactividad: la sesión
+        // dura hasta su límite (un día de margen solo para que las cuentas con la inactividad no cambien de forma).
+        var texto = configuration["Sesion:InactividadMinutos"];
+        if (int.TryParse(texto, out var valor) && valor == 0)
+        {
+            CierrePorInactividad = false;
+            Inactividad = TimeSpan.FromDays(1);
+        }
+        else
+        {
+            CierrePorInactividad = true;
+            Inactividad = TimeSpan.FromMinutes(valor >= 5 ? valor : ReglasSesion.MinutosDeInactividad);
+        }
+
+        // Sesion:HoraDeCierre (hora de Lima, «20:00»): todas las sesiones vencen a esa hora. Vacía, no hay corte.
+        HoraDeCierre = TimeSpan.TryParse(configuration["Sesion:HoraDeCierre"], out var hora)
+                       && hora >= TimeSpan.Zero && hora < TimeSpan.FromDays(1)
+            ? hora
+            : null;
     }
 
     public TimeSpan Inactividad { get; }
+
+    public bool CierrePorInactividad { get; }
+
+    public TimeSpan? HoraDeCierre { get; }
+
+    public int MinutosDeInactividadParaLaPantalla => CierrePorInactividad ? (int)Inactividad.TotalMinutes : 0;
 
     public async Task<SesionUsuario> CrearAsync(int usuarioId, int? empresaId, DateTime expiraEnUtc, string? ip, string? navegador)
     {
