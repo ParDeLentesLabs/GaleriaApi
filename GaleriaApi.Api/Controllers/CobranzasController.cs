@@ -43,6 +43,10 @@ public sealed class CobranzasController : ControllerBase
                 usuarioId, empresaId, dto, username, puedeElegirFecha, cancellationToken);
             return Ok(result);
         }
+        catch (CajaCerradaException ex)
+        {
+            return Conflict(new { message = ex.Message, codigo = ex.Codigo });
+        }
         catch (UnauthorizedAccessException)
         {
             return Forbid();
@@ -509,8 +513,12 @@ public sealed class CobranzasController : ControllerBase
         try
         {
             var result = await _cobranzaService.AnularReciboAsync(
-                usuarioId, empresaId, recibo, usuario, motivo, cancellationToken);
+                usuarioId, empresaId, recibo, usuario, motivo, cancellationToken, Administracion.EsAdministrador(User));
             return Ok(result);
+        }
+        catch (CajaCerradaException ex)
+        {
+            return Conflict(new { message = ex.Message, codigo = ex.Codigo });
         }
         catch (InvalidOperationException ex)
         {

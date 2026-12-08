@@ -2,6 +2,9 @@ namespace GaleriaApi.Application.Dtos;
 
 public sealed class GrabarEgresoCajaDto
 {
+    /// <summary>Motivo para grabar o corregir un egreso en un día con la caja ya cerrada (solo la administración).</summary>
+    public string? MotivoCajaCerrada { get; init; }
+
     public string? Recibo { get; init; }
     public DateTime Fecha { get; init; }
     public string? Codigo { get; init; }

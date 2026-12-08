@@ -12,15 +12,18 @@ public sealed class EgresoCajaService : IEgresoCajaService
     private readonly ICobranzaRepository _repository;
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ITipoCambioDiaRepository _tipoCambioDiaRepository;
+    private readonly ICajaCierreService _caja;
 
     public EgresoCajaService(
         ICobranzaRepository repository,
         IEmpresaRepository empresaRepository,
-        ITipoCambioDiaRepository tipoCambioDiaRepository)
+        ITipoCambioDiaRepository tipoCambioDiaRepository,
+        ICajaCierreService caja)
     {
         _repository = repository;
         _empresaRepository = empresaRepository;
         _tipoCambioDiaRepository = tipoCambioDiaRepository;
+        _caja = caja;
     }
 
     public async Task<EgresoCajaDto?> ObtenerPorReciboAsync(int usuarioId, int empresaId, string recibo, CancellationToken cancellationToken = default)
@@ -33,7 +36,7 @@ public sealed class EgresoCajaService : IEgresoCajaService
         return item is null ? null : Map(item);
     }
 
-    public async Task<EgresoCajaDto> GrabarAsync(int usuarioId, int empresaId, GrabarEgresoCajaDto dto, string usuario, CancellationToken cancellationToken = default)
+    public async Task<EgresoCajaDto> GrabarAsync(int usuarioId, int empresaId, GrabarEgresoCajaDto dto, string usuario, CancellationToken cancellationToken = default, bool esAdministrador = false)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
@@ -52,6 +55,13 @@ public sealed class EgresoCajaService : IEgresoCajaService
         var existente = string.IsNullOrWhiteSpace(dto.Recibo)
             ? null
             : await _repository.ObtenerEgresoCajaPorReciboAsync(empresaId, dto.Recibo.Trim(), cancellationToken);
+        // Caja cerrada: un egreso nuevo con esa fecha, o la corrección de uno de ese día, lo hace la administración con motivo.
+        string? motivoCaja = null;
+        if (existente?.Fecha is { } fechaAntes && fechaAntes.Date != dto.Fecha.Date)
+            motivoCaja = await _caja.VerificarAsync(empresaId, fechaAntes, esAdministrador, dto.MotivoCajaCerrada, "corregir un egreso", cancellationToken);
+        motivoCaja = await _caja.VerificarAsync(empresaId, dto.Fecha, esAdministrador, dto.MotivoCajaCerrada,
+            existente is null ? "grabar un egreso" : "corregir un egreso", cancellationToken) ?? motivoCaja;
+
         var conservarTipoCambio = ReglasTipoCambioDia.EgresoConservaTipoCambio(
             existente is null, existente?.Moneda, existente?.Fecha, dto.Moneda, dto.Fecha);
 
@@ -95,6 +105,9 @@ public sealed class EgresoCajaService : IEgresoCajaService
         var saved = await _repository.ObtenerEgresoCajaPorReciboAsync(empresaId, recibo, cancellationToken)
                    ?? throw new InvalidOperationException("No se pudo recuperar el egreso grabado.");
 
+        if (motivoCaja is not null)
+            await _caja.RegistrarReaperturaAsync(empresaId, dto.Fecha, "EGRESO", recibo, motivoCaja, usuarioId, usuario, cancellationToken);
+
         return Map(saved);
     }
 
@@ -106,8 +119,16 @@ public sealed class EgresoCajaService : IEgresoCajaService
 
         var motivoLimpio = ReglasAnulacionRecibo.NormalizarMotivo(motivo);
 
+        // Egreso de un día con la caja cerrada: el mismo motivo de la anulación, y queda como «caja reabierta».
+        var fechaEgreso = await _caja.FechaDeReciboAsync(empresaId, recibo.Trim(), cancellationToken);
+        var motivoCaja = fechaEgreso is { } fe
+            ? await _caja.VerificarAsync(empresaId, fe, esAdministrador: true, motivoLimpio, "anular un egreso", cancellationToken)
+            : null;
+
         // Devolvia 204 aunque el recibo no existiera: el usuario creia haber anulado algo.
         var filas = await _repository.AnularEgresoCajaAsync(empresaId, usuarioId, recibo.Trim(), usuario, motivoLimpio, cancellationToken);
+        if (filas > 0 && motivoCaja is not null && fechaEgreso is { } fea)
+            await _caja.RegistrarReaperturaAsync(empresaId, fea, "ANULACION_EGRESO", recibo.Trim(), motivoCaja, usuarioId, usuario, cancellationToken);
         return filas > 0;
     }
 

@@ -48,8 +48,12 @@ public sealed class EgresoCajaController : ControllerBase
 
         try
         {
-            var saved = await _service.GrabarAsync(usuarioId, empresaId, dto, usuario, cancellationToken);
+            var saved = await _service.GrabarAsync(usuarioId, empresaId, dto, usuario, cancellationToken, Administracion.EsAdministrador(User));
             return Ok(saved);
+        }
+        catch (CajaCerradaException ex)
+        {
+            return Conflict(new { message = ex.Message, codigo = ex.Codigo });
         }
         catch (ArgumentException ex)
         {
@@ -85,6 +89,10 @@ public sealed class EgresoCajaController : ControllerBase
             }
 
             return NoContent();
+        }
+        catch (CajaCerradaException ex)
+        {
+            return Conflict(new { message = ex.Message, codigo = ex.Codigo });
         }
         catch (ArgumentException ex)
         {

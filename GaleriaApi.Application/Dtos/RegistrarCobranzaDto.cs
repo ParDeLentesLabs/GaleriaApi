@@ -9,6 +9,9 @@ public sealed class RegistrarCobranzaDto
     /// </summary>
     public string? ClavePedido { get; init; }
 
+    /// <summary>Motivo para cobrar en un día con la caja ya cerrada (solo la administración). Queda como «caja reabierta».</summary>
+    public string? MotivoCajaCerrada { get; init; }
+
     public string Tienda { get; init; } = string.Empty;
     public int Reg { get; init; }
 

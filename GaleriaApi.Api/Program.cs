@@ -44,6 +44,8 @@ builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.MetricasBase
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.TipoCambioHostedService>();
 // Los contratos firmados por adelantado (FUTURO) pasan a ACTUAL el día en que empiezan.
 builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.ContratosFuturosHostedService>();
+// Cierre automático de caja a las 00:00 de Lima (revisión funcional del 07/12/2026).
+builder.Services.AddHostedService<GaleriaApi.Api.BackgroundServices.CierreCajaHostedService>();
 
 const string CorsPolicyName = "FrontendCors";
 var allowedOrigins = builder.Configuration
