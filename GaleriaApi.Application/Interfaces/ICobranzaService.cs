@@ -130,7 +130,8 @@ public interface ICobranzaService
         string recibo,
         string usuario,
         string? motivo,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool esAdministrador = false);
 
     /// <summary>Qué pasaría al anular el recibo, en palabras para quien opera. Null si el recibo no existe.</summary>
     Task<ResumenAnulacionReciboDto?> ObtenerResumenAnulacionReciboAsync(

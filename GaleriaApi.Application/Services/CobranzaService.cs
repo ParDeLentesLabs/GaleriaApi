@@ -12,15 +12,18 @@ public sealed class CobranzaService : ICobranzaService
     private readonly ICobranzaRepository _cobranzaRepository;
     private readonly IEmpresaRepository _empresaRepository;
     private readonly ITipoCambioDiaRepository _tipoCambioDiaRepository;
+    private readonly ICajaCierreService _caja;
 
     public CobranzaService(
         ICobranzaRepository cobranzaRepository,
         IEmpresaRepository empresaRepository,
-        ITipoCambioDiaRepository tipoCambioDiaRepository)
+        ITipoCambioDiaRepository tipoCambioDiaRepository,
+        ICajaCierreService caja)
     {
         _cobranzaRepository = cobranzaRepository;
         _empresaRepository = empresaRepository;
         _tipoCambioDiaRepository = tipoCambioDiaRepository;
+        _caja = caja;
     }
 
     private const decimal MontoMaximo = 99_999_999.99m;
@@ -39,6 +42,9 @@ public sealed class CobranzaService : ICobranzaService
         // El servidor está en UTC: sin esto un cobro de las 19:00 de Lima en adelante
         // quedaba con la fecha de mañana.
         var fecha = ReglasCobro.ResolverFecha(dto.Fecha, HoraPeru.Hoy(), puedeElegirFecha);
+
+        // Caja cerrada (a mano o a medianoche): solo la administración, con motivo (queda como «caja reabierta»).
+        var motivoCaja = await _caja.VerificarAsync(empresaId, fecha, puedeElegirFecha, dto.MotivoCajaCerrada, "cobrar", cancellationToken);
 
         if (string.IsNullOrWhiteSpace(dto.Tienda))
             throw new ArgumentException("La tienda es obligatoria.");
@@ -129,6 +135,9 @@ public sealed class CobranzaService : ICobranzaService
             asignaciones: asignaciones,
             cancellationToken: cancellationToken,
             clavePedido: dto.ClavePedido);
+
+        if (motivoCaja is not null)
+            await _caja.RegistrarReaperturaAsync(empresaId, fecha, "COBRO", recibo, motivoCaja, usuarioId, usuario, cancellationToken);
 
         return new CobranzaResultDto
         {
@@ -392,7 +401,8 @@ public sealed class CobranzaService : ICobranzaService
         string recibo,
         string usuario,
         string? motivo,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool esAdministrador = false)
     {
         await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
 
@@ -401,9 +411,17 @@ public sealed class CobranzaService : ICobranzaService
 
         var motivoLimpio = ReglasAnulacionRecibo.NormalizarMotivo(motivo);
 
+        // Un recibo de un día con la caja cerrada: solo la administración y con motivo (el mismo de la anulación).
+        var fechaRecibo = await _caja.FechaDeReciboAsync(empresaId, recibo.Trim(), cancellationToken);
+        var motivoCaja = fechaRecibo is { } fr
+            ? await _caja.VerificarAsync(empresaId, fr, esAdministrador, motivoLimpio, "anular un recibo", cancellationToken)
+            : null;
+
         var anulado = await _cobranzaRepository.AnularReciboAsync(
             empresaId, usuarioId, recibo.Trim(), usuario, motivoLimpio, cancellationToken);
         var mov = anulado.Recibo;
+        if (motivoCaja is not null && fechaRecibo is { } fra)
+            await _caja.RegistrarReaperturaAsync(empresaId, fra, "ANULACION", mov.Recibo ?? recibo, motivoCaja, usuarioId, usuario, cancellationToken);
 
         var cuotas = anulado.CuotasReabiertas > 0
             ? $" {anulado.CuotasReabiertas} cuota(s) vuelven a quedar pendientes."
