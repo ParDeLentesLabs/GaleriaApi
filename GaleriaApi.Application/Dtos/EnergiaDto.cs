@@ -35,6 +35,9 @@ public sealed class EnergiaFilaDto
     public decimal? MontoMes        { get; init; }
     public decimal  PagadoMes       { get; init; }
     public bool     CobradaMes      { get; init; }
+
+    /// <summary>Contrato ACTUAL que terminó antes del mes: la pantalla avisa que falta renovarlo o cerrarlo.</summary>
+    public bool     VencidoSinRenovar { get; init; }
 }
 
 public sealed class EnergiaCalculoDto

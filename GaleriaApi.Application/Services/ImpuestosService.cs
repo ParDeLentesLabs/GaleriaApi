@@ -161,6 +161,8 @@ public sealed class ImpuestosService : IImpuestosService
                 Neto       = r.Neto,
                 Tributo    = r.Tributo,
                 Marcada    = true,
+                FechaFin   = c.FechaFin,
+                VencidoSinRenovar = c.FechaFin is { } fin && fin.Date < InicioDeMes(periodo).Date,
             };
         }).ToList();
 

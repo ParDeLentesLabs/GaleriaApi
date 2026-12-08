@@ -67,4 +67,5 @@ public sealed class ContratoImpuesto
     public string Upe { get; set; } = string.Empty;
     public string Moneda { get; set; } = "SOLES";
     public decimal PagoMensual { get; set; }
+    public DateTime? FechaFin { get; set; }
 }

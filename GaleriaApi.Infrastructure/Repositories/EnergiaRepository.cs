@@ -179,7 +179,10 @@ public sealed class EnergiaRepository : BaseRepository, IEnergiaRepository
                 cc.Recibo,
                 cc.MontoD,
                 ISNULL(mv.Pagado, 0),
-                ISNULL(mv.Estado, 0)
+                ISNULL(mv.Estado, 0),
+                -- Contrato que terminó antes del mes y sigue ACTUAL (nadie lo renovó ni lo cerró): se avisa.
+                CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL' AND p.FechaFin IS NOT NULL
+                          AND p.FechaFin < DATEFROMPARTS(@Anno, TRY_CAST(@Mes AS int), 1) THEN 1 ELSE 0 END
             FROM dbo.Padron p
             LEFT JOIN dbo.Piso pi     ON pi.PisoId = p.PisoId
             LEFT JOIN dbo.Inquilino i ON i.InquilinoId = p.InquilinoId
@@ -250,6 +253,7 @@ public sealed class EnergiaRepository : BaseRepository, IEnergiaRepository
                 MontoMes        = reader.IsDBNull(11) ? null : reader.GetDecimal(11),
                 PagadoMes       = reader.GetDecimal(12),
                 CobradaMes      = reader.GetInt32(13) == 1,
+                VencidoSinRenovar = reader.GetInt32(14) == 1,
             });
         }
         return filas;

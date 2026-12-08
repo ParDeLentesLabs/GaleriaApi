@@ -29,6 +29,9 @@ public sealed class EnergiaFila
     public decimal? MontoMes        { get; init; }
     public decimal  PagadoMes       { get; init; }
     public bool     CobradaMes      { get; init; }
+
+    /// <summary>Contrato ACTUAL que terminó antes del mes consultado: nadie lo renovó ni lo cerró.</summary>
+    public bool     VencidoSinRenovar { get; init; }
 }
 
 /// <summary>Lo que hizo un paso de conversión de lecturas.</summary>
