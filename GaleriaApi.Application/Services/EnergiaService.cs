@@ -232,6 +232,7 @@ public sealed class EnergiaService : IEnergiaService
         MontoMes        = f.MontoMes,
         PagadoMes       = f.PagadoMes,
         CobradaMes      = f.CobradaMes,
+        VencidoSinRenovar = f.VencidoSinRenovar,
     };
 
     private static EnergiaConversionDto MapConversion(EnergiaConversionResultado r, string mensaje) => new()

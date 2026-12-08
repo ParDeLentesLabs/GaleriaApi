@@ -137,6 +137,13 @@ public sealed class PropuestaFilaDto
     public decimal Neto { get; init; }
     public decimal Tributo { get; init; }
     public bool Marcada { get; init; } = true;
+
+    /// <summary>
+    /// El contrato terminó antes del mes y nadie lo renovó ni lo cerró: sigue «ACTUAL» y entra en la declaración, como en
+    /// FoxPro. La pantalla lo avisa para que la oficina lo renueve o lo cierre (revisión funcional del 07/12/2026).
+    /// </summary>
+    public bool VencidoSinRenovar { get; init; }
+    public DateTime? FechaFin { get; init; }
 }
 
 /// <summary>«Grabar» de Generar Impuesto: los contratos marcados, el TC y la fecha de emisión.</summary>

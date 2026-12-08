@@ -264,6 +264,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                        LTRIM(RTRIM(ISNULL(p.Upe, ''))) AS Upe,
                        ISNULL(p.Moneda, 'SOLES') AS Moneda,
                        ISNULL(p.PagoMensual, 0) AS PagoMensual,
+                       p.FechaFin,
                        CASE WHEN p.PisoId IS NULL THEN 1 ELSE 0 END AS SinPiso,
                        piso.Numero AS PisoNumero,
                        ROW_NUMBER() OVER (PARTITION BY LTRIM(RTRIM(p.Puesto))
@@ -285,7 +286,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                   AND {SqlTiendaLibre.NoLibreP}
                   AND LEN(LTRIM(RTRIM(ISNULL(p.Puesto, '')))) > 0
             )
-            SELECT Reg, Tienda, Piso, Nombre, Documento, Metraje, Upe, Moneda, PagoMensual
+            SELECT Reg, Tienda, Piso, Nombre, Documento, Metraje, Upe, Moneda, PagoMensual, FechaFin
             FROM c
             WHERE rn = 1
             ORDER BY SinPiso, PisoNumero, Piso, Tienda, Reg;
@@ -311,6 +312,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                 Upe         = r.GetString(6),
                 Moneda      = r.GetString(7),
                 PagoMensual = r.GetDecimal(8),
+                FechaFin    = r.IsDBNull(9) ? null : r.GetDateTime(9),
             });
         }
         return list;
