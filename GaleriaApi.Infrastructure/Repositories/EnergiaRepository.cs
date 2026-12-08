@@ -172,7 +172,7 @@ public sealed class EnergiaRepository : BaseRepository, IEnergiaRepository
                 ISNULL(NULLIF(LTRIM(RTRIM(i.Nombre)), ''), ISNULL(LTRIM(RTRIM(p.Nombre)), '')),
                 ISNULL(p.Reg, 0),
                 ISNULL(LTRIM(RTRIM(p.Situacion)), ''),
-                CASE WHEN LTRIM(RTRIM(ISNULL(p.Libre, ''))) <> '' THEN 1 ELSE 0 END,
+                CASE WHEN {SqlTiendaLibre.EsLibreP} THEN 1 ELSE 0 END,
                 ISNULL(p.LecturaAnterior, 0),
                 ISNULL(p.LecturaActual, 0),
                 p.LecturaManual,

@@ -250,7 +250,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
         // figure VENCIDO: si se renueva el 1 de diciembre, noviembre se sigue declarando con el
         // alquiler de noviembre y no con el del contrato nuevo. Si la tienda no tuvo contrato en
         // el mes, se usa el ACTUAL, que es lo que hacía FoxPro.
-        const string sql = """
+        const string sql = $"""
             ;WITH c AS (
                 SELECT p.Reg,
                        LTRIM(RTRIM(p.Puesto)) AS Tienda,
@@ -282,7 +282,7 @@ public sealed class ImpuestosRepository : BaseRepository, IImpuestosRepository
                        OR (@Desde IS NOT NULL
                            AND p.FechaInicio <= @Hasta
                            AND (p.FechaFin IS NULL OR p.FechaFin >= @Desde)))
-                  AND LEN(LTRIM(RTRIM(ISNULL(p.Libre, '')))) = 0
+                  AND {SqlTiendaLibre.NoLibreP}
                   AND LEN(LTRIM(RTRIM(ISNULL(p.Puesto, '')))) > 0
             )
             SELECT Reg, Tienda, Piso, Nombre, Documento, Metraje, Upe, Moneda, PagoMensual
