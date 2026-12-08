@@ -2365,6 +2365,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         return items;
     }
 
+    /// <summary>
+    /// Dos anulaciones del mismo recibo a la vez: SQL Server puede elegir una como víctima de un bloqueo mutuo (1205) y
+    /// eso salía como error 500 (B-66 del CODIGO 123). Se reintenta una vez: casi siempre la otra ya lo anuló y la
+    /// respuesta es «ya se encuentra anulado». Si vuelve a pasar, un mensaje claro en vez del error.
+    /// </summary>
     public async Task<AnulacionRecibo> AnularReciboAsync(
         int empresaId,
         int usuarioId,
@@ -2372,6 +2377,34 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string usuario,
         string? motivo,
         CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AnularReciboUnaVezAsync(empresaId, usuarioId, recibo, usuario, motivo, cancellationToken);
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            await Task.Delay(Random.Shared.Next(50, 200), cancellationToken);
+        }
+
+        try
+        {
+            return await AnularReciboUnaVezAsync(empresaId, usuarioId, recibo, usuario, motivo, cancellationToken);
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw new InvalidOperationException(
+                $"Otra persona está anulando el recibo {recibo} en este momento. Revise si ya quedó anulado antes de intentarlo otra vez.");
+        }
+    }
+
+    private async Task<AnulacionRecibo> AnularReciboUnaVezAsync(
+        int empresaId,
+        int usuarioId,
+        string recibo,
+        string usuario,
+        string? motivo,
+        CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);

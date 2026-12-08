@@ -489,6 +489,25 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         return items;
     }
 
+    /// <summary>
+    /// Filas del padrón de la tienda que reciben la lectura del medidor (luz o agua): las que no están VENCIDO. Antes se
+    /// grababa también en los contratos vencidos de la tienda (B-18 del CODIGO 123). Si la tienda solo tiene contratos
+    /// vencidos, se graba en ellos, como antes.
+    /// </summary>
+    private const string FilasQueLeenElMedidor = """
+        PadronId IN (
+                SELECT f.PadronId FROM dbo.Padron f
+                WHERE f.EmpresaId = @EmpresaId
+                  AND LTRIM(RTRIM(f.Puesto)) = LTRIM(RTRIM(@Puesto))
+                  AND ISNULL(f.BorradoLogico, 0) = 0
+                  AND (UPPER(LTRIM(RTRIM(ISNULL(f.Situacion, '')))) <> 'VENCIDO'
+                       OR NOT EXISTS (SELECT 1 FROM dbo.Padron v
+                                      WHERE v.EmpresaId = @EmpresaId
+                                        AND LTRIM(RTRIM(v.Puesto)) = LTRIM(RTRIM(@Puesto))
+                                        AND ISNULL(v.BorradoLogico, 0) = 0
+                                        AND UPPER(LTRIM(RTRIM(ISNULL(v.Situacion, '')))) <> 'VENCIDO')))
+        """;
+
     public async Task<int> ActualizarLecturasAsync(
         int empresaId, decimal factor, int anno, int mes,
         IEnumerable<(string Puesto, decimal LecturaActual)> lineas,
@@ -498,7 +517,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         // El ISNULL va tambien en la comparacion: un medidor que nunca se leyo tiene
         // LecturaActual NULL, y "@LecturaActual >= NULL" no es verdadero, asi que la
         // primera lectura caia en el ELSE y se facturaba 0. Agua ya lo hacia bien.
-        const string sqlUpdate = """
+        const string sqlUpdate = $"""
             UPDATE dbo.Padron SET
                 LecturaAnterior = LecturaActual,
                 LecturaActual   = @LecturaActual,
@@ -510,10 +529,11 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                                        ELSE 0 END,
                 FechaModificacion = GETDATE()
             WHERE EmpresaId = @EmpresaId
-              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
+              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto))
+              AND {FilasQueLeenElMedidor};
             """;
 
-        const string sqlMerge = """
+        const string sqlMerge = $"""
             MERGE dbo.PadronLectura AS tgt
             USING (
                 SELECT p.PadronId,
@@ -525,6 +545,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 FROM dbo.Padron p
                 WHERE p.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(@Puesto))
+                  AND {FilasQueLeenElMedidor}
             ) AS src ON tgt.PadronId = src.PadronId
                      AND tgt.Anno = @Anno
                      AND tgt.Mes  = @Mes
@@ -635,7 +656,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
         string usuario,
         CancellationToken ct = default)
     {
-        const string sqlUpdate = """
+        const string sqlUpdate = $"""
             UPDATE dbo.Padron SET
                 LecturaAnterior1 = LecturaActual1,
                 LecturaActual1   = @LecturaActual,
@@ -647,10 +668,11 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                                         ELSE 0 END,
                 FechaModificacion = GETDATE()
             WHERE EmpresaId = @EmpresaId
-              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto));
+              AND LTRIM(RTRIM(Puesto)) = LTRIM(RTRIM(@Puesto))
+              AND {FilasQueLeenElMedidor};
             """;
 
-        const string sqlMerge = """
+        const string sqlMerge = $"""
             MERGE dbo.PadronLectura AS tgt
             USING (
                 SELECT p.PadronId,
@@ -662,6 +684,7 @@ public sealed class GastoMantenimientoRepository : BaseRepository, IGastoManteni
                 FROM dbo.Padron p
                 WHERE p.EmpresaId = @EmpresaId
                   AND LTRIM(RTRIM(p.Puesto)) = LTRIM(RTRIM(@Puesto))
+                  AND {FilasQueLeenElMedidor}
             ) AS src ON tgt.PadronId = src.PadronId
                      AND tgt.Anno = @Anno
                      AND tgt.Mes  = @Mes
