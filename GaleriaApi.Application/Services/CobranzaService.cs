@@ -46,6 +46,9 @@ public sealed class CobranzaService : ICobranzaService
         if (dto.Monto <= 0)
             throw new ArgumentException("El monto del pago debe ser mayor a cero.");
 
+        if (dto.ClavePedido is { } claveP && (claveP.Trim().Length > 64 || claveP.Trim().Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch == '-'))))
+            throw new ArgumentException("La clave del pedido no es válida.");
+
         // Un monto enorme desbordaba la conversión a soles (500, B-44) y una lista sin fin de cuotas armaba consultas
         // gigantes mientras se tiene tomada la numeración de recibos (B-46). Ningún cobro real se acerca a esto.
         if (dto.Monto > MontoMaximo || dto.MontoSoles > MontoMaximo)
@@ -124,7 +127,8 @@ public sealed class CobranzaService : ICobranzaService
             aceptarSinSaldo: dto.AceptarSinSaldo,
             deudaIds: dto.DeudaIds,
             asignaciones: asignaciones,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            clavePedido: dto.ClavePedido);
 
         return new CobranzaResultDto
         {

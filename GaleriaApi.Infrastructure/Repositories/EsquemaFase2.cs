@@ -136,6 +136,18 @@ internal static class EsquemaFase2
         CREATE INDEX IX_ReciboAnulacion_Tienda ON dbo.ReciboAnulacion (EmpresaId, Tienda, Reg);
         """;
 
+    // Migración 044: clave de cada pedido de cobro (M-01). Con la misma clave no se graba un segundo recibo.
+    private const string SqlCobroClave = """
+        CREATE TABLE dbo.CobroClave (
+            EmpresaId     int           NOT NULL,
+            Clave         nvarchar(64)  NOT NULL,
+            MovimientoId  int           NOT NULL,
+            Recibo        nvarchar(30)  NOT NULL,
+            FechaRegistro datetime2(0)  NOT NULL CONSTRAINT DF_CobroClave_Fecha DEFAULT (SYSDATETIME()),
+            CONSTRAINT PK_CobroClave PRIMARY KEY (EmpresaId, Clave)
+        );
+        """;
+
     // Migración 041: versiones de la plantilla del contrato. dbo.PlantillaContrato guardaba una sola por galería y cada cambio
     // pisaba al anterior: un contrato viejo, al volver a imprimirse, salía con las cláusulas de hoy. Cada guardado deja ahora su
     // versión (no se borra ni se edita) y cada contrato queda con la que regía cuando se registró.
@@ -442,6 +454,8 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlContratoPlantilla, ct);
             if (!await ExisteTablaAsync(conn, "dbo.ContratoArchivo", ct))
                 await EjecutarAsync(conn, SqlContratoArchivo, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.CobroClave", ct))
+                await EjecutarAsync(conn, SqlCobroClave, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);
