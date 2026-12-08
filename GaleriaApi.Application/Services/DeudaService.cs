@@ -212,7 +212,7 @@ public sealed class DeudaService : IDeudaService
 
         var padron = await _gastoMantenimientoRepository.ObtenerPadronAsync(empresaId, mes, anno, cconcepto, cancellationToken);
         return padron
-            .Where(p => string.IsNullOrWhiteSpace(p.Libre)
+            .Where(p => !ReglasTiendaLibre.EsLibre(p.Libre, p.Local, p.Situacion)
                      && string.Compare(p.Puesto.Trim(), desde, StringComparison.OrdinalIgnoreCase) >= 0
                      && string.Compare(p.Puesto.Trim(), hasta, StringComparison.OrdinalIgnoreCase) <= 0)
             .OrderBy(p => p.Puesto.Trim(), StringComparer.OrdinalIgnoreCase)

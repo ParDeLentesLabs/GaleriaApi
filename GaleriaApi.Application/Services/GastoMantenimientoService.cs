@@ -31,8 +31,7 @@ public sealed class GastoMantenimientoService : IGastoMantenimientoService
             Varios       = i.Varios,
             Situacion    = i.Situacion,
             Reg          = i.Reg,
-            TieneLibre   = !string.IsNullOrWhiteSpace(i.Libre)
-                        || string.Equals(i.Local?.Trim(), "LIBRE", StringComparison.OrdinalIgnoreCase),
+            TieneLibre   = ReglasTiendaLibre.EsLibre(i.Libre, i.Local, i.Situacion),
             MontoMes     = i.MontoMes,
             YaGenerada   = i.YaGenerada,
             ReciboMes    = i.ReciboMes,

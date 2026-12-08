@@ -11,13 +11,13 @@ public sealed class InicioRepository : BaseRepository, IInicioRepository
 {
     public InicioRepository(IConfiguration configuration) : base(configuration) { }
 
-    // Contrato vigente = el padrón en ACTUAL, no borrado, activo y no libre (como Impuestos y FoxPro).
-    private const string SqlContratoActual = """
+    // Contrato vigente = el padrón en ACTUAL, no borrado, activo y no libre (como Impuestos y FoxPro; regla de B-65).
+    private const string SqlContratoActual = $"""
         p.EmpresaId = @EmpresaId
           AND ISNULL(p.BorradoLogico, 0) = 0
           AND ISNULL(p.Activo, 'S') <> 'N'
           AND UPPER(LTRIM(RTRIM(ISNULL(p.Situacion, '')))) = 'ACTUAL'
-          AND LEN(LTRIM(RTRIM(ISNULL(p.Libre, '')))) = 0
+          AND {SqlTiendaLibre.NoLibreP}
         """;
 
     public async Task<OcupacionInicio> ObtenerOcupacionAsync(int empresaId, DateTime hoy, CancellationToken ct = default)

@@ -455,6 +455,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             await using var command = new SqlCommand(SqlAlta, connection, tx);
             AddUpsertParameters(command, empresaId, model, isUpdate: false);
             command.Parameters["@Situacion"].Value = situacion;
+            command.Parameters["@Libre"].Value = (object?)ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, situacion) ?? DBNull.Value;
 
             var result = await command.ExecuteScalarAsync(cancellationToken);
             var padronId = result is int id ? id : Convert.ToInt32(result);
@@ -826,6 +827,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             AddUpsertParameters(command, empresaId, model, isUpdate: true);
             command.Parameters.AddWithValue("@PadronId", padronId);
             command.Parameters["@Situacion"].Value = (object?)situacion ?? DBNull.Value;
+            command.Parameters["@Libre"].Value = (object?)ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, situacion) ?? DBNull.Value;
 
             var rows = await command.ExecuteNonQueryAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
@@ -2445,7 +2447,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         command.Parameters.AddWithValue("@Marca", DbValueString(model.Marca));
         command.Parameters.AddWithValue("@Activo", model.Activo ?? string.Empty);
         command.Parameters.AddWithValue("@Moneda", DbValueString(model.Moneda));
-        command.Parameters.AddWithValue("@Libre", DbValueString(model.Libre));
+        // Un contrato se guarda sin marca de libre aunque la pantalla mande «S» o «N» (B-65).
+        command.Parameters.AddWithValue("@Libre", DbValueString(ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, model.Situacion)));
         command.Parameters.AddWithValue("@Upe", DbValueString(model.Upe));
         command.Parameters.AddWithValue("@TiendaId", DbValueStruct(model.TiendaId));
         command.Parameters.AddWithValue("@InquilinoId", DbValueStruct(model.InquilinoId));
