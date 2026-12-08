@@ -2,6 +2,16 @@ namespace GaleriaApi.Application.Dtos;
 
 public sealed class RegistrarCobranzaDto
 {
+    /// <summary>
+    /// Clave de este pedido de cobro (la pantalla la crea al abrir el cobro y la repite si reintenta). Con la misma clave
+    /// no se graba un segundo recibo: se devuelve el primero (M-01). Opcional: sin ella, el cobro se graba como siempre.
+    /// Letras, números y guiones, hasta 64.
+    /// </summary>
+    public string? ClavePedido { get; init; }
+
+    /// <summary>Motivo para cobrar en un día con la caja ya cerrada (solo la administración). Queda como «caja reabierta».</summary>
+    public string? MotivoCajaCerrada { get; init; }
+
     public string Tienda { get; init; } = string.Empty;
     public int Reg { get; init; }
 

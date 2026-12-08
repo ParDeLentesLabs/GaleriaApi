@@ -24,10 +24,18 @@ public sealed class TipoCambioService : ITipoCambioService
         _logger = logger;
     }
 
+    /// <summary>
+    /// Fechas que el servicio externo no pudo dar hace poco. Sin esto, en un sábado, domingo o feriado (o con el
+    /// servicio caído) cada pantalla esperaba de 1 a 6 s la misma respuesta negativa (B-16 del CODIGO 123).
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<DateOnly, DateTime> FallosRecientes = new();
+    private static readonly TimeSpan EsperaTrasFallo = TimeSpan.FromMinutes(15);
+
     public async Task<ApiResponse<TipoCambioDto>> ObtenerHoyAsync(CancellationToken ct = default)
     {
-        var hoy = DateOnly.FromDateTime(DateTime.Now);
-        var resultado = await SincronizarFechaAsync(hoy, ct);
+        // El día de Lima, no el del servidor (UTC): de 7 p. m. a medianoche el servidor ya está en el día siguiente.
+        var hoy = DateOnly.FromDateTime(HoraPeru.Hoy());
+        var resultado = await SincronizarAsync(hoy, recordarFallos: true, ct);
         if (resultado.Success) return resultado;
 
         // SUNAT no publica sabados, domingos ni feriados: en esos dias rige el ultimo tipo de
@@ -84,12 +92,19 @@ public sealed class TipoCambioService : ITipoCambioService
             : ApiResponse<bool>.ErrorResponse("No hay tipo de cambio registrado para esa fecha.");
     }
 
-    public async Task<ApiResponse<TipoCambioDto>> SincronizarFechaAsync(DateOnly fecha, CancellationToken ct = default)
+    /// <summary>Pedido explícito (botón «actualizar», tarea programada): siempre consulta el servicio externo.</summary>
+    public Task<ApiResponse<TipoCambioDto>> SincronizarFechaAsync(DateOnly fecha, CancellationToken ct = default)
+        => SincronizarAsync(fecha, recordarFallos: false, ct);
+
+    private async Task<ApiResponse<TipoCambioDto>> SincronizarAsync(DateOnly fecha, bool recordarFallos, CancellationToken ct)
     {
         // Si ya existe en BD lo devolvemos directo
         var existente = await _repo.ObtenerPorFechaAsync(fecha, ct);
         if (existente is not null)
             return ApiResponse<TipoCambioDto>.SuccessResponse(MapToDto(existente), "Tipo de cambio obtenido desde base de datos");
+
+        if (recordarFallos && FallosRecientes.TryGetValue(fecha, out var fallo) && DateTime.UtcNow - fallo < EsperaTrasFallo)
+            return ApiResponse<TipoCambioDto>.ErrorResponse($"peruapi.com no tiene datos para {fecha:yyyy-MM-dd} (puede ser fin de semana o feriado)");
 
         // Consultar API externa
         ExternalTcResult? tcExterno;
@@ -99,12 +114,18 @@ public sealed class TipoCambioService : ITipoCambioService
         }
         catch (Exception ex)
         {
+            FallosRecientes[fecha] = DateTime.UtcNow;
             _logger.LogError(ex, "Error al consultar tipo de cambio externo para {Fecha}", fecha);
             return ApiResponse<TipoCambioDto>.ErrorResponse("No se pudo obtener el tipo de cambio de peruapi.com");
         }
 
         if (tcExterno is null)
+        {
+            FallosRecientes[fecha] = DateTime.UtcNow;
             return ApiResponse<TipoCambioDto>.ErrorResponse($"peruapi.com no tiene datos para {fecha:yyyy-MM-dd} (puede ser fin de semana o feriado)");
+        }
+
+        FallosRecientes.TryRemove(fecha, out _);
 
         var entity = new TipoCambioSunat
         {

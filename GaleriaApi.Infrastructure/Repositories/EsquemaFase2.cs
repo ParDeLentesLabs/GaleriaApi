@@ -136,6 +136,54 @@ internal static class EsquemaFase2
         CREATE INDEX IX_ReciboAnulacion_Tienda ON dbo.ReciboAnulacion (EmpresaId, Tienda, Reg);
         """;
 
+    // Migración 045: cierre de caja por día (revisión funcional del 07/12/2026). Lo cierra la administración o, si nadie lo
+    // hace, el cierre automático a las 00:00 de Lima; cada cambio posterior en un día cerrado queda en CajaReapertura.
+    private const string SqlCajaCierre = """
+        CREATE TABLE dbo.CajaCierre (
+            EmpresaId      int            NOT NULL,
+            Fecha          date           NOT NULL,
+            Automatico     bit            NOT NULL,
+            UsuarioId      int            NULL,
+            Usuario        nvarchar(100)  NULL,
+            IngresoSoles   decimal(18,2)  NOT NULL,
+            SalidaSoles    decimal(18,2)  NOT NULL,
+            IngresoDolares decimal(18,2)  NOT NULL,
+            SalidaDolares  decimal(18,2)  NOT NULL,
+            Recibos        int            NOT NULL,
+            FechaRegistro  datetime2(0)   NOT NULL
+                CONSTRAINT DF_CajaCierre_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(0))),
+            CONSTRAINT PK_CajaCierre PRIMARY KEY (EmpresaId, Fecha)
+        );
+        """;
+
+    private const string SqlCajaReapertura = """
+        CREATE TABLE dbo.CajaReapertura (
+            CajaReaperturaId int            IDENTITY(1,1) NOT NULL CONSTRAINT PK_CajaReapertura PRIMARY KEY,
+            EmpresaId        int            NOT NULL,
+            Fecha            date           NOT NULL,
+            Accion           nvarchar(20)   NOT NULL,
+            Recibo           nvarchar(30)   NULL,
+            Motivo           nvarchar(400)  NOT NULL,
+            UsuarioId        int            NULL,
+            Usuario          nvarchar(100)  NULL,
+            FechaRegistro    datetime2(3)   NOT NULL
+                CONSTRAINT DF_CajaReapertura_Fecha DEFAULT (CAST(SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00') AS datetime2(3)))
+        );
+        CREATE INDEX IX_CajaReapertura_Fecha ON dbo.CajaReapertura (EmpresaId, Fecha);
+        """;
+
+    // Migración 044: clave de cada pedido de cobro (M-01). Con la misma clave no se graba un segundo recibo.
+    private const string SqlCobroClave = """
+        CREATE TABLE dbo.CobroClave (
+            EmpresaId     int           NOT NULL,
+            Clave         nvarchar(64)  NOT NULL,
+            MovimientoId  int           NOT NULL,
+            Recibo        nvarchar(30)  NOT NULL,
+            FechaRegistro datetime2(0)  NOT NULL CONSTRAINT DF_CobroClave_Fecha DEFAULT (SYSDATETIME()),
+            CONSTRAINT PK_CobroClave PRIMARY KEY (EmpresaId, Clave)
+        );
+        """;
+
     // Migración 041: versiones de la plantilla del contrato. dbo.PlantillaContrato guardaba una sola por galería y cada cambio
     // pisaba al anterior: un contrato viejo, al volver a imprimirse, salía con las cláusulas de hoy. Cada guardado deja ahora su
     // versión (no se borra ni se edita) y cada contrato queda con la que regía cuando se registró.
@@ -442,6 +490,12 @@ internal static class EsquemaFase2
                 await EjecutarAsync(conn, SqlContratoPlantilla, ct);
             if (!await ExisteTablaAsync(conn, "dbo.ContratoArchivo", ct))
                 await EjecutarAsync(conn, SqlContratoArchivo, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.CobroClave", ct))
+                await EjecutarAsync(conn, SqlCobroClave, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.CajaCierre", ct))
+                await EjecutarAsync(conn, SqlCajaCierre, ct);
+            if (!await ExisteTablaAsync(conn, "dbo.CajaReapertura", ct))
+                await EjecutarAsync(conn, SqlCajaReapertura, ct);
 
             foreach (var sql in SqlAjustes)
                 await EjecutarAsync(conn, sql, ct);

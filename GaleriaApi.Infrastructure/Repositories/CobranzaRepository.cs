@@ -89,6 +89,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             await backfillCmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Cobro protegido contra el doble envío (M-01 del CODIGO 123): con la misma clave de pedido (la pantalla la crea al
+    /// abrir el cobro y la repite si reintenta), el segundo envío no graba otro recibo y devuelve el primero. Doble clic,
+    /// red lenta o «reintentar» ya no sacan dos recibos por un solo pago.
+    /// </summary>
     public async Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoAsync(
         int empresaId,
         string tienda,
@@ -111,7 +116,70 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         bool aceptarSinSaldo,
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? clavePedido = null)
+    {
+        var clave = string.IsNullOrWhiteSpace(clavePedido) ? null : clavePedido.Trim();
+        if (clave is not null && await CobroPorClaveAsync(empresaId, clave, cancellationToken) is { } previo)
+            return previo;
+
+        try
+        {
+            return await RegistrarPagoUnaVezAsync(
+                empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, tipoCambioDiaId, obs, dni, afiliado, piso,
+                fInicio, fFinal, fechaMod, usuario, fecha, aceptarSinSaldo, deudaIds, asignaciones, clave, cancellationToken);
+        }
+        catch (SqlException ex) when (clave is not null && ex.Number is 2627 or 2601)
+        {
+            // Los dos envíos llegaron a la vez: el otro grabó primero y este se deshizo entero.
+            if (await CobroPorClaveAsync(empresaId, clave, cancellationToken) is { } ganador)
+                return ganador;
+            throw;
+        }
+    }
+
+    private async Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)?> CobroPorClaveAsync(
+        int empresaId, string clave, CancellationToken ct)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(ct);
+        await using var cmd = new SqlCommand("""
+            SELECT k.MovimientoId, k.Recibo, ISNULL(m.Moneda, ''), m.Afiliado
+            FROM dbo.CobroClave k
+            JOIN dbo.Movimiento m ON m.MovimientoId = k.MovimientoId AND m.EmpresaId = k.EmpresaId
+            WHERE k.EmpresaId = @EmpresaId AND k.Clave = @Clave;
+            """, connection);
+        cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+        cmd.Parameters.AddWithValue("@Clave", clave);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return null;
+        return (r.GetInt32(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3));
+    }
+
+    private async Task<(int MovimientoId, string Recibo, string Moneda, string? Afiliado)> RegistrarPagoUnaVezAsync(
+        int empresaId,
+        string tienda,
+        int reg,
+        string grupo,
+        decimal monto,
+        string moneda,
+        decimal tipoCambio,
+        decimal montoSoles,
+        int? tipoCambioDiaId,
+        string? obs,
+        string? dni,
+        string? afiliado,
+        string? piso,
+        DateTime? fInicio,
+        DateTime? fFinal,
+        DateTime? fechaMod,
+        string usuario,
+        DateTime fecha,
+        bool aceptarSinSaldo,
+        IReadOnlyList<int>? deudaIds,
+        IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
+        string? clave,
+        CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);
@@ -330,6 +398,20 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
 
             // 7. UPDATE SituacionActual + flags CANCELADO en Padron (con las cuotas ya marcadas)
             await ActualizarSituacionActualAsync(connection, transaction, empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, cancellationToken);
+
+            // 8. La clave del pedido, en la misma transacción: si otro envío con la misma clave ya grabó, esto choca con la
+            //    llave primaria y el cobro entero se deshace (M-01).
+            if (clave is not null)
+            {
+                await using var claveCmd = new SqlCommand(
+                    "INSERT INTO dbo.CobroClave (EmpresaId, Clave, MovimientoId, Recibo) VALUES (@EmpresaId, @Clave, @MovimientoId, @Recibo);",
+                    connection, transaction);
+                claveCmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+                claveCmd.Parameters.AddWithValue("@Clave", clave);
+                claveCmd.Parameters.AddWithValue("@MovimientoId", movimientoId);
+                claveCmd.Parameters.AddWithValue("@Recibo", recibo);
+                await claveCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
 
             await transaction.CommitAsync(cancellationToken);
             return (movimientoId, recibo, moneda, afiliado);
@@ -2365,6 +2447,11 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         return items;
     }
 
+    /// <summary>
+    /// Dos anulaciones del mismo recibo a la vez: SQL Server puede elegir una como víctima de un bloqueo mutuo (1205) y
+    /// eso salía como error 500 (B-66 del CODIGO 123). Se reintenta una vez: casi siempre la otra ya lo anuló y la
+    /// respuesta es «ya se encuentra anulado». Si vuelve a pasar, un mensaje claro en vez del error.
+    /// </summary>
     public async Task<AnulacionRecibo> AnularReciboAsync(
         int empresaId,
         int usuarioId,
@@ -2372,6 +2459,34 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         string usuario,
         string? motivo,
         CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await AnularReciboUnaVezAsync(empresaId, usuarioId, recibo, usuario, motivo, cancellationToken);
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            await Task.Delay(Random.Shared.Next(50, 200), cancellationToken);
+        }
+
+        try
+        {
+            return await AnularReciboUnaVezAsync(empresaId, usuarioId, recibo, usuario, motivo, cancellationToken);
+        }
+        catch (SqlException ex) when (ex.Number == 1205)
+        {
+            throw new InvalidOperationException(
+                $"Otra persona está anulando el recibo {recibo} en este momento. Revise si ya quedó anulado antes de intentarlo otra vez.");
+        }
+    }
+
+    private async Task<AnulacionRecibo> AnularReciboUnaVezAsync(
+        int empresaId,
+        int usuarioId,
+        string recibo,
+        string usuario,
+        string? motivo,
+        CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync(cancellationToken);

@@ -455,6 +455,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             await using var command = new SqlCommand(SqlAlta, connection, tx);
             AddUpsertParameters(command, empresaId, model, isUpdate: false);
             command.Parameters["@Situacion"].Value = situacion;
+            command.Parameters["@Libre"].Value = (object?)ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, situacion) ?? DBNull.Value;
 
             var result = await command.ExecuteScalarAsync(cancellationToken);
             var padronId = result is int id ? id : Convert.ToInt32(result);
@@ -826,6 +827,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             AddUpsertParameters(command, empresaId, model, isUpdate: true);
             command.Parameters.AddWithValue("@PadronId", padronId);
             command.Parameters["@Situacion"].Value = (object?)situacion ?? DBNull.Value;
+            command.Parameters["@Libre"].Value = (object?)ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, situacion) ?? DBNull.Value;
 
             var rows = await command.ExecuteNonQueryAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
@@ -1379,13 +1381,16 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             //    descuento, el contrato no se anula; si está pendiente, se quita con el cargo.
             await using (var cmd = new SqlCommand($"""
                 SELECT c.CtaCteId, q.MovimientoId, ISNULL(q.Cobrada, 0), ISNULL(q.ConPago, 0), ISNULL(q.ConDescuento, 0),
-                       ISNULL(q.Grupo, ''), TRY_CAST(c.Mes AS int), c.Anno, {SqlMontos.Cuota("q")}, q.Moneda
+                       ISNULL(q.Grupo, ''), TRY_CAST(c.Mes AS int), c.Anno, {SqlMontos.Cuota("q")}, q.Moneda,
+                       ISNULL(q.YaContada, 0)
                 FROM dbo.CtaCte c{hint}
                 OUTER APPLY (
                     SELECT TOP 1 m.MovimientoId, m.Grupo, m.MontoS, m.MontoD, m.Moneda,
                            CAST(CASE WHEN ISNULL(m.Estado, 0) = 1 OR NULLIF(LTRIM(RTRIM(ISNULL(m.Recibo, ''))), '') IS NOT NULL THEN 1 ELSE 0 END AS int) AS Cobrada,
                            CAST(CASE WHEN {ExistePagoACuenta} THEN 1 ELSE 0 END AS int) AS ConPago,
-                           CAST(CASE WHEN {ExisteDescuento} THEN 1 ELSE 0 END AS int) AS ConDescuento
+                           CAST(CASE WHEN {ExisteDescuento} THEN 1 ELSE 0 END AS int) AS ConDescuento,
+                           -- La cuota del mismo Reg ya se contó en el paso 3 (B-60: se contaba dos veces).
+                           CAST(CASE WHEN m.Reg = @Reg AND m.Mes IS NOT NULL THEN 1 ELSE 0 END AS int) AS YaContada
                     FROM dbo.Movimiento m
                     WHERE m.EmpresaId = c.EmpresaId AND m.Op = 'I' AND m.Serie IS NULL AND m.FechaAnu IS NULL
                       AND UPPER(LTRIM(RTRIM(ISNULL(c.Grupo, '')))) = 'MANTENIMIENTO'
@@ -1405,11 +1410,15 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
                 cmd.Parameters.AddWithValue("@Reg", contratoReg);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var yaVistas = cuotas.Select(c => c.MovimientoId).ToHashSet();
+                var contadas = new HashSet<int>();
                 while (await r.ReadAsync(ct))
                 {
                     cargos.Add(r.GetInt32(0));
                     if (r.IsDBNull(1)) continue;
                     var cuotaId = r.GetInt32(1);
+                    var impide = r.GetInt32(2) == 1 || r.GetInt32(3) == 1 || r.GetInt32(4) == 1;
+                    // Una cuota impedida se cuenta una sola vez: no si ya la contó el paso 3 ni si tiene otro cargo (B-60).
+                    if (impide && (r.GetInt32(10) == 1 || !contadas.Add(cuotaId))) continue;
                     if (r.GetInt32(2) == 1) cobradas++;
                     else if (r.GetInt32(3) == 1) conPago++;
                     else if (r.GetInt32(4) == 1) conDescuento++;
@@ -2445,7 +2454,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         command.Parameters.AddWithValue("@Marca", DbValueString(model.Marca));
         command.Parameters.AddWithValue("@Activo", model.Activo ?? string.Empty);
         command.Parameters.AddWithValue("@Moneda", DbValueString(model.Moneda));
-        command.Parameters.AddWithValue("@Libre", DbValueString(model.Libre));
+        // Un contrato se guarda sin marca de libre aunque la pantalla mande «S» o «N» (B-65).
+        command.Parameters.AddWithValue("@Libre", DbValueString(ReglasTiendaLibre.ValorAGuardar(model.Libre, model.Nombre, model.Situacion)));
         command.Parameters.AddWithValue("@Upe", DbValueString(model.Upe));
         command.Parameters.AddWithValue("@TiendaId", DbValueStruct(model.TiendaId));
         command.Parameters.AddWithValue("@InquilinoId", DbValueStruct(model.InquilinoId));

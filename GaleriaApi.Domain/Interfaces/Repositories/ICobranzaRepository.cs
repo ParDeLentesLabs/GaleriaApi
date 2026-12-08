@@ -30,7 +30,8 @@ public interface ICobranzaRepository
         bool aceptarSinSaldo,
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? clavePedido = null);
 
     /// <summary>
     /// Deudas mensuales pendientes de cobro (Movimiento con Recibo IS NULL, Estado=0, Op='I').

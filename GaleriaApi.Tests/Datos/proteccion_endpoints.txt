@@ -42,6 +42,7 @@ GET /api/arbitrios/generaciones/{id:int} | AccessToken | modulo(28)
 GET /api/auth/galerias/{empresaId:int}/foto | PreAuthOrAccessToken | acceso-libre
 GET /api/auth/profile | AccessToken | acceso-libre
 GET /api/auth/verify | AccessToken | acceso-libre
+GET /api/caja/cierres | AccessToken | modulo(38)
 GET /api/cobranzas/anulados | AccessToken | modulo(30,34,36)
 GET /api/cobranzas/cuotas | AccessToken | modulo(30)
 GET /api/cobranzas/deudas-pendientes | AccessToken | modulo(30)
@@ -161,6 +162,7 @@ POST /api/auth/latido | AccessToken | acceso-libre
 POST /api/auth/login | anonimo | acceso-libre
 POST /api/auth/salir | AccessToken | acceso-libre
 POST /api/auth/select-empresa | PreAuthOrAccessToken | acceso-libre
+POST /api/caja/cierres/hoy | AccessToken | modulo(38) | solo-administracion
 POST /api/cobranzas | AccessToken | modulo(30)
 POST /api/cobranzas/control | AccessToken | modulo(36)
 POST /api/conceptos-egreso | AccessToken | modulo(14)
