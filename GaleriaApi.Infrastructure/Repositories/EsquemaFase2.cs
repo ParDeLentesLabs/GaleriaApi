@@ -440,6 +440,12 @@ internal static class EsquemaFase2
                   FROM dbo.Empresa e
                   JOIN sin_orden s ON s.EmpresaId = e.EmpresaId;';
         """,
+        // Migración 046 (S-32): versión de cada ficha que se edita en pantalla. SQL Server la cambia sola en cada UPDATE; al
+        // guardar, si ya no es la que se leyó, otra persona la cambió y no se pisa (409 FICHA_CAMBIADA).
+        ColumnaNueva("Padron", "RowVersion", "rowversion"),
+        ColumnaNueva("Inquilino", "RowVersion", "rowversion"),
+        ColumnaNueva("Tienda", "RowVersion", "rowversion"),
+        ColumnaNueva("Piso", "RowVersion", "rowversion"),
     ];
 
     /// <summary>

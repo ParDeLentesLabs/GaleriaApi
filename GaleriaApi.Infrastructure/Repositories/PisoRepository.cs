@@ -25,7 +25,8 @@ public sealed class PisoRepository : BaseRepository, IPisoRepository
                 Estado,
                 EmpresaId,
                 FechaCreacion,
-                FechaModificacion
+                FechaModificacion,
+                CONVERT(bigint, RowVersion) AS Version
             FROM dbo.Piso
             WHERE EmpresaId = @EmpresaId
             ORDER BY Numero DESC;
@@ -61,7 +62,8 @@ public sealed class PisoRepository : BaseRepository, IPisoRepository
                 Estado,
                 EmpresaId,
                 FechaCreacion,
-                FechaModificacion
+                FechaModificacion,
+                CONVERT(bigint, RowVersion) AS Version
             FROM dbo.Piso
             WHERE PisoId = @PisoId;
             """;
@@ -120,7 +122,8 @@ public sealed class PisoRepository : BaseRepository, IPisoRepository
                 Estado = @Estado,
                 FechaModificacion = SYSUTCDATETIME()
             WHERE PisoId = @PisoId
-              AND EmpresaId = @EmpresaId;
+              AND EmpresaId = @EmpresaId
+              AND (@Version IS NULL OR CONVERT(bigint, RowVersion) = @Version);
             """;
 
         await using var connection = CreateConnection();
@@ -135,8 +138,15 @@ public sealed class PisoRepository : BaseRepository, IPisoRepository
         command.Parameters.AddWithValue("@Estado", piso.Estado);
         command.Parameters.AddWithValue("@EmpresaId", piso.EmpresaId);
         command.Parameters.AddWithValue("@PisoId", piso.PisoId);
+        command.Parameters.AddWithValue("@Version", (object?)piso.Version ?? DBNull.Value);
 
         var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        if (rows == 0)
+        {
+            // S-32: ¿no existe, o la cambió otra persona?
+            await ControlDeVersion.ComprobarAsync(
+                connection, null, "Piso", "PisoId", piso.PisoId, piso.EmpresaId, piso.Version, "este piso", cancellationToken);
+        }
         return rows > 0;
     }
 
@@ -323,7 +333,8 @@ public sealed class PisoRepository : BaseRepository, IPisoRepository
             Estado = reader.GetBoolean(reader.GetOrdinal("Estado")),
             EmpresaId = reader.GetInt32(reader.GetOrdinal("EmpresaId")),
             FechaCreacion = reader.GetDateTime(reader.GetOrdinal("FechaCreacion")),
-            FechaModificacion = reader.IsDBNull(reader.GetOrdinal("FechaModificacion")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaModificacion"))
+            FechaModificacion = reader.IsDBNull(reader.GetOrdinal("FechaModificacion")) ? null : reader.GetDateTime(reader.GetOrdinal("FechaModificacion")),
+            Version = ControlDeVersion.Leer(reader)
         };
     }
 }

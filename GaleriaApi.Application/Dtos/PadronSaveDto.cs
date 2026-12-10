@@ -58,4 +58,7 @@ public sealed class PadronSaveDto
     public string? Upe { get; init; }
     public int? TiendaId { get; init; }
     public int? InquilinoId { get; init; }
+
+    /// <summary>La versión que trajo la ficha al abrirla (S-32). Sin ella se guarda como antes.</summary>
+    public long? Version { get; init; }
 }

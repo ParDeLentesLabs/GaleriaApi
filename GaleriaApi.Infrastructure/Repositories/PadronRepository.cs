@@ -25,6 +25,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         var sql = $"""
             SELECT
                 p.PadronId,
+                (SELECT CONVERT(bigint, pv.RowVersion) FROM dbo.Padron pv WHERE pv.PadronId = p.PadronId) AS Version, -- S-32: la vista PadronActivo no la trae
                 p.EmpresaId,
                 p.Puesto,
                 p.Reg,
@@ -148,6 +149,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             ;WITH Ranked AS (
                 SELECT
                     p.PadronId,
+                    (SELECT CONVERT(bigint, pv.RowVersion) FROM dbo.Padron pv WHERE pv.PadronId = p.PadronId) AS Version, -- S-32: la vista PadronActivo no la trae
                     p.EmpresaId,
                     p.Puesto,
                     p.Reg,
@@ -188,6 +190,7 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             )
             SELECT
                 PadronId,
+                Version,
                 EmpresaId,
                 Puesto,
                 Reg,
@@ -806,6 +809,10 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
         await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
         try
         {
+            // S-32: si otra persona lo cambió desde que se abrió la ficha, no se pisa.
+            await ControlDeVersion.ComprobarAsync(
+                connection, tx, "Padron", "PadronId", padronId, empresaId, model.Version, "este contrato", cancellationToken);
+
             var puesto = (model.Puesto ?? string.Empty).Trim();
             var pedida = (model.Situacion ?? string.Empty).Trim().ToUpperInvariant();
             var situacion = model.Situacion;
@@ -2369,7 +2376,8 @@ public sealed class PadronRepository : BaseRepository, IPadronRepository
             Upe = reader.IsDBNull(reader.GetOrdinal("Upe")) ? null : reader.GetString(reader.GetOrdinal("Upe")),
             TiendaId = reader.IsDBNull(reader.GetOrdinal("TiendaId")) ? null : reader.GetInt32(reader.GetOrdinal("TiendaId")),
             InquilinoId = reader.IsDBNull(reader.GetOrdinal("InquilinoId")) ? null : reader.GetInt32(reader.GetOrdinal("InquilinoId")),
-            Activo = ParseActivo(reader)
+            Activo = ParseActivo(reader),
+            Version = ControlDeVersion.Leer(reader),
         };
     }
 

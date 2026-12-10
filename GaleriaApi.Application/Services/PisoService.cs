@@ -86,6 +86,8 @@ public sealed class PisoService : IPisoService
         actual.EsSotano = request.Numero < 0;
         actual.TipoSotanoId = null;
         actual.Estado = request.Activo;
+        // S-32: se compara con la versión que tenía la ficha al abrirla, no con la recién leída.
+        actual.Version = request.Version;
 
         var updated = await _pisoRepository.ActualizarAsync(actual, cancellationToken);
         if (!updated)
@@ -148,7 +150,8 @@ public sealed class PisoService : IPisoService
             TipoSotanoId = piso.TipoSotanoId,
             EmpresaId = piso.EmpresaId,
             FechaCreacion = piso.FechaCreacion,
-            FechaModificacion = piso.FechaModificacion
+            FechaModificacion = piso.FechaModificacion,
+            Version = piso.Version
         };
     }
 }

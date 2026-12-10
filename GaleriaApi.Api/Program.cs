@@ -184,6 +184,16 @@ app.UseExceptionHandler(errorApp =>
         // Codigo corto que ve el usuario y que permite ubicar el error en el log.
         var referencia = context.TraceIdentifier;
 
+        // S-32: otra persona cambió la ficha mientras se editaba. No es una falla: 409 con su código para que la pantalla recargue.
+        if (ex is GaleriaApi.Domain.Services.FichaCambiadaException cambiada)
+        {
+            logger.LogInformation("[FICHA_CAMBIADA] {Method} {Path}", context.Request.Method, context.Request.Path);
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsJsonAsync(new { message = cambiada.Message, codigo = GaleriaApi.Domain.Services.FichaCambiadaException.Codigo });
+            return;
+        }
+
         // Las validaciones de los servicios lanzan ArgumentException con el motivo para el usuario: si un controlador no
         // la atrapa, es un 400 y no un 500 (B-07 del CODIGO 123). Las subclases (ArgumentNullException,
         // ArgumentOutOfRangeException) y las que lanzan .NET o las librerias (por ejemplo System.Xml) siguen siendo 500
