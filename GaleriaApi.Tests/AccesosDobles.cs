@@ -64,7 +64,12 @@ internal sealed class SesionesEnMemoria : ISesionUsuarioRepository
 
     // Se devuelve una copia: la base no comparte objetos con la caché.
     public Task<SesionUsuario?> ObtenerAsync(Guid sesionId)
-        => Task.FromResult(Sesiones.TryGetValue(sesionId, out var s) ? Copiar(s) : null);
+        => SinBase
+            ? throw new InvalidOperationException("La base no responde (prueba).")
+            : Task.FromResult(Sesiones.TryGetValue(sesionId, out var s) ? Copiar(s) : null);
+
+    /// <summary>Simula la base caída: leer una sesión falla.</summary>
+    public bool SinBase { get; set; }
 
     public Task TocarAsync(Guid sesionId, DateTime ahoraUtc)
     {

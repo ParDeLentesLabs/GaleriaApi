@@ -32,8 +32,10 @@ public sealed class EstadoUsuarioFilter(
         }
         catch (Exception ex)
         {
-            // Sin base no hay pedido que funcione igual: no se corta la sesión por un corte momentáneo.
+            // S-34: sin poder comprobarlo no se deja pasar (antes el pedido seguía). Es un 503, no un 401: la sesión no se corta
+            // por un corte momentáneo de la base, y la pantalla muestra la franja de «sin conexión» y reintenta.
             logger.LogWarning(ex, "No se pudo comprobar el estado del usuario {UsuarioId}", usuarioId);
+            context.Result = SesionActivaFilter.NoSePudoComprobar();
             return;
         }
 
