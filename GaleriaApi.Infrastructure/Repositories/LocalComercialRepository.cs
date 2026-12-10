@@ -24,7 +24,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
-                   t.Orden, t.OrdenP, t.CreatedAt
+                   t.Orden, t.OrdenP, t.CreatedAt, CONVERT(bigint, t.RowVersion) AS Version
             FROM dbo.Tienda t
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
@@ -64,7 +64,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
-                   t.Orden, t.OrdenP, t.CreatedAt
+                   t.Orden, t.OrdenP, t.CreatedAt, CONVERT(bigint, t.RowVersion) AS Version
             FROM dbo.Tienda t
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
@@ -105,7 +105,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
-                   t.Orden, t.OrdenP, t.CreatedAt
+                   t.Orden, t.OrdenP, t.CreatedAt, CONVERT(bigint, t.RowVersion) AS Version
             FROM dbo.Tienda t
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
@@ -149,7 +149,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                    t.Metraje, t.FechaInicio, t.FechaFin, t.PagoMensual, t.Moneda,
                    COALESCE(pad.Situacion, 'LIBRE') AS Situacion,
                    t.Activo, t.TiendaLibre, t.Upe, t.PartidaElectronica, t.CancelaAl, t.CancelaMa,
-                   t.Orden, t.OrdenP, t.CreatedAt
+                   t.Orden, t.OrdenP, t.CreatedAt, CONVERT(bigint, t.RowVersion) AS Version
             FROM dbo.Tienda t
             LEFT JOIN dbo.Piso pe ON pe.PisoId = t.PisoId
             OUTER APPLY (
@@ -233,7 +233,8 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
                 OrdenP    = ISNULL(@OrdenP,    OrdenP),
                 CancelaAl = ISNULL(@CancelaAl, CancelaAl),
                 CancelaMa = ISNULL(@CancelaMa, CancelaMa)
-            WHERE TiendaId = @TiendaId AND EmpresaId = @EmpresaId;
+            WHERE TiendaId = @TiendaId AND EmpresaId = @EmpresaId
+              AND (@Version IS NULL OR CONVERT(bigint, RowVersion) = @Version);
             """;
 
         await using var connection = new SqlConnection(_connectionString);
@@ -241,7 +242,14 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         await using var command = new SqlCommand(sql, connection);
         AddParameters(command, local);
         command.Parameters.AddWithValue("@TiendaId", tiendaId);
+        command.Parameters.AddWithValue("@Version", (object?)local.Version ?? DBNull.Value);
         var rows = await command.ExecuteNonQueryAsync(cancellationToken);
+        if (rows == 0)
+        {
+            // S-32: ¿no existe, o la cambió otra persona?
+            await ControlDeVersion.ComprobarAsync(
+                connection, null, "Tienda", "TiendaId", tiendaId, empresaId, local.Version, "esta tienda", cancellationToken);
+        }
         return rows > 0;
     }
 
@@ -314,6 +322,7 @@ public sealed class LocalComercialRepository : ILocalComercialRepository
         Orden = r.IsDBNull(r.GetOrdinal("Orden")) ? null : r.GetInt32(r.GetOrdinal("Orden")),
         OrdenP = r.IsDBNull(r.GetOrdinal("OrdenP")) ? null : r.GetString(r.GetOrdinal("OrdenP")),
         CreatedAt = r.GetDateTime(r.GetOrdinal("CreatedAt")),
+        Version = ControlDeVersion.Leer(r),
     };
 
     private static void AddParameters(SqlCommand command, LocalComercial local)

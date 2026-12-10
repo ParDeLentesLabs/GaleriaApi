@@ -40,4 +40,7 @@ public sealed class InquilinoSaveDto
 
     [MaxLength(1000)]
     public string? Observaciones { get; init; }
+
+    /// <summary>La versión que trajo la ficha al abrirla (S-32). Sin ella se guarda como antes.</summary>
+    public long? Version { get; init; }
 }

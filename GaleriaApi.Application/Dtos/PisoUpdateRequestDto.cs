@@ -18,4 +18,7 @@ public sealed class PisoUpdateRequestDto
     public string? Descripcion { get; init; }
 
     public bool Activo { get; init; }
+
+    /// <summary>La versión que trajo la ficha al abrirla (S-32). Sin ella se guarda como antes.</summary>
+    public long? Version { get; init; }
 }

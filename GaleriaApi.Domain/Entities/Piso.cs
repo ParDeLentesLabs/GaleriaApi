@@ -12,4 +12,7 @@ public sealed class Piso
     public int EmpresaId { get; set; }
     public DateTime FechaCreacion { get; set; }
     public DateTime? FechaModificacion { get; set; }
+
+    /// <summary>Versión de la fila al leerla (S-32): se devuelve al guardar para no pisar el cambio de otra persona.</summary>
+    public long? Version { get; set; }
 }

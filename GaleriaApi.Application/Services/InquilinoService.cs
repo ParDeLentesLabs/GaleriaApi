@@ -169,6 +169,7 @@ public sealed class InquilinoService : IInquilinoService
         Observaciones = item.Observaciones,
         FechaCreacion = item.FechaCreacion,
         FechaModificacion = item.FechaModificacion,
+        Version = item.Version,
     };
 
     private static Inquilino MapToEntity(InquilinoSaveDto dto) => new()
@@ -185,5 +186,6 @@ public sealed class InquilinoService : IInquilinoService
         Direccion = dto.Direccion?.Trim(),
         Activo = dto.Activo ?? "S",
         Observaciones = dto.Observaciones?.Trim(),
+        Version = dto.Version,
     };
 }
