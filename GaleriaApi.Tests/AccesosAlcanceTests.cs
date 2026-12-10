@@ -288,19 +288,94 @@ public sealed class AccesosAlcanceTests
     }
 
     [Fact]
-    public async Task UnAdministrador_CambiaLasGaleriasDeLaPersonaSinPerderLasAjenas()
+    public async Task UnAdministrador_CambiaLasGaleriasSoloDeQuienTrabajaSoloEnLasSuyas()
     {
         var e = new Entorno();
-        e.Empresas.Dar(20, 4); // la cobradora de la 3 también tiene la 4 (que el administrador no administra)
 
-        var r = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [], e.Admin);
+        var r = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [3], e.Admin);
+        Assert.True(r.Success);
+
+        var ajena = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [3, 4], e.Admin);
+        Assert.Equal(CodigosApiResponse.SinAlcance, ajena.Codigo);
+        Assert.Equal([3], e.Empresas.UsuarioEmpresas[20].Order());
+    }
+
+    // ── S-29/S-30 (09/12/2026): quien trabaja también en otra galería lo administra el SuperAdmin ──────────────
+
+    [Fact]
+    public async Task UnAdministrador_NoTocaAQuienTambienTrabajaEnOtraGaleria()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4); // la cobradora de la 3 también trabaja en la 4, que el administrador no administra
+
+        var clave = await e.Servicio.RestablecerPasswordAsync(20, null, e.Admin);
+        var rol = await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, e.Admin);
+        var estado = await e.Servicio.ActualizarEstadoUsuarioAsync(20, "Inactivo", e.Admin);
+        var galerias = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [], e.Admin);
+        var quitar = await e.Servicio.RevocarGaleriaDeUsuarioAsync(20, 3, e.Admin);
+
+        foreach (var r in new[] { rol, estado, galerias, quitar })
+        {
+            Assert.Equal(CodigosApiResponse.SinAlcance, r.Codigo);
+            Assert.Equal(ReglasAlcanceGalerias.MensajeOtraGaleria, r.Message);
+        }
+        Assert.Equal(CodigosApiResponse.SinAlcance, clave.Codigo);
+        Assert.Null(clave.Data);
+        Assert.DoesNotContain(20, e.Usuarios.PasswordsCambiadas);
+        Assert.Equal("Activo", e.Usuarios.Users[20].Estado);
+        Assert.Equal([3, 4], e.Empresas.UsuarioEmpresas[20].Order());
+        Assert.DoesNotContain(RolAdmin, e.Roles.RolesDe[20]);
+    }
+
+    [Fact]
+    public async Task ElSuperAdmin_SiAdministraAQuienTrabajaEnVariasGalerias()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4);
+
+        var clave = await e.Servicio.RestablecerPasswordAsync(20, null, e.Super);
+        var estado = await e.Servicio.ActualizarEstadoUsuarioAsync(20, "Inactivo", e.Super);
+
+        Assert.True(clave.Success);
+        Assert.True(estado.Success);
+    }
+
+    [Fact]
+    public async Task UnAdministradorDeVariasGalerias_AdministraAQuienTrabajaDentroDeEllas()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(10, 4); // el administrador tiene la 3 y la 4
+        e.Empresas.Dar(20, 4);
+
+        var r = await e.Servicio.RestablecerPasswordAsync(20, null, e.Admin);
 
         Assert.True(r.Success);
-        Assert.Equal([4], e.Empresas.UsuarioEmpresas[20].Order());
-
-        var ajena = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [4], e.Admin);
-        Assert.Equal(CodigosApiResponse.SinAlcance, ajena.Codigo);
     }
+
+    [Fact]
+    public async Task LaLista_MarcaAQuienAdministraElSuperAdmin_YSusGaleriasSeVenSoloLasPropias()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4);
+
+        var lista = await e.Servicio.ListarUsuariosAsync(e.Admin);
+        var galerias = await e.Servicio.ListarGaleriasPorUsuarioAsync(20, e.Admin);
+
+        Assert.True(lista.Data!.Single(u => u.UsuarioId == 20).LaAdministraSuperAdmin);
+        Assert.False(lista.Data!.Single(u => u.UsuarioId == 10).LaAdministraSuperAdmin);
+        Assert.True(galerias.Success);
+        Assert.Equal([3], galerias.Data!.Select(g => g.EmpresaId));
+        Assert.All((await e.Servicio.ListarUsuariosAsync(e.Super)).Data!, u => Assert.False(u.LaAdministraSuperAdmin));
+    }
+
+    [Theory]
+    [InlineData(new[] { 3 }, new[] { 3 }, true)]
+    [InlineData(new[] { 3, 4 }, new[] { 3 }, true)]
+    [InlineData(new[] { 3 }, new[] { 3, 4 }, false)]
+    [InlineData(new[] { 3 }, new[] { 4 }, false)]
+    [InlineData(new[] { 3 }, new int[0], false)]
+    public void LaRegla_TodasLasGaleriasDeLaPersonaDentroDeLasDelAdministrador(int[] admin, int[] persona, bool puede)
+        => Assert.Equal(puede, ReglasAlcanceGalerias.PuedeAdministrar(admin, persona));
 
     [Fact]
     public async Task LosRolesAsignables_NoIncluyenSuperAdminParaUnAdministrador_NiLosArchivados()

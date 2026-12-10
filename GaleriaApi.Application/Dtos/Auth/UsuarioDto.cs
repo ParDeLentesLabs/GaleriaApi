@@ -24,4 +24,10 @@ public sealed class UsuarioDto
     public DateTimeOffset? BloqueadaHasta { get; set; }
 
     public DateTime? UltimoIngresoUtc { get; set; }
+
+    /// <summary>
+    /// Para un administrador de galería: la persona trabaja además en otra galería y solo un SuperAdmin cambia sus
+    /// accesos (S-29/S-30). La ve en la lista, pero no la cambia.
+    /// </summary>
+    public bool LaAdministraSuperAdmin { get; set; }
 }
