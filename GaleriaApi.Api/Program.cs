@@ -25,6 +25,9 @@ builder.Services.AddControllers(options =>
     // duración y con uso en los últimos 30 minutos (S-11 y F-02).
     options.Filters.Add<GaleriaApi.Api.Filters.SesionActivaFilter>();
 
+    // Una pestaña que muestra otra galería que la del token no lee ni graba nada: 409 GALERIA_CAMBIADA (S-31).
+    options.Filters.Add<GaleriaApi.Api.Filters.GaleriaDeLaPestanaFilter>();
+
     // La matriz de modulos manda tambien en la API, no solo en el menu.
     options.Filters.Add<GaleriaApi.Api.Filters.ModuloAutorizacionFilter>();
 
