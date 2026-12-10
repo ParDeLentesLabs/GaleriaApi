@@ -237,6 +237,7 @@ public sealed class AccesosService : IAccesosService
             var ahora = DateTimeOffset.UtcNow;
 
             IEnumerable<Usuario> visibles = usuarios;
+            HashSet<int> conOtraGaleria = [];
             if (!actor.EsSuperAdmin)
             {
                 // Un administrador de galería ve a los usuarios de sus galerías, y a ningún SuperAdmin.
@@ -244,6 +245,11 @@ public sealed class AccesosService : IAccesosService
                 var deSusGalerias = await _control.ListarUsuarioIdsDeGaleriasAsync(galerias);
                 var superAdmins = await _control.ListarIdsSuperAdminAsync();
                 visibles = usuarios.Where(u => deSusGalerias.Contains(u.UsuarioId) && !superAdmins.Contains(u.UsuarioId));
+
+                // Quien además trabaja en una galería ajena lo administra el SuperAdmin (S-29/S-30).
+                var ajenas = (await _empresaRepository.ListarActivasAsync())
+                    .Select(e => e.EmpresaId).Where(id => !galerias.Contains(id)).ToList();
+                if (ajenas.Count > 0) conOtraGaleria = await _control.ListarUsuarioIdsDeGaleriasAsync(ajenas);
             }
 
             var resultado = visibles.Select(usuario =>
@@ -269,6 +275,7 @@ public sealed class AccesosService : IAccesosService
                     Bloqueada = bloqueo.CuentaBloqueada,
                     BloqueadaHasta = ReglasBloqueoIngreso.EstaBloqueadaPorTiempo(bloqueo, ahora) ? bloqueo.BloqueadoHasta : null,
                     UltimoIngresoUtc = info?.UltimoIngresoUtc,
+                    LaAdministraSuperAdmin = conOtraGaleria.Contains(usuario.UsuarioId),
                 };
             }).ToList();
 
@@ -836,7 +843,7 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<List<EmpresaDto>>.ErrorResponse("Usuario no encontrado");
             }
 
-            var alcance = await ValidarAlcanceAsync(actor, usuario, permitirAUnoMismo: true);
+            var alcance = await ValidarAlcanceAsync(actor, usuario, permitirAUnoMismo: true, soloConsulta: true);
             if (alcance is not null) return ApiResponse<List<EmpresaDto>>.SinAlcance(alcance);
 
             List<Empresa> empresas;
@@ -1200,9 +1207,12 @@ public sealed class AccesosService : IAccesosService
 
     /// <summary>
     /// null si <paramref name="actor"/> puede cambiar a ese usuario. Un SuperAdmin puede con todos; un administrador de
-    /// galería solo con los de sus galerías, y nunca con un SuperAdmin ni con él mismo (eso lo hace un SuperAdmin).
+    /// galería solo con quien trabaja únicamente en galerías suyas (S-29/S-30: el rol vale en todas las galerías de la
+    /// persona, así que tocarla es tocarla también en las ajenas), y nunca con un SuperAdmin ni con él mismo (eso lo hace un
+    /// SuperAdmin). Con <paramref name="soloConsulta"/> basta con que comparta una galería: es para ver, no para cambiar.
     /// </summary>
-    private async Task<string?> ValidarAlcanceAsync(ActorAccesos actor, Usuario destino, bool permitirAUnoMismo = false)
+    private async Task<string?> ValidarAlcanceAsync(
+        ActorAccesos actor, Usuario destino, bool permitirAUnoMismo = false, bool soloConsulta = false)
     {
         if (actor.EsSuperAdmin) return null;
         if (actor.UsuarioId is null) return "No se pudo saber quién hace el cambio.";
@@ -1213,10 +1223,13 @@ public sealed class AccesosService : IAccesosService
         }
 
         var propias = (await GaleriasDelActorAsync(actor)).ToHashSet();
-        var delDestino = await _empresaRepository.ListarPorUsuarioAsync(destino.UsuarioId);
-        return delDestino.Any(e => propias.Contains(e.EmpresaId))
-            ? null
-            : "Ese usuario no pertenece a ninguna de sus galerías.";
+        var delDestino = (await _empresaRepository.ListarPorUsuarioAsync(destino.UsuarioId)).Select(e => e.EmpresaId).ToList();
+        if (soloConsulta)
+        {
+            return delDestino.Any(propias.Contains) ? null : ReglasAlcanceGalerias.MensajeSinGaleriaPropia;
+        }
+
+        return ReglasAlcanceGalerias.Motivo(propias, delDestino);
     }
 
     // La lista va como arreglo en appsettings.json o, en el servidor, en una sola variable de entorno
