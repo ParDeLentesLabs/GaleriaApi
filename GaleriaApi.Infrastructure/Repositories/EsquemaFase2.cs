@@ -446,6 +446,14 @@ internal static class EsquemaFase2
         ColumnaNueva("Inquilino", "RowVersion", "rowversion"),
         ColumnaNueva("Tienda", "RowVersion", "rowversion"),
         ColumnaNueva("Piso", "RowVersion", "rowversion"),
+        // Migración 047 (S-30): el rol es de la persona en UNA galería. NULL = vale en todas sus galerías (así quedaron los
+        // roles de antes y el de SuperAdmin); con galería, solo en esa. El token toma los roles de la galería elegida.
+        ColumnaNueva("UsuarioRoles", "EmpresaId", "int NULL"),
+        """
+        IF COL_LENGTH('dbo.UsuarioRoles', 'EmpresaId') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_UsuarioRoles_Usuario_Empresa' AND object_id = OBJECT_ID('dbo.UsuarioRoles'))
+            EXEC sp_executesql N'CREATE INDEX IX_UsuarioRoles_Usuario_Empresa ON dbo.UsuarioRoles (UsuarioId, EmpresaId) INCLUDE (RolId);';
+        """,
     ];
 
     /// <summary>

@@ -465,16 +465,25 @@ public sealed class AuthService : IAuthService
                 return new LoginResponseDto { Success = false };
             }
 
-            var roles = await _rolRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+            // S-30: el rol es de la persona en cada galería. El token lleva los roles, los módulos y la marca de solo
+            // lectura de la galería elegida, no los de todas.
+            var roles = await _rolRepository.ListarPorUsuarioEnGaleriaAsync(usuario.UsuarioId, empresa.EmpresaId);
             var rolesNombres = roles.Select(x => x.Name).ToList();
+            if (rolesNombres.Count == 0)
+            {
+                await AuditarIngresoAsync("GALERIA", usuario.UsuarioId, usuario.Email, contexto.Ip, $"sin rol en la galería {empresa.EmpresaId}");
+                return Rechazo(
+                    "No tiene un rol en esta galería. Pida al administrador que se lo asigne o elija otra galería.",
+                    "SIN_ROL_EN_GALERIA");
+            }
 
             // Solo lectura si TODOS sus roles lo son: basta un rol que escriba para
             // que pueda escribir. Al SuperAdmin nunca se le aplica.
-            var soloLectura = await _rolRepository.EsSoloLecturaAsync(usuario.UsuarioId);
+            var soloLectura = await _rolRepository.EsSoloLecturaEnGaleriaAsync(usuario.UsuarioId, empresa.EmpresaId);
 
             // Los modulos del usuario viajan en el token para no consultarlos en cada
             // peticion. Un cambio en la matriz cierra las sesiones de quienes lo tienen: vuelven a ingresar.
-            var modulos = await _moduloRepository.ListarPorUsuarioAsync(usuario.UsuarioId);
+            var modulos = await _moduloRepository.ListarPorUsuarioEnGaleriaAsync(usuario.UsuarioId, empresa.EmpresaId);
             var moduloIds = modulos.Select(x => x.ModuloId).Distinct().ToList();
 
             // La sesión. Con el token de ingreso (pre_auth) nace una nueva con su límite de duración. Con un token de acceso
@@ -556,8 +565,10 @@ public sealed class AuthService : IAuthService
                 return ApiResponse<UsuarioDto>.ErrorResponse("Su usuario no está activo. Pida a la administración que lo revise.");
             }
 
-            var roles = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
-            var modulos = await _moduloRepository.ListarPorUsuarioAsync(usuarioId);
+            // S-30: los roles y el menú de la galería en la que está trabajando.
+            var empresaDeLosRoles = empresaIdSeleccionada ?? usuario.EmpresaId;
+            var roles = await _rolRepository.ListarPorUsuarioEnGaleriaAsync(usuarioId, empresaDeLosRoles);
+            var modulos = await _moduloRepository.ListarPorUsuarioEnGaleriaAsync(usuarioId, empresaDeLosRoles);
             var menuItems = ConstruirMenuJerarquico(modulos);
 
             Empresa? empresa = null;

@@ -232,7 +232,18 @@ public sealed class AccesosService : IAccesosService
 
             // Una sola consulta con todos los pares usuario-rol: antes se preguntaba
             // usuario por usuario y la pantalla tardaba segundos en abrir.
+            // S-30: el rol es por galería. Se muestra el que la persona tiene en la galería en la que se está trabajando; a
+            // quien no trabaja en ella (lo ve el SuperAdmin), el de sus galerías.
             var rolesPorUsuario = await _rolRepository.ListarRolesDeTodosAsync();
+            if (actor.EmpresaId is int galeriaActual)
+            {
+                var enEsta = await _rolRepository.ListarRolesDeTodosEnGaleriaAsync(galeriaActual);
+                var deEsta = await _control.ListarUsuarioIdsDeGaleriasAsync([galeriaActual]);
+                foreach (var id in deEsta)
+                {
+                    rolesPorUsuario[id] = enEsta.TryGetValue(id, out var propios) ? propios : [];
+                }
+            }
             var seguridad = await _bloqueos.ListarAsync();
             var ahora = DateTimeOffset.UtcNow;
 
@@ -406,11 +417,19 @@ public sealed class AccesosService : IAccesosService
                     "Activo");
             }
 
-            await _rolRepository.AsignarRolAUsuarioAsync(usuarioId, request.RolId);
-
-            if (!isSuperAdminRole)
+            if (isSuperAdminRole)
+            {
+                await _rolRepository.AsignarRolEnGaleriaAsync(usuarioId, request.RolId, null);
+            }
+            else
             {
                 await _empresaRepository.ReemplazarEmpresasDeUsuarioAsync(usuarioId, empresaIds);
+
+                // S-30: el rol se da en cada una de las galerías elegidas; después se le puede cambiar en una sola.
+                foreach (var empresaId in empresaIds)
+                {
+                    await _rolRepository.AsignarRolEnGaleriaAsync(usuarioId, request.RolId, empresaId);
+                }
             }
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
@@ -478,10 +497,20 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Rol no encontrado");
             }
 
-            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            // S-30: el rol es de la persona en una galería. Un administrador puede cambiárselo en la suya aunque esa persona
+            // trabaje también en otras: allá conserva el que tiene.
+            var alcance = await ValidarAlcanceAsync(actor, usuario, soloConsulta: true);
             if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
 
             var esRolSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
+            int? galeria = null;
+            if (!esRolSuperAdmin)
+            {
+                var (enGaleria, sinAlcance, error) = await GaleriaDelCambioDeRolAsync(actor, usuario);
+                if (sinAlcance is not null) return ApiResponse<string>.SinAlcance(sinAlcance);
+                if (error is not null) return ApiResponse<string>.ErrorResponse(error);
+                galeria = enGaleria;
+            }
 
             if (usuario.IsProtectedSystemUser && !esRolSuperAdmin)
             {
@@ -503,14 +532,14 @@ public sealed class AccesosService : IAccesosService
                 if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
             }
 
-            await _rolRepository.AsignarRolAUsuarioAsync(usuarioId, rolId);
+            await _rolRepository.AsignarRolEnGaleriaAsync(usuarioId, rolId, galeria);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
                 actor.UsuarioId,
                 "ACCESOS.USUARIO.ROL.ASIGNAR",
                 "Usuario",
                 usuarioId.ToString(),
-                $"RolId={rolId}");
+                galeria is null ? $"RolId={rolId}; en todas sus galerías" : $"RolId={rolId}; EmpresaId={galeria}");
 
             // Los roles viajan en el token: vuelve a ingresar para recibir los nuevos permisos.
             await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
@@ -544,17 +573,27 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("Rol no encontrado");
             }
 
-            var alcance = await ValidarAlcanceAsync(actor, usuario);
+            var alcance = await ValidarAlcanceAsync(actor, usuario, soloConsulta: true);
             if (alcance is not null) return ApiResponse<string>.SinAlcance(alcance);
 
-            var rolesActuales = await _rolRepository.ListarPorUsuarioAsync(usuarioId);
+            var esSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
+
+            // S-30: se quita en la galería en la que se trabaja; en las demás galerías de la persona lo conserva.
+            int? galeria = null;
+            if (!esSuperAdmin)
+            {
+                var (enGaleria, sinAlcance, error) = await GaleriaDelCambioDeRolAsync(actor, usuario);
+                if (sinAlcance is not null) return ApiResponse<string>.SinAlcance(sinAlcance);
+                if (error is not null) return ApiResponse<string>.ErrorResponse(error);
+                galeria = enGaleria;
+            }
+
+            var rolesActuales = await _rolRepository.ListarPorUsuarioEnGaleriaAsync(usuarioId, galeria);
             var roleExists = rolesActuales.Any(r => r.RoleId == rolId);
             if (!roleExists)
             {
                 return ApiResponse<string>.ErrorResponse("El usuario no tiene asignado ese rol");
             }
-
-            var esSuperAdmin = ReglasSuperAdmin.EsElRolSuperAdmin(rol.Name);
             if (usuario.IsProtectedSystemUser && esSuperAdmin)
             {
                 return ApiResponse<string>.ErrorResponse("No se puede revocar rol SuperAdmin a un usuario protegido");
@@ -571,7 +610,18 @@ public sealed class AccesosService : IAccesosService
                 if (motivo is not null) return ApiResponse<string>.ErrorResponse(motivo);
             }
 
-            var ok = await _rolRepository.RevocarRolDeUsuarioAsync(usuarioId, rolId);
+            bool ok;
+            if (galeria is int enGaleriaActual)
+            {
+                var otras = (await _empresaRepository.ListarPorUsuarioAsync(usuarioId))
+                    .Select(e => e.EmpresaId).Where(id => id != enGaleriaActual).ToList();
+                ok = await _rolRepository.RevocarRolEnGaleriaAsync(usuarioId, rolId, enGaleriaActual, otras);
+            }
+            else
+            {
+                ok = await _rolRepository.RevocarRolDeUsuarioAsync(usuarioId, rolId);
+            }
+
             if (!ok)
             {
                 return ApiResponse<string>.ErrorResponse("No se pudo revocar el rol");
@@ -582,7 +632,7 @@ public sealed class AccesosService : IAccesosService
                 "ACCESOS.USUARIO.ROL.REVOCAR",
                 "Usuario",
                 usuarioId.ToString(),
-                $"RolId={rolId}");
+                galeria is null ? $"RolId={rolId}; en todas sus galerías" : $"RolId={rolId}; EmpresaId={galeria}");
 
             await _sesiones.CerrarDeUsuariosAsync([usuarioId], MotivosCierreSesion.Permisos, actor.SesionId);
 
@@ -862,7 +912,18 @@ public sealed class AccesosService : IAccesosService
                 empresas = empresas.Where(e => propias.Contains(e.EmpresaId)).ToList();
             }
 
-            return ApiResponse<List<EmpresaDto>>.SuccessResponse(empresas.Select(MapEmpresa).ToList());
+            // S-30: qué rol tiene en cada una.
+            var rolesPorGaleria = await _rolRepository.ListarRolesPorGaleriaAsync(usuarioId);
+            var dtos = empresas.Select(e =>
+            {
+                var dto = MapEmpresa(e);
+                dto.RolesDeLaPersona = rolesPorGaleria
+                    .Where(x => x.EmpresaId is null || x.EmpresaId == e.EmpresaId)
+                    .Select(x => x.Rol).Distinct().OrderBy(x => x).ToList();
+                return dto;
+            }).ToList();
+
+            return ApiResponse<List<EmpresaDto>>.SuccessResponse(dtos);
         }
         catch (Exception ex)
         {
@@ -913,6 +974,7 @@ public sealed class AccesosService : IAccesosService
             }
 
             await _empresaRepository.ReemplazarEmpresasDeUsuarioAsync(usuarioId, ids);
+            await AjustarRolesAGaleriasAsync(usuarioId, actor);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
                 actor.UsuarioId,
@@ -967,6 +1029,8 @@ public sealed class AccesosService : IAccesosService
                 return ApiResponse<string>.ErrorResponse("No se pudo asignar galeria");
             }
 
+            await AjustarRolesAGaleriasAsync(usuarioId, actor);
+
             await _auditoriaSeguridadRepository.RegistrarAsync(
                 actor.UsuarioId,
                 "ACCESOS.USUARIO.GALERIA.ASIGNAR",
@@ -1013,6 +1077,8 @@ public sealed class AccesosService : IAccesosService
             {
                 return ApiResponse<string>.ErrorResponse("No se encontro la asignacion de galeria");
             }
+
+            await AjustarRolesAGaleriasAsync(usuarioId, actor);
 
             await _auditoriaSeguridadRepository.RegistrarAsync(
                 actor.UsuarioId,
@@ -1197,6 +1263,36 @@ public sealed class AccesosService : IAccesosService
     {
         if (actor.UsuarioId is null) return [];
         return (await _empresaRepository.ListarPorUsuarioAsync(actor.UsuarioId.Value)).Select(e => e.EmpresaId).ToList();
+    }
+
+    /// <summary>
+    /// S-30: en qué galería se da o se quita un rol. En la galería en la que trabaja quien hace el cambio, si la persona
+    /// trabaja ahí; si no, en la única galería de la persona que puede administrar. Sin galerías (solo el SuperAdmin llega
+    /// aquí) el rol vale en todas, como antes. Con varias posibles, se pide entrar a la galería del cambio.
+    /// </summary>
+    private async Task<(int? Galeria, string? SinAlcance, string? Error)> GaleriaDelCambioDeRolAsync(ActorAccesos actor, Usuario destino)
+    {
+        var delDestino = (await _empresaRepository.ListarPorUsuarioAsync(destino.UsuarioId)).Select(e => e.EmpresaId).ToList();
+        if (delDestino.Count == 0)
+        {
+            return actor.EsSuperAdmin ? (null, null, null) : (null, ReglasAlcanceGalerias.MensajeSinGaleriaPropia, null);
+        }
+
+        var posibles = actor.EsSuperAdmin
+            ? delDestino
+            : delDestino.Intersect(await GaleriasDelActorAsync(actor)).ToList();
+
+        if (actor.EmpresaId is int actual && posibles.Contains(actual)) return (actual, null, null);
+        if (posibles.Count == 1) return (posibles[0], null, null);
+        if (posibles.Count == 0) return (null, ReglasAlcanceGalerias.MensajeSinGaleriaPropia, null);
+        return (null, null, ReglasAlcanceGalerias.MensajeElegirGaleria);
+    }
+
+    /// <summary>Después de cambiarle las galerías a alguien: sin roles en las que ya no tiene y con rol en las nuevas.</summary>
+    private async Task AjustarRolesAGaleriasAsync(int usuarioId, ActorAccesos actor)
+    {
+        var galerias = (await _empresaRepository.ListarPorUsuarioAsync(usuarioId)).Select(e => e.EmpresaId).ToList();
+        await _rolRepository.AjustarRolesAGaleriasAsync(usuarioId, galerias, actor.EmpresaId);
     }
 
     private async Task<bool> EsSuperAdminAsync(Usuario usuario)

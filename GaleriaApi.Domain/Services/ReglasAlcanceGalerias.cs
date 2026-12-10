@@ -8,6 +8,9 @@ namespace GaleriaApi.Domain.Services;
 /// </summary>
 public static class ReglasAlcanceGalerias
 {
+    public const string MensajeElegirGaleria =
+        "Esa persona trabaja en varias galerías: entre a la galería donde quiere cambiarle el rol y hágalo desde ahí.";
+
     public const string MensajeOtraGaleria =
         "Esa persona también trabaja en otra galería: sus accesos los cambia un SuperAdmin.";
 
