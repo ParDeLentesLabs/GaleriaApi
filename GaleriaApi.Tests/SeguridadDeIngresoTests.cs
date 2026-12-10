@@ -393,6 +393,21 @@ public sealed class SeguridadDeIngresoTests
     }
 
     [Fact]
+    public async Task Filtro_SiNoSePuedeComprobarLaSesion_NoDejaPasar_Responde503()
+    {
+        // S-34: antes el pedido seguía si la base no respondía.
+        var e = new Entorno();
+        e.SesionesBase.SinBase = true;
+        var contexto = Contexto("access", Guid.NewGuid());
+
+        await Filtro(e).OnAuthorizationAsync(contexto);
+
+        var resultado = Assert.IsType<ObjectResult>(contexto.Result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, resultado.StatusCode);
+        Assert.Contains("SESION_NO_VERIFICADA", System.Text.Json.JsonSerializer.Serialize(resultado.Value));
+    }
+
+    [Fact]
     public async Task Filtro_UnTokenDeAccesoSinSesion_Responde401()
     {
         var e = new Entorno();
