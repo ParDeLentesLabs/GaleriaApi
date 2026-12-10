@@ -1311,6 +1311,49 @@ public sealed class AccesosService : IAccesosService
         }
     }
 
+    /// <summary>
+    /// S-33: el administrador de una galería ve qué se hizo con los accesos de su personal (quién y cuándo), aunque lo haya
+    /// hecho un SuperAdmin. Es consulta: basta con que la persona trabaje en una de sus galerías.
+    /// </summary>
+    public async Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarHistorialDeUsuarioAsync(int usuarioId, ActorAccesos actor)
+    {
+        try
+        {
+            var usuario = await _usuarioRepository.ObtenerPorIdAsync(usuarioId);
+            if (usuario is null) return ApiResponse<List<AuditoriaSeguridadDto>>.ErrorResponse("Usuario no encontrado");
+
+            var alcance = await ValidarAlcanceAsync(actor, usuario, permitirAUnoMismo: true, soloConsulta: true);
+            if (alcance is not null) return ApiResponse<List<AuditoriaSeguridadDto>>.SinAlcance(alcance);
+
+            var filas = await _auditoriaSeguridadRepository.ListarDeEntidadAsync("Usuario", usuarioId.ToString(), 200);
+            var nombres = new Dictionary<int, string>();
+            foreach (var id in filas.Where(f => f.actorUsuarioId.HasValue).Select(f => f.actorUsuarioId!.Value).Distinct())
+            {
+                var actorUsuario = await _usuarioRepository.ObtenerPorIdAsync(id);
+                if (actorUsuario is not null)
+                    nombres[id] = $"{actorUsuario.Nombre} {actorUsuario.Apellido}".Trim() + $" ({actorUsuario.Email})";
+            }
+
+            var data = filas.Select(x => new AuditoriaSeguridadDto
+            {
+                AuditoriaSeguridadId = x.id,
+                ActorUsuarioId = x.actorUsuarioId,
+                ActorNombre = x.actorUsuarioId is { } a && nombres.TryGetValue(a, out var n) ? n : null,
+                Accion = x.accion,
+                Entidad = x.entidad,
+                EntidadId = x.entidadId,
+                Detalle = x.detalle,
+                FechaUtc = x.fechaUtc,
+            }).ToList();
+            return ApiResponse<List<AuditoriaSeguridadDto>>.SuccessResponse(data);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listando el historial de accesos de {UsuarioId}", usuarioId);
+            return ApiResponse<List<AuditoriaSeguridadDto>>.ErrorResponse("Error listando el historial", [ErrorInesperado]);
+        }
+    }
+
     public async Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarAuditoriaAsync(
         int? actorUsuarioId = null,
         string? accion = null,

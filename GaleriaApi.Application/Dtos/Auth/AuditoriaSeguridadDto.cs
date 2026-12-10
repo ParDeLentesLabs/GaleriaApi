@@ -9,4 +9,7 @@ public sealed class AuditoriaSeguridadDto
     public string? EntidadId { get; set; }
     public string? Detalle { get; set; }
     public DateTime FechaUtc { get; set; }
+
+    /// <summary>Quién hizo el cambio (nombre y correo), para el historial de una persona (S-33).</summary>
+    public string? ActorNombre { get; set; }
 }

@@ -35,6 +35,7 @@ GET /api/accesos/roles/{rolId:int}/modulos | GestionAccesos | solo-superadmin
 GET /api/accesos/sesiones | GestionAccesos | solo-superadmin
 GET /api/accesos/usuarios | GestionUsuarios | acceso-libre
 GET /api/accesos/usuarios/{usuarioId:int}/galerias | GestionUsuarios | acceso-libre
+GET /api/accesos/usuarios/{usuarioId:int}/historial | GestionUsuarios | acceso-libre
 GET /api/arbitrios/calculo | AccessToken | modulo(28)
 GET /api/arbitrios/factor/historial | AccessToken | modulo(28)
 GET /api/arbitrios/generaciones | AccessToken | modulo(28)
