@@ -368,6 +368,34 @@ public sealed class AccesosAlcanceTests
         Assert.All((await e.Servicio.ListarUsuariosAsync(e.Super)).Data!, u => Assert.False(u.LaAdministraSuperAdmin));
     }
 
+    // ── S-33 (10/12/2026): el administrador de la galería ve el historial de accesos de su personal ─────────────────
+
+    [Fact]
+    public async Task ElHistorialDeUnaPersona_LoVeElAdministradorDeSuGaleria_ConQuienLoHizo()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4); // también trabaja en la 4: el SuperAdmin le cambia la clave
+        await e.Servicio.RestablecerPasswordAsync(20, null, e.Super);
+
+        var historial = await e.Servicio.ListarHistorialDeUsuarioAsync(20, e.Admin);
+
+        Assert.True(historial.Success);
+        var fila = Assert.Single(historial.Data!);
+        Assert.Equal("ACCESOS.USUARIO.PASSWORD.RESTABLECER", fila.Accion);
+        Assert.Equal(1, fila.ActorUsuarioId);
+        Assert.Contains("super@galeria.test", fila.ActorNombre);
+    }
+
+    [Fact]
+    public async Task ElHistorialDeAlguienDeOtraGaleria_NoLoVeElAdministrador()
+    {
+        var e = new Entorno();
+
+        var ajeno = await e.Servicio.ListarHistorialDeUsuarioAsync(30, e.Admin);
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, ajeno.Codigo);
+    }
+
     [Theory]
     [InlineData(new[] { 3 }, new[] { 3 }, true)]
     [InlineData(new[] { 3, 4 }, new[] { 3 }, true)]

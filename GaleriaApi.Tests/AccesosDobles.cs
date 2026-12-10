@@ -346,6 +346,14 @@ internal sealed class AuditoriaEnMemoria : IAuditoriaSeguridadRepository
     public Task<List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>>
         ListarAsync(int? actorUsuarioId = null, string? accion = null, DateTime? desdeUtc = null, DateTime? hastaUtc = null, int take = 100)
         => Task.FromResult(new List<(long, int?, string, string, string?, string?, DateTime)>());
+
+    public Task<List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>>
+        ListarDeEntidadAsync(string entidad, string entidadId, int take = 100)
+        => Task.FromResult(Filas
+            .Where(f => f.EntidadId == entidadId)
+            .Select((f, i) => ((long)i + 1, f.Actor, f.Accion, entidad, f.EntidadId, f.Detalle, DateTime.UtcNow))
+            .Reverse()
+            .ToList());
 }
 
 /// <summary>La clave correcta es una sola; cuenta cuántas veces se verificó una clave.</summary>
