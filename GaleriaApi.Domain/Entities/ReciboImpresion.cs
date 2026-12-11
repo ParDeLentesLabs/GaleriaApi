@@ -34,4 +34,13 @@ public sealed class ReciboImpresion
     public DateTime? LecturaHasta { get; set; }
     /// <summary>Cuándo se aplicó a las cuotas (hora de Lima): marca hasta dónde llega el historial del recibo.</summary>
     public DateTime? FechaPago { get; set; }
+    /// <summary>Nota del recibo (P-03).</summary>
+    public string? Nota { get; set; }
+    /// <summary>Lo que el contrato quedó debiendo en ese concepto después del cobro; null en recibos de antes del 10/12/2026.</summary>
+    public decimal? SaldoQueda { get; set; }
+    /// <summary>Lo que pagó, cuota por cuota (P-03).</summary>
+    public List<ReciboImpresionLinea> Detalle { get; } = [];
 }
+
+/// <summary>Una cuota que pagó el recibo: su mes, su concepto y lo que se le aplicó.</summary>
+public sealed record ReciboImpresionLinea(int? Mes, int? Anno, string Concepto, decimal Monto);
