@@ -101,10 +101,13 @@ public sealed class ReportesController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<AcumuladoConceptoDto>>> AcumuladoEgresosConceptos(
         [FromQuery] int anio,
         [FromQuery] string? grupo = null,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct));
+        try { return Ok(await _service.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     /// <summary>Vencimientos mensuales de alquiler («ALQUILERES» de FoxPro).</summary>
@@ -156,10 +159,13 @@ public sealed class ReportesController : ControllerBase
     [HttpGet("acumulado-ingresos")]
     public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoIngresos(
         [FromQuery] int? anio,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct));
+        try { return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     /// <summary>
@@ -190,10 +196,13 @@ public sealed class ReportesController : ControllerBase
     [HttpGet("acumulado-egresos")]
     public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoEgresos(
         [FromQuery] int? anio,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoEgresosAsync(empresaId, anio, ct));
+        try { return Ok(await _service.ObtenerAcumuladoEgresosAsync(empresaId, anio, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     private bool TryGetEmpresaId(out int empresaId)
