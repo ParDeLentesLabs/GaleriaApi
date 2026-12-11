@@ -71,8 +71,25 @@ public sealed class ReportesService : IReportesService
     }
 
     public async Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
-        int empresaId, int anio, string? grupo, CancellationToken ct = default)
-        => await _repo.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct);
+        int empresaId, int anio, string? grupo, CancellationToken ct = default, string? desde = null, string? hasta = null)
+    {
+        var (d, h) = RangoLibre(desde, hasta);
+        return await _repo.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct, d, h);
+    }
+
+    /// <summary>
+    /// P-10 (AI-1, AE-2): rango libre de los acumulados. Las dos fechas o ninguna (entonces manda el año); hasta 5 años.
+    /// </summary>
+    private static (DateTime? Desde, DateTime? Hasta) RangoLibre(string? desde, string? hasta)
+    {
+        var d = ParseFecha(desde);
+        var h = ParseFecha(hasta);
+        if (d is null && h is null) return (null, null);
+        if (d is null || h is null) throw new ArgumentException("Indique las dos fechas del rango, o ninguna para ver el año.");
+        if (d > h) throw new ArgumentException("La fecha inicial es posterior a la final.");
+        if ((h.Value - d.Value).TotalDays > 366 * 5) throw new ArgumentException("El rango puede abarcar hasta 5 años.");
+        return (d, h);
+    }
 
     public async Task<IReadOnlyList<VencimientoAlquilerDto>> ObtenerVencimientosAlquilerAsync(
         int empresaId, int dias, bool incluirPagados, CancellationToken ct = default)
@@ -103,8 +120,11 @@ public sealed class ReportesService : IReportesService
     }
 
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
-        int empresaId, int? anio, CancellationToken ct = default)
-        => await _repo.ObtenerAcumuladoIngresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
+        int empresaId, int? anio, CancellationToken ct = default, string? desde = null, string? hasta = null)
+    {
+        var (d, h) = RangoLibre(desde, hasta);
+        return await _repo.ObtenerAcumuladoIngresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct, d, h);
+    }
 
     public async Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
         int empresaId, int? anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default)
@@ -118,8 +138,11 @@ public sealed class ReportesService : IReportesService
     }
 
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
-        int empresaId, int? anio, CancellationToken ct = default)
-        => await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
+        int empresaId, int? anio, CancellationToken ct = default, string? desde = null, string? hasta = null)
+    {
+        var (d, h) = RangoLibre(desde, hasta);
+        return await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct, d, h);
+    }
 
     private static readonly string[] FormatosFecha = ["yyyy-MM-dd", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.fff", "dd/MM/yyyy"];
 
