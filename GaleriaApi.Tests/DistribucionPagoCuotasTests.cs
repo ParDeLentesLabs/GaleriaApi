@@ -178,16 +178,41 @@ public sealed class DistribucionPagoCuotasTests
     }
 
     [Fact]
-    public void SinAceptarSobrante_ElSaldoJustoYElSobranteSinAsignar_SeAceptan()
+    public void SinAceptarSobrante_ElSaldoJusto_SeAcepta()
     {
-        // El sobrante que no se asigna a ninguna cuota lo confirma la pantalla: no es un error.
         var cuotas = new[] { Cuota(1, 1000m, pagado: 400m) };
 
-        var r = DistribucionPagoCuotas.Distribuir(cuotas, 900m, new[] { new PagoCuotaAsignacion(1, 600m) }, aceptarSobrante: false);
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 600m, new[] { new PagoCuotaAsignacion(1, 600m) }, aceptarSobrante: false);
 
         var aplicacion = Assert.Single(r);
         Assert.Equal(600m, aplicacion.Monto);
         Assert.Equal(0m, aplicacion.SaldoQueda);
+    }
+
+    // P-01 (10/12/2026): con cuotas marcadas, cobrar más de lo repartido entre ellas ya no se graba.
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CobrarMasDeLoRepartidoEntreLasCuotasMarcadas_Falla(bool aceptarSobrante)
+    {
+        var cuotas = new[] { Cuota(1, 1000m, pagado: 400m), Cuota(2, 1000m) };
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            DistribucionPagoCuotas.Distribuir(cuotas, 900m, new[] { new PagoCuotaAsignacion(1, 600m) }, aceptarSobrante));
+
+        Assert.Equal(DistribucionPagoCuotas.MensajeRepartoIncompleto(900m, 600m), ex.Message);
+    }
+
+    [Fact]
+    public void RepartirExactamenteElMontoEntreVariasCuotas_SeAcepta()
+    {
+        var cuotas = new[] { Cuota(1, 1000m), Cuota(2, 1000m) };
+
+        var r = DistribucionPagoCuotas.Distribuir(cuotas, 1500m,
+            new[] { new PagoCuotaAsignacion(1, 1000m), new PagoCuotaAsignacion(2, 500m) }, aceptarSobrante: false);
+
+        Assert.Equal(1500m, r.Sum(x => x.Monto));
     }
 
     [Fact]
