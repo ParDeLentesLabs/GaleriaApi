@@ -18,5 +18,7 @@ public sealed record DeudaPendienteDto(
     decimal Pagado,
     decimal Saldo,
     /// <summary>De qué es la cuota: ALQUILER, MANTENIMIENTO, ENERGIA ELECTRICA…</summary>
-    string Concepto = ""
+    string Concepto = "",
+    /// <summary>CO-9: ya pasó su fecha de vencimiento.</summary>
+    bool Vencida = false
 );
