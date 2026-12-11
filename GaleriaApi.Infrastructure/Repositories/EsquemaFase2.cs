@@ -454,6 +454,10 @@ internal static class EsquemaFase2
            AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_UsuarioRoles_Usuario_Empresa' AND object_id = OBJECT_ID('dbo.UsuarioRoles'))
             EXEC sp_executesql N'CREATE INDEX IX_UsuarioRoles_Usuario_Empresa ON dbo.UsuarioRoles (UsuarioId, EmpresaId) INCLUDE (RolId);';
         """,
+        // Migración 048 (P-03): la nota del recibo de cobro (FoxPro la imprimía; la web la perdía) y lo que el contrato quedó
+        // debiendo en ese concepto después del cobro (FoxPro: CANCELADO si saldo − monto ≤ 0). Los recibos de antes quedan NULL.
+        ColumnaNueva("Movimiento", "Nota", "nvarchar(300) NULL"),
+        ColumnaNueva("Movimiento", "SaldoQueda", "decimal(18,2) NULL"),
     ];
 
     /// <summary>

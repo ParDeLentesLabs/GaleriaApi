@@ -35,4 +35,18 @@ public sealed class ReciboImpresionDto
     public DateTime? LecturaHasta { get; init; }
     /// <summary>Cuándo se aplicó a las cuotas (hora de Lima): el historial impreso llega hasta ahí.</summary>
     public DateTime? FechaPago { get; init; }
+
+    /// <summary>Nota del recibo (P-03).</summary>
+    public string? Nota { get; init; }
+
+    /// <summary>Lo que el contrato quedó debiendo en ese concepto después del cobro (null en recibos anteriores).</summary>
+    public decimal? SaldoQueda { get; init; }
+
+    /// <summary>true si el cobro dejó el concepto sin deuda: el recibo dice CANCELADO, como FoxPro.</summary>
+    public bool? Cancelado { get; init; }
+
+    /// <summary>Lo que pagó, cuota por cuota: mes, concepto e importe.</summary>
+    public IReadOnlyList<ReciboImpresionLineaDto> Detalle { get; init; } = [];
 }
+
+public sealed record ReciboImpresionLineaDto(int? Mes, int? Anno, string Concepto, decimal Monto);
