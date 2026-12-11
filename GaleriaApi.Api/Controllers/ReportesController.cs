@@ -162,6 +162,30 @@ public sealed class ReportesController : ControllerBase
         return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct));
     }
 
+    /// <summary>
+    /// P-06/P-07: «Deuda y cobranza por mes». Lo generado y lo cobrado por mes de la cuota y concepto, y lo que entró a caja
+    /// en el mes por concepto; con tienda, también cuota por cuota con recibos y fecha de cancelación (FoxPro rdeuda).
+    /// </summary>
+    [HttpGet("deuda-cobranza")]
+    [Modulo(4029)]
+    public async Task<ActionResult<DeudaCobranzaAnualDto>> DeudaCobranza(
+        [FromQuery] int? anio,
+        [FromQuery] string? tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string? grupo,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            return Ok(await _service.ObtenerDeudaCobranzaAnualAsync(empresaId, anio, tienda, reg, grupo, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     /// <summary>Acumulado de egresos agrupado por mes y grupo (FoxPro: acumulado.scx).</summary>
     [HttpGet("acumulado-egresos")]
     public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoEgresos(

@@ -44,6 +44,9 @@ public interface IReportesService
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
         int empresaId, int? anio, CancellationToken ct = default);
 
+    Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
+        int empresaId, int? anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default);
+
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
         int empresaId, int? anio, CancellationToken ct = default);
 }
