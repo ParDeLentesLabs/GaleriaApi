@@ -106,6 +106,17 @@ public sealed class ReportesService : IReportesService
         int empresaId, int? anio, CancellationToken ct = default)
         => await _repo.ObtenerAcumuladoIngresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);
 
+    public async Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
+        int empresaId, int? anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default)
+    {
+        var año = anio ?? HoraPeru.Hoy().Year;
+        if (año is < 2000 or > 2100) throw new ArgumentException("Indique un año válido.");
+        var g = grupo?.Trim().ToUpperInvariant();
+        g = g is "ALQUILER" or "MANTENIMIENTO" ? g : null;
+        return await _repo.ObtenerDeudaCobranzaAnualAsync(
+            empresaId, año, string.IsNullOrWhiteSpace(tienda) ? null : tienda.Trim(), reg is > 0 ? reg : null, g, ct);
+    }
+
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
         int empresaId, int? anio, CancellationToken ct = default)
         => await _repo.ObtenerAcumuladoEgresosAsync(empresaId, anio ?? HoraPeru.Hoy().Year, ct);

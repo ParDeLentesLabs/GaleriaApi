@@ -45,6 +45,10 @@ public interface IReportesRepository
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
         int empresaId, int anio, CancellationToken ct = default);
 
+    /// <summary>P-06/P-07: deuda generada y cobrada por mes y concepto; con tienda, también cuota por cuota.</summary>
+    Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
+        int empresaId, int anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default);
+
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
         int empresaId, int anio, CancellationToken ct = default);
 }

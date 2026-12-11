@@ -519,9 +519,7 @@ public sealed class HistorialRepository : BaseRepository, IHistorialRepository
                    ISNULL(LTRIM(RTRIM(m.Concepto)), '')                            AS Concepto,
                    TRY_CAST(m.Mes AS int)                                          AS Mes,
                    m.Anno,
-                   CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = 'ALQUILER'
-                        THEN ISNULL(m.FFinal, ISNULL(m.FechaVen1, m.Fecha))
-                        ELSE ISNULL(m.FechaVen1, m.Fecha) END                      AS Vence,
+                   {SqlVencimiento.FechaVencimientoCuota("m")}                     AS Vence,
                    CAST({SqlMontos.Cuota("m")} AS decimal(18,2))                   AS Importe,
                    CAST(ISNULL(pc.Pagado, 0) AS decimal(18,2))                     AS Pagado,
                    CAST(ISNULL(dc.Descontado, 0) AS decimal(18,2))                 AS Descontado,
