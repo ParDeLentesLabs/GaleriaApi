@@ -185,7 +185,7 @@ public sealed class CobranzaService : ICobranzaService
         return items.Select(d => new DeudaPendienteDto(
             d.MovimientoId, d.Fecha, d.FInicio, d.FFinal,
             d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno,
-            d.Monto, d.Pagado, d.Saldo, d.Concepto
+            d.Monto, d.Pagado, d.Saldo, d.Concepto, d.Vencida
         )).ToList();
     }
 

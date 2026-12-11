@@ -35,6 +35,7 @@ public sealed class ConstantesController : ControllerBase
             return Ok(result);
         }
         catch (InvalidOperationException ex) { return NotFound(new { message = ex.Message }); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpPost]
@@ -43,16 +44,24 @@ public sealed class ConstantesController : ControllerBase
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
         if (string.IsNullOrWhiteSpace(dto.Clave))
             return BadRequest(new { message = "La clave es obligatoria." });
-        var result = await _service.CrearAsync(empresaId, dto, ct);
-        return CreatedAtAction(nameof(Listar), new { }, result);
+        try
+        {
+            var result = await _service.CrearAsync(empresaId, dto, ct);
+            return CreatedAtAction(nameof(Listar), new { }, result);
+        }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Eliminar(int id, CancellationToken ct)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        var ok = await _service.EliminarAsync(id, empresaId, ct);
-        return ok ? NoContent() : NotFound();
+        try
+        {
+            var ok = await _service.EliminarAsync(id, empresaId, ct);
+            return ok ? NoContent() : NotFound();
+        }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     private bool TryGetEmpresaId(out int empresaId)

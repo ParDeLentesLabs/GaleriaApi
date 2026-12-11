@@ -1165,7 +1165,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                            WHERE pc.EmpresaId = m.EmpresaId
                              AND pc.CuotaId   = m.MovimientoId
                              AND pc.Anulado   = 0), 0) AS Pagado,
-                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto
+                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto,
+                   CAST(CASE WHEN {SqlVencimiento.CuotaVencida("m")} THEN 1 ELSE 0 END AS bit) AS Vencida
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND m.Codigo    = @Tienda
@@ -1202,7 +1203,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null),
                 Monto:        r.IsDBNull(9)  ? 0m : r.GetDecimal(9),
                 Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10),
-                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11)
+                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11),
+                Vencida:      !r.IsDBNull(12) && r.GetBoolean(12)
             ));
         }
         return items;
@@ -2512,6 +2514,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                        FInicio, FFinal, Usuario, Estado, FechaCreacion
                 FROM dbo.Movimiento WITH (UPDLOCK, ROWLOCK)
                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo
+                  -- AN-1: un gasto (op E) guarda el número de la factura del proveedor: no se confunde con un recibo.
+                  AND UPPER(LTRIM(RTRIM(ISNULL(Op, '')))) <> 'E'
                 ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
                 """;
 

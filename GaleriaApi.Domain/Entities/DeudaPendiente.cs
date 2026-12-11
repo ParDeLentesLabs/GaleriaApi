@@ -15,7 +15,9 @@ public sealed record DeudaPendiente(
     decimal Pagado = 0m,
     // De qué es la cuota. En mantenimiento conviven mantenimiento, energía y agua
     // del mismo mes, y sin esto las tres se ven iguales en la lista de cobro.
-    string Concepto = ""
+    string Concepto = "",
+    // CO-9: si ya pasó su fecha de vencimiento (la misma regla de Deudores y de la Situación Actual).
+    bool Vencida = false
 )
 {
     /// <summary>Lo que falta cobrar de esta cuota.</summary>
