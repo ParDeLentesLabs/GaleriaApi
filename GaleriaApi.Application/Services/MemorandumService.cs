@@ -353,6 +353,74 @@ public sealed class MemorandumService : IMemorandumService
         };
     }
 
+    /// <summary>Cuántos estados de cuenta arma una impresión en lote como mucho.</summary>
+    public const int TopeEstadosCuenta = 400;
+
+    public async Task<IReadOnlyList<MemorandumCartaDto>> EstadosCuentaAsync(
+        int usuarioId, int empresaId, string? grupo, string? tienda, int? reg, string? piso, bool soloConSaldo,
+        CancellationToken cancellationToken = default)
+    {
+        await ValidarAccesoEmpresaAsync(usuarioId, empresaId);
+        var tipo = string.Equals(grupo?.Trim(), "MANTENIMIENTO", StringComparison.OrdinalIgnoreCase) ? "MANTENIMIENTO" : "ALQUILER";
+        tienda = string.IsNullOrWhiteSpace(tienda) ? null : tienda.Trim();
+        piso = string.IsNullOrWhiteSpace(piso) ? null : piso.Trim();
+
+        IEnumerable<SituacionActual> contratos = tienda is null
+            ? (await _situacionRepository.ListarPorEmpresaAsync(empresaId, cancellationToken))
+                // En lote, los contratos vigentes (como el estado de cuenta en lote de FoxPro, sobre el padrón actual).
+                .Where(s => string.Equals(s.Situacion?.Trim(), "ACTUAL", StringComparison.OrdinalIgnoreCase))
+            : await _situacionRepository.ListarPorTiendaAsync(empresaId, tienda, cancellationToken);
+
+        if (tienda is not null) contratos = contratos.Where(s => string.Equals(s.Tienda?.Trim(), tienda, StringComparison.OrdinalIgnoreCase));
+        if (reg is > 0) contratos = contratos.Where(s => s.Reg == reg);
+        if (piso is not null) contratos = contratos.Where(s => string.Equals(s.Piso?.Trim(), piso, StringComparison.OrdinalIgnoreCase));
+
+        var lista = contratos
+            .GroupBy(s => (Tienda: s.Tienda.Trim(), s.Reg)).Select(g => g.First())
+            .OrderBy(s => s.PisoOrden ?? int.MaxValue).ThenBy(s => s.Piso).ThenBy(s => s.Tienda).ThenBy(s => s.Reg)
+            .ToList();
+        if (lista.Count > TopeEstadosCuenta)
+        {
+            throw new ArgumentException(
+                $"Son {lista.Count} contratos y se imprimen hasta {TopeEstadosCuenta} a la vez: elija un piso o marque «solo los que deben».");
+        }
+
+        var resultado = new List<MemorandumCartaDto>();
+        foreach (var s in lista)
+        {
+            var esMant = tipo == "MANTENIMIENTO";
+            var moneda = esMant ? Monedas.Soles : Monedas.Normalizar(s.Moneda);
+            var linea = new MemorandumLineaDto
+            {
+                Tienda = s.Tienda.Trim(),
+                Reg = s.Reg,
+                Piso = s.Piso,
+                Moneda = moneda,
+                R3 = esMant ? 0m : s.R3,
+                DeudaVencida = esMant ? 0m : (Monedas.EsDolares(moneda) ? s.R3Dolares : s.R3Soles),
+            };
+            var ec = await EstadoCuentaAsync(empresaId, linea, tipo, cancellationToken);
+            if (soloConSaldo && ec.Saldo <= Tolerancia) continue;
+            if (ec.Lineas.Count == 0 && tienda is null) continue;
+
+            resultado.Add(new MemorandumCartaDto
+            {
+                CartaId = $"{s.Tienda.Trim()}|{s.Reg}",
+                Clave = $"{s.Tienda.Trim()}|{s.Reg}",
+                Nombre = s.Nombre,
+                Tiendas = s.Tienda.Trim(),
+                Piso = s.Piso,
+                Dni = s.Dni,
+                Ruc = s.Ruc,
+                RepresentanteLegal = s.RepresentanteLegal,
+                Lineas = [linea],
+                EstadosCuenta = [ec],
+            });
+        }
+
+        return resultado;
+    }
+
     /// <summary>
     /// Estado de cuenta del contrato, como FoxPro (ctas.frx / ctas_mm.frx): todos sus cargos y todos
     /// sus pagos, con el saldo total. Los pagos no se pueden repartir por mes sin inventar, así que

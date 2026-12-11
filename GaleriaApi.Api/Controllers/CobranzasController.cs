@@ -257,6 +257,37 @@ public sealed class CobranzasController : ControllerBase
     }
 
     /// <summary>Estado de cuenta filtrado por DNI (FoxPro: Ver Alquileres / Ver Deudas del Cliente).</summary>
+    /// <summary>
+    /// P-05: estados de cuenta para imprimir (FoxPro ctas.frx), sin emitir memorándum: de una tienda (o un contrato) o
+    /// en lote (contratos vigentes, por piso, solo los que deben).
+    /// </summary>
+    [HttpGet("estados-cuenta")]
+    public async Task<ActionResult<IReadOnlyList<MemorandumCartaDto>>> EstadosCuenta(
+        [FromServices] IMemorandumService memorandumService,
+        [FromQuery] string? grupo,
+        [FromQuery] string? tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string? piso,
+        [FromQuery] bool soloConSaldo,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetContext(out var usuarioId, out var empresaId, out var error))
+            return error;
+
+        try
+        {
+            return Ok(await memorandumService.EstadosCuentaAsync(usuarioId, empresaId, grupo, tienda, reg, piso, soloConSaldo, cancellationToken));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     [HttpGet("estado-cuenta-dni")]
     public async Task<ActionResult<IReadOnlyList<EstadoCuentaLineaDto>>> ObtenerEstadoCuentaPorDni(
         [FromQuery] string dni,
