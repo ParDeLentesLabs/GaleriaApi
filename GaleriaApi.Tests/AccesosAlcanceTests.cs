@@ -693,4 +693,53 @@ public sealed class AccesosAlcanceTests
         Assert.True(deSuper.Success);
         Assert.Equal(MotivosCierreSesion.Administrador, e.SesionesBase.Sesiones[sesion.SesionId].MotivoCierre);
     }
+
+    // Galería compartida por todos (por ejemplo, una de práctica donde cada uno es AdminGaleria): ser administrador ahí no
+    // da alcance sobre la gente de las galerías donde se tiene otro rol.
+    private static Entorno ConGaleriaDePracticaParaTodos()
+    {
+        var e = new Entorno();
+        e.Empresas.Agregar(5);
+        e.Usuarios.Agregar(40, "cajero3@galeria.test");
+        e.Empresas.Dar(40, 3);
+        e.Roles.DarEn(40, RolCobranzas, 3);
+        foreach (var id in new[] { 10, 20, 40 })
+        {
+            e.Empresas.Dar(id, 5);
+            e.Roles.DarEn(id, RolAdmin, 5);
+        }
+
+        return e;
+    }
+
+    [Fact]
+    public async Task QuienSoloEsAdministradorEnLaGaleriaDePractica_NoAdministraALaGenteDeSuOtraGaleria()
+    {
+        var e = ConGaleriaDePracticaParaTodos();
+        var cajeroEnPractica = new ActorAccesos(40, EsSuperAdmin: false, EmpresaId: 5);
+
+        var claveDelAdmin = await e.Servicio.RestablecerPasswordAsync(10, null, cajeroEnPractica);
+        var estadoDelAdmin = await e.Servicio.ActualizarEstadoUsuarioAsync(10, "Inactivo", cajeroEnPractica);
+        var claveDeLaCobradora = await e.Servicio.RestablecerPasswordAsync(20, null, cajeroEnPractica);
+        var darleLa3 = await e.Servicio.AsignarGaleriaAUsuarioAsync(20, 3, cajeroEnPractica);
+
+        Assert.False(claveDelAdmin.Success);
+        Assert.False(estadoDelAdmin.Success);
+        Assert.False(claveDeLaCobradora.Success);
+        Assert.False(darleLa3.Success);
+        Assert.Equal([5], (await e.Servicio.ListarEmpresasActivasAsync(cajeroEnPractica)).Data!.Select(g => g.EmpresaId));
+    }
+
+    [Fact]
+    public async Task ElAdministradorDeSuGaleria_SigueAdministrandoASuGenteAunqueTodosTenganLaDePractica()
+    {
+        var e = ConGaleriaDePracticaParaTodos();
+        var adminEn3 = new ActorAccesos(10, EsSuperAdmin: false, EmpresaId: 3);
+
+        var clave = await e.Servicio.RestablecerPasswordAsync(20, null, adminEn3);
+        var estado = await e.Servicio.ActualizarEstadoUsuarioAsync(40, "Inactivo", adminEn3);
+
+        Assert.True(clave.Success);
+        Assert.True(estado.Success);
+    }
 }
