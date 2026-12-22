@@ -492,6 +492,7 @@ public sealed class PadronService : IPadronService
             Libre = item.Libre,
             TiendaId = item.TiendaId,
             InquilinoId = item.InquilinoId,
+            Version = item.Version,
             CancelaAlquiler = item.CancelaAlquiler,
             CancelaMantenimiento = item.CancelaMantenimiento,
             Upe = item.Upe,
@@ -598,7 +599,8 @@ public sealed class PadronService : IPadronService
             Libre = dto.Libre,
             Upe = dto.Upe,
             TiendaId = tiendaId,
-            InquilinoId = dto.InquilinoId
+            InquilinoId = dto.InquilinoId,
+            Version = dto.Version
         };
     }
 

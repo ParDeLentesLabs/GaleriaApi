@@ -953,9 +953,175 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         return list;
     }
 
-    public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
-        int empresaId, int anio, CancellationToken ct = default)
+    /// <summary>
+    /// P-10 (AI-1, AE-2): un año entero o, si llegan las dos fechas, un rango libre (una quincena o varios años).
+    /// </summary>
+    private static string FiltroAnioORango(string columna, DateTime? desde, DateTime? hasta) =>
+        desde is not null && hasta is not null
+            ? $"{columna} >= @Desde AND {columna} < DATEADD(day, 1, @Hasta)"
+            : $"YEAR({columna}) = @Anio";
+
+    private static void ParametrosRango(SqlCommand cmd, DateTime? desde, DateTime? hasta)
     {
+        if (desde is null || hasta is null) return;
+        cmd.Parameters.Add("@Desde", System.Data.SqlDbType.Date).Value = desde.Value.Date;
+        cmd.Parameters.Add("@Hasta", System.Data.SqlDbType.Date).Value = hasta.Value.Date;
+    }
+
+    public async Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
+        int empresaId, int anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default)
+    {
+        // Las cuotas como las lee Cobranza: movimiento sin serie con mes, no anulado; lo cobrado de PagoCuota y lo rebajado
+        // de DescuentoCuota (sin anulados). La moneda es la de la cuota: soles y dólares nunca se suman.
+        const string filtroCuota = """
+              AND (@Tienda IS NULL OR LTRIM(RTRIM(m.Codigo)) = @Tienda)
+              AND (@Reg IS NULL OR m.Reg = @Reg)
+              AND (@Grupo IS NULL OR UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))) = @Grupo)
+            """;
+        const string concepto = "UPPER(LTRIM(RTRIM(COALESCE(NULLIF(LTRIM(RTRIM(m.Concepto)), ''), m.Grupo, ''))))";
+        const string moneda = "CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(m.Moneda, 'SOLES')))) IN ('DOLARES','ME','DOLAR','USD','US$') THEN 'DOLARES' ELSE 'SOLES' END";
+
+        var sqlCuotas = $"""
+            SELECT m.MovimientoId,
+                   LTRIM(RTRIM(ISNULL(m.Codigo, '')))                         AS Tienda,
+                   m.Reg,
+                   NULLIF(LTRIM(RTRIM(ISNULL(m.Afiliado, ''))), '')           AS Inquilino,
+                   TRY_CAST(m.Mes AS int)                                     AS Mes,
+                   TRY_CAST(m.Anno AS int)                                    AS Anno,
+                   UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, ''))))                   AS Grupo,
+                   {concepto}                                                 AS Concepto,
+                   {moneda}                                                   AS Moneda,
+                   {SqlVencimiento.FechaVencimientoCuota("m")}                AS Vence,
+                   CAST({SqlMontos.Cuota("m")} AS decimal(18,2))              AS Importe,
+                   CAST(ISNULL(pc.Pagado, 0) AS decimal(18,2))                AS Pagado,
+                   CAST(ISNULL(dc.Descontado, 0) AS decimal(18,2))            AS Descontado,
+                   pc.UltimoPago,
+                   (SELECT STRING_AGG(x.Recibo, ', ') FROM (
+                        SELECT DISTINCT LTRIM(RTRIM(p.Recibo)) AS Recibo FROM dbo.PagoCuota p
+                        WHERE p.EmpresaId = m.EmpresaId AND p.CuotaId = m.MovimientoId AND p.Anulado = 0) x) AS Recibos,
+                   CAST(CASE WHEN ISNULL(m.Estado, 0) = 1 THEN 1 ELSE 0 END AS bit) AS Cancelada
+            FROM dbo.Movimiento m
+            OUTER APPLY (
+                SELECT SUM(x.Monto) AS Pagado, MAX(x.Fecha) AS UltimoPago FROM dbo.PagoCuota x
+                WHERE x.EmpresaId = m.EmpresaId AND x.CuotaId = m.MovimientoId AND x.Anulado = 0
+            ) pc
+            OUTER APPLY (
+                SELECT SUM(d.Descuento) AS Descontado FROM dbo.DescuentoCuota d
+                WHERE d.EmpresaId = m.EmpresaId AND d.CuotaId = m.MovimientoId AND d.Anulado = 0
+            ) dc
+            WHERE m.EmpresaId = @EmpresaId AND m.Op = 'I' AND m.Serie IS NULL AND m.Mes IS NOT NULL AND m.FechaAnu IS NULL
+              AND TRY_CAST(m.Anno AS int) = @Anio
+            {filtroCuota}
+            ORDER BY LTRIM(RTRIM(m.Codigo)), m.Reg, TRY_CAST(m.Mes AS int), Grupo, Concepto, m.MovimientoId;
+            """;
+
+        // Lo que entró a caja en cada mes del año por concepto (la fecha del pago, sea de la cuota que sea).
+        var sqlCaja = $"""
+            SELECT MONTH(pc.Fecha)                            AS Mes,
+                   UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, ''))))   AS Grupo,
+                   {concepto}                                 AS Concepto,
+                   {moneda}                                   AS Moneda,
+                   CAST(SUM(pc.Monto) AS decimal(18,2))       AS Monto
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId AND pc.Anulado = 0 AND YEAR(pc.Fecha) = @Anio
+            {filtroCuota}
+            GROUP BY MONTH(pc.Fecha), UPPER(LTRIM(RTRIM(ISNULL(m.Grupo, '')))), {concepto}, {moneda};
+            """;
+
+        void Parametros(SqlParameterCollection p)
+        {
+            p.AddWithValue("@EmpresaId", empresaId);
+            p.AddWithValue("@Anio", anio);
+            p.Add("@Tienda", System.Data.SqlDbType.NVarChar, 20).Value = (object?)tienda ?? DBNull.Value;
+            p.Add("@Reg", System.Data.SqlDbType.Int).Value = (object?)reg ?? DBNull.Value;
+            p.Add("@Grupo", System.Data.SqlDbType.NVarChar, 20).Value = (object?)grupo ?? DBNull.Value;
+        }
+
+        await using var conn = CreateConnection();
+        await conn.OpenAsync(ct);
+
+        var cuotas = new List<DeudaCobranzaCuotaDto>();
+        await using (var cmd = new SqlCommand(sqlCuotas, conn) { CommandTimeout = 90 })
+        {
+            Parametros(cmd.Parameters);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var importe = r.GetDecimal(10);
+                var pagado = r.GetDecimal(11);
+                var descontado = r.GetDecimal(12);
+                var saldo = Math.Max(0m, importe - pagado - descontado);
+                var cancelada = r.GetBoolean(15) || saldo <= 0.005m;
+                cuotas.Add(new DeudaCobranzaCuotaDto
+                {
+                    CuotaId = r.GetInt32(0),
+                    Tienda = r.GetString(1),
+                    Reg = r.IsDBNull(2) ? null : Convert.ToInt32(r.GetValue(2)),
+                    Inquilino = r.IsDBNull(3) ? null : r.GetString(3),
+                    Mes = r.IsDBNull(4) ? 0 : r.GetInt32(4),
+                    Anno = r.IsDBNull(5) ? anio : r.GetInt32(5),
+                    Grupo = r.GetString(6),
+                    Concepto = r.GetString(7),
+                    Moneda = r.GetString(8),
+                    Vence = r.IsDBNull(9) ? null : r.GetDateTime(9),
+                    Importe = importe,
+                    Pagado = pagado,
+                    Descontado = descontado,
+                    Saldo = cancelada ? 0m : saldo,
+                    Recibos = r.IsDBNull(14) ? null : r.GetString(14),
+                    FechaCancelacion = cancelada && !r.IsDBNull(13) ? r.GetDateTime(13) : null,
+                });
+            }
+        }
+
+        var caja = new Dictionary<(int, string, string, string), decimal>();
+        await using (var cmd = new SqlCommand(sqlCaja, conn) { CommandTimeout = 90 })
+        {
+            Parametros(cmd.Parameters);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                caja[(r.GetInt32(0), r.GetString(1), r.GetString(2), r.GetString(3))] = r.GetDecimal(4);
+        }
+
+        var claves = cuotas.Select(c => (c.Mes, c.Grupo, c.Concepto, c.Moneda)).Concat(caja.Keys).Distinct();
+        var meses = claves
+            .Select(k =>
+            {
+                var delMes = cuotas.Where(c => (c.Mes, c.Grupo, c.Concepto, c.Moneda) == k).ToList();
+                return new DeudaCobranzaMesDto
+                {
+                    Mes = k.Item1,
+                    Grupo = k.Item2,
+                    Concepto = k.Item3,
+                    Moneda = k.Item4,
+                    Cuotas = delMes.Count,
+                    Generado = delMes.Sum(c => c.Importe),
+                    Descontado = delMes.Sum(c => c.Descontado),
+                    Cobrado = delMes.Sum(c => c.Pagado),
+                    Saldo = delMes.Sum(c => c.Saldo),
+                    CobradoEnElMes = caja.GetValueOrDefault(k),
+                };
+            })
+            .OrderBy(x => x.Mes).ThenBy(x => x.Grupo).ThenBy(x => x.Concepto).ThenBy(x => x.Moneda)
+            .ToList();
+
+        return new DeudaCobranzaAnualDto
+        {
+            Anio = anio,
+            Tienda = tienda,
+            Reg = reg,
+            Grupo = grupo,
+            Meses = meses,
+            // El detalle cuota por cuota solo para una tienda (para toda la galería serían miles de filas).
+            Cuotas = tienda is null ? [] : cuotas,
+        };
+    }
+
+    public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
+        int empresaId, int anio, CancellationToken ct = default, DateTime? desde = null, DateTime? hasta = null)
+    {
+        var filtroFecha = FiltroAnioORango("m.Fecha", desde, hasta);
         // Solo recibos (Op I con Serie; las cuotas pendientes son cargos, no ingresos) y sin anular, con
         // la regla de la Caja. Los importes salen de la regla única de SqlMontos: el recibo en dólares
         // pagado en soles suma sus soles (antes sumaba sus dólares y el mes no cuadraba con la Caja ni
@@ -974,7 +1140,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
               AND UPPER(LTRIM(RTRIM(m.Op))) = 'I'
               AND m.Serie IS NOT NULL
               AND {SqlMontos.ReciboAnulado("m")} = 0
-              AND YEAR(m.Fecha) = @Anio
+              AND {filtroFecha}
             GROUP BY YEAR(m.Fecha), MONTH(m.Fecha), UPPER(LTRIM(RTRIM(ISNULL(m.Grupo,''))))
             ORDER BY Mes, Grupo;
             """;
@@ -984,6 +1150,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         await using var cmd = new SqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Anio", anio);
+        ParametrosRango(cmd, desde, hasta);
 
         var list = new List<AcumuladoMesDto>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -1007,8 +1174,9 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     /// subtotaliza por CONCEPTO: sirve para rendir cuentas de los retiros y de cada gasto fijo.
     /// </summary>
     public async Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
-        int empresaId, int anio, string? grupo, CancellationToken ct = default)
+        int empresaId, int anio, string? grupo, CancellationToken ct = default, DateTime? desde = null, DateTime? hasta = null)
     {
+        var filtroFecha = FiltroAnioORango("Fecha", desde, hasta);
         var esDol = string.Format(SqlEsDolares, "m");
         var filtroGrupo = grupo is null ? "" : "\n              AND UPPER(LTRIM(RTRIM(ISNULL(Grupo,'')))) = @Grupo";
         var sql = $"""
@@ -1022,7 +1190,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
               AND Op IN ('EC','E')
               AND ISNULL(Estado, 1) <> 0
               AND FechaAnu IS NULL
-              AND YEAR(Fecha) = @Anio{filtroGrupo}
+              AND {filtroFecha}{filtroGrupo}
             GROUP BY LTRIM(RTRIM(ISNULL(Concepto,'(sin concepto)'))), UPPER(LTRIM(RTRIM(ISNULL(Grupo,''))))
             ORDER BY SUM({string.Format(SqlEgresoSoles, "m", esDol)}) DESC, Concepto;
             """;
@@ -1032,6 +1200,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         await using var cmd = new SqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Anio", anio);
+        ParametrosRango(cmd, desde, hasta);
         if (grupo is not null) cmd.Parameters.AddWithValue("@Grupo", grupo.ToUpperInvariant());
 
         var list = new List<AcumuladoConceptoDto>();
@@ -1049,8 +1218,9 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
     }
 
     public async Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
-        int empresaId, int anio, CancellationToken ct = default)
+        int empresaId, int anio, CancellationToken ct = default, DateTime? desde = null, DateTime? hasta = null)
     {
+        var filtroFecha = FiltroAnioORango("Fecha", desde, hasta);
         // Sin anulados (antes contaban porque el anulado dejaba el importe en 0; ahora lo
         // conserva) y cada importe en su moneda.
         var esDol = string.Format(SqlEsDolares, "m");
@@ -1067,7 +1237,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
               AND Op IN ('EC','E')
               AND ISNULL(Estado, 1) <> 0
               AND FechaAnu IS NULL
-              AND YEAR(Fecha) = @Anio
+              AND {filtroFecha}
             GROUP BY YEAR(Fecha), MONTH(Fecha), ISNULL(Grupo,'')
             ORDER BY Mes, ISNULL(Grupo,'');
             """;
@@ -1077,6 +1247,7 @@ public sealed class ReportesRepository : BaseRepository, IReportesRepository
         await using var cmd = new SqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
         cmd.Parameters.AddWithValue("@Anio", anio);
+        ParametrosRango(cmd, desde, hasta);
 
         var list = new List<AcumuladoMesDto>();
         await using var r = await cmd.ExecuteReaderAsync(ct);

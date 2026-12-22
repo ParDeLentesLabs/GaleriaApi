@@ -24,7 +24,8 @@ public sealed class InquilinoRepository : IInquilinoRepository
             WITH Todos AS (
                 SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                        RepresentanteLegal, Telefono, Celular, Fax, Direccion,
-                       Activo, Observaciones, FechaCreacion, FechaModificacion
+                       Activo, Observaciones, FechaCreacion, FechaModificacion,
+                       CONVERT(bigint, RowVersion) AS Version
                 FROM dbo.Inquilino
                 WHERE EmpresaId = @EmpresaId
 
@@ -46,7 +47,8 @@ public sealed class InquilinoRepository : IInquilinoRepository
                     'S'               AS Activo,
                     NULL              AS Observaciones,
                     latest.FechaCreacion,
-                    latest.FechaModificacion
+                    latest.FechaModificacion,
+                    CAST(NULL AS bigint) AS Version
                 FROM (
                     SELECT DISTINCT pa2.EmpresaId, pa2.Dni
                     FROM dbo.PadronActivo pa2
@@ -84,7 +86,7 @@ public sealed class InquilinoRepository : IInquilinoRepository
             )
             SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
-                   Activo, Observaciones, FechaCreacion, FechaModificacion
+                   Activo, Observaciones, FechaCreacion, FechaModificacion, Version
             FROM Dedup
             WHERE rn = 1
             ORDER BY Nombre;
@@ -102,7 +104,8 @@ public sealed class InquilinoRepository : IInquilinoRepository
         const string sql = """
             SELECT InquilinoId, EmpresaId, Nombre, Situacion, Ruc, Dni, Ce,
                    RepresentanteLegal, Telefono, Celular, Fax, Direccion,
-                   Activo, Observaciones, FechaCreacion, FechaModificacion
+                   Activo, Observaciones, FechaCreacion, FechaModificacion,
+                   CONVERT(bigint, RowVersion) AS Version
             FROM dbo.Inquilino
             WHERE InquilinoId = @InquilinoId AND EmpresaId = @EmpresaId;
             """;
@@ -158,7 +161,8 @@ public sealed class InquilinoRepository : IInquilinoRepository
                 Activo             = @Activo,
                 Observaciones      = @Observaciones,
                 FechaModificacion  = SYSUTCDATETIME()
-            WHERE InquilinoId = @InquilinoId AND EmpresaId = @EmpresaId;
+            WHERE InquilinoId = @InquilinoId AND EmpresaId = @EmpresaId
+              AND (@Version IS NULL OR CONVERT(bigint, RowVersion) = @Version);
             """;
 
         // Sincroniza campos inline en Padron para mantener consistencia con datos legacy
@@ -181,7 +185,15 @@ public sealed class InquilinoRepository : IInquilinoRepository
         await using var cmdInquilino = new SqlCommand(sqlInquilino, connection);
         cmdInquilino.Parameters.AddWithValue("@InquilinoId", inquilinoId);
         AddParams(cmdInquilino, empresaId, inquilino);
+        cmdInquilino.Parameters.AddWithValue("@Version", (object?)inquilino.Version ?? DBNull.Value);
         var rows = await cmdInquilino.ExecuteNonQueryAsync(cancellationToken);
+        if (rows == 0)
+        {
+            // S-32: ¿no existe, o la cambió otra persona? Si es lo segundo, se avisa y no se toca el padrón.
+            await ControlDeVersion.ComprobarAsync(
+                connection, null, "Inquilino", "InquilinoId", inquilinoId, empresaId, inquilino.Version, "este inquilino", cancellationToken);
+            return false;
+        }
 
         await using var cmdPadron = new SqlCommand(sqlPadron, connection);
         cmdPadron.Parameters.AddWithValue("@InquilinoId", inquilinoId);
@@ -259,5 +271,6 @@ public sealed class InquilinoRepository : IInquilinoRepository
         Observaciones = r.IsDBNull(r.GetOrdinal("Observaciones")) ? null : r.GetString(r.GetOrdinal("Observaciones")),
         FechaCreacion = r.GetDateTime(r.GetOrdinal("FechaCreacion")),
         FechaModificacion = r.IsDBNull(r.GetOrdinal("FechaModificacion")) ? null : r.GetDateTime(r.GetOrdinal("FechaModificacion")),
+        Version = ControlDeVersion.Leer(r),
     };
 }

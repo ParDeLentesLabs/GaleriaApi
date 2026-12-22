@@ -35,6 +35,7 @@ GET /api/accesos/roles/{rolId:int}/modulos | GestionAccesos | solo-superadmin
 GET /api/accesos/sesiones | GestionAccesos | solo-superadmin
 GET /api/accesos/usuarios | GestionUsuarios | acceso-libre
 GET /api/accesos/usuarios/{usuarioId:int}/galerias | GestionUsuarios | acceso-libre
+GET /api/accesos/usuarios/{usuarioId:int}/historial | GestionUsuarios | acceso-libre
 GET /api/arbitrios/calculo | AccessToken | modulo(28)
 GET /api/arbitrios/factor/historial | AccessToken | modulo(28)
 GET /api/arbitrios/generaciones | AccessToken | modulo(28)
@@ -50,6 +51,7 @@ GET /api/cobranzas/deudores | AccessToken | modulo(4026)
 GET /api/cobranzas/dnis-tienda | AccessToken | modulo(30)
 GET /api/cobranzas/estado-cuenta | AccessToken | modulo(30)
 GET /api/cobranzas/estado-cuenta-dni | AccessToken | modulo(30)
+GET /api/cobranzas/estados-cuenta | AccessToken | modulo(30)
 GET /api/cobranzas/historial | AccessToken | modulo(30,34,36,3013,4027)
 GET /api/cobranzas/movimientos | AccessToken | modulo(30)
 GET /api/cobranzas/movimientos/recibo/{recibo} | AccessToken | modulo(30)
@@ -125,6 +127,7 @@ GET /api/reportes/acumulado-ingresos | AccessToken | modulo(38)
 GET /api/reportes/caja | AccessToken | modulo(38)
 GET /api/reportes/cobros-anulaciones | AccessToken | modulo(4028)
 GET /api/reportes/detalle-gastos | AccessToken | modulo(38)
+GET /api/reportes/deuda-cobranza | AccessToken | modulo(4029)
 GET /api/reportes/deudas-mantenimiento | AccessToken | modulo(38)
 GET /api/reportes/egreso-caja | AccessToken | modulo(38)
 GET /api/reportes/fechas-vencimiento | AccessToken | modulo(38)

@@ -64,7 +64,12 @@ internal sealed class SesionesEnMemoria : ISesionUsuarioRepository
 
     // Se devuelve una copia: la base no comparte objetos con la caché.
     public Task<SesionUsuario?> ObtenerAsync(Guid sesionId)
-        => Task.FromResult(Sesiones.TryGetValue(sesionId, out var s) ? Copiar(s) : null);
+        => SinBase
+            ? throw new InvalidOperationException("La base no responde (prueba).")
+            : Task.FromResult(Sesiones.TryGetValue(sesionId, out var s) ? Copiar(s) : null);
+
+    /// <summary>Simula la base caída: leer una sesión falla.</summary>
+    public bool SinBase { get; set; }
 
     public Task TocarAsync(Guid sesionId, DateTime ahoraUtc)
     {
@@ -240,7 +245,12 @@ internal sealed class UsuariosEnMemoria : IUsuarioRepository
 internal sealed class RolesEnMemoria : IRolRepository
 {
     public Dictionary<int, Rol> Roles { get; } = [];
+
+    /// <summary>Los roles que valen en todas las galerías de la persona (EmpresaId NULL).</summary>
     public Dictionary<int, HashSet<int>> RolesDe { get; } = [];
+
+    /// <summary>S-30: los roles dados para una galería: (rol, galería).</summary>
+    public Dictionary<int, HashSet<(int Rol, int Empresa)>> EnGaleria { get; } = [];
 
     public Rol Agregar(int id, string nombre, bool activo = true)
     {
@@ -255,11 +265,27 @@ internal sealed class RolesEnMemoria : IRolRepository
         roles.Add(rolId);
     }
 
+    public void DarEn(int usuarioId, int rolId, int empresaId)
+    {
+        if (!EnGaleria.TryGetValue(usuarioId, out var pares)) EnGaleria[usuarioId] = pares = [];
+        pares.Add((rolId, empresaId));
+    }
+
+    private HashSet<int> Generales(int usuarioId) => RolesDe.GetValueOrDefault(usuarioId) ?? [];
+    private HashSet<(int Rol, int Empresa)> PorGaleria(int usuarioId) => EnGaleria.GetValueOrDefault(usuarioId) ?? [];
+
+    /// <summary>Los ids de los roles que tiene en esa galería (null = en cualquiera).</summary>
+    public List<int> IdsEn(int usuarioId, int? empresaId) => Generales(usuarioId)
+        .Concat(PorGaleria(usuarioId).Where(p => empresaId is null || p.Empresa == empresaId).Select(p => p.Rol))
+        .Distinct().ToList();
+
     public Task<List<Rol>> ListarAsync() => Task.FromResult(Roles.Values.ToList());
     public Task<Rol?> ObtenerPorIdAsync(int rolId) => Task.FromResult(Roles.GetValueOrDefault(rolId));
 
-    public Task<List<Rol>> ListarPorUsuarioAsync(int usuarioId)
-        => Task.FromResult((RolesDe.GetValueOrDefault(usuarioId) ?? []).Select(id => Roles[id]).ToList());
+    public Task<List<Rol>> ListarPorUsuarioAsync(int usuarioId) => ListarPorUsuarioEnGaleriaAsync(usuarioId, null);
+
+    public Task<List<Rol>> ListarPorUsuarioEnGaleriaAsync(int usuarioId, int? empresaId)
+        => Task.FromResult(IdsEn(usuarioId, empresaId).Select(id => Roles[id]).ToList());
 
     public Task AsignarRolAUsuarioAsync(int usuarioId, int rolId)
     {
@@ -267,13 +293,72 @@ internal sealed class RolesEnMemoria : IRolRepository
         return Task.CompletedTask;
     }
 
-    public Task<Dictionary<int, List<string>>> ListarRolesDeTodosAsync()
-        => Task.FromResult(RolesDe.ToDictionary(par => par.Key, par => par.Value.Select(id => Roles[id].Name).ToList()));
+    public Task AsignarRolEnGaleriaAsync(int usuarioId, int rolId, int? empresaId)
+    {
+        if (empresaId is null)
+        {
+            PorGaleria(usuarioId).RemoveWhere(p => p.Rol == rolId);
+            Dar(usuarioId, rolId);
+        }
+        else if (!Generales(usuarioId).Contains(rolId))
+        {
+            DarEn(usuarioId, rolId, empresaId.Value);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> RevocarRolEnGaleriaAsync(int usuarioId, int rolId, int empresaId, IReadOnlyCollection<int> otrasGalerias)
+    {
+        var quitado = false;
+        if (Generales(usuarioId).Remove(rolId))
+        {
+            quitado = true;
+            foreach (var otra in otrasGalerias.Where(o => o != empresaId)) DarEn(usuarioId, rolId, otra);
+        }
+
+        quitado |= PorGaleria(usuarioId).Remove((rolId, empresaId));
+        return Task.FromResult(quitado);
+    }
+
+    public Task AjustarRolesAGaleriasAsync(int usuarioId, IReadOnlyCollection<int> galerias, int? copiarDe)
+    {
+        var pares = PorGaleria(usuarioId);
+        pares.RemoveWhere(p => !galerias.Contains(p.Empresa));
+        if (Generales(usuarioId).Count > 0) return Task.CompletedTask;
+
+        int? modelo = copiarDe is int c && pares.Any(p => p.Empresa == c)
+            ? c
+            : galerias.Where(g => pares.Any(p => p.Empresa == g)).Select(g => (int?)g).FirstOrDefault();
+        if (modelo is null) return Task.CompletedTask;
+
+        var delModelo = pares.Where(p => p.Empresa == modelo).Select(p => p.Rol).ToList();
+        foreach (var g in galerias.Where(g => !pares.Any(p => p.Empresa == g)).ToList())
+        {
+            foreach (var rol in delModelo) DarEn(usuarioId, rol, g);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<List<(int? EmpresaId, string Rol)>> ListarRolesPorGaleriaAsync(int usuarioId)
+        => Task.FromResult(Generales(usuarioId).Select(r => ((int?)null, Roles[r].Name))
+            .Concat(PorGaleria(usuarioId).Select(p => ((int?)p.Empresa, Roles[p.Rol].Name))).ToList());
+
+    public Task<Dictionary<int, List<string>>> ListarRolesDeTodosAsync() => ListarRolesDeTodosEnGaleriaAsync(null);
+
+    public Task<Dictionary<int, List<string>>> ListarRolesDeTodosEnGaleriaAsync(int? empresaId)
+        => Task.FromResult(RolesDe.Keys.Concat(EnGaleria.Keys).Distinct()
+            .ToDictionary(id => id, id => IdsEn(id, empresaId).Select(r => Roles[r].Name).ToList()));
 
     public Task<bool> EsSoloLecturaAsync(int usuarioId) => Task.FromResult(false);
 
     public Task<bool> RevocarRolDeUsuarioAsync(int usuarioId, int rolId)
-        => Task.FromResult(RolesDe.TryGetValue(usuarioId, out var roles) && roles.Remove(rolId));
+    {
+        var general = RolesDe.TryGetValue(usuarioId, out var roles) && roles.Remove(rolId);
+        var porGaleria = PorGaleria(usuarioId).RemoveWhere(p => p.Rol == rolId) > 0;
+        return Task.FromResult(general || porGaleria);
+    }
 }
 
 internal sealed class EmpresasEnMemoria : IEmpresaRepository
@@ -341,6 +426,14 @@ internal sealed class AuditoriaEnMemoria : IAuditoriaSeguridadRepository
     public Task<List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>>
         ListarAsync(int? actorUsuarioId = null, string? accion = null, DateTime? desdeUtc = null, DateTime? hastaUtc = null, int take = 100)
         => Task.FromResult(new List<(long, int?, string, string, string?, string?, DateTime)>());
+
+    public Task<List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>>
+        ListarDeEntidadAsync(string entidad, string entidadId, int take = 100)
+        => Task.FromResult(Filas
+            .Where(f => f.EntidadId == entidadId)
+            .Select((f, i) => ((long)i + 1, f.Actor, f.Accion, entidad, f.EntidadId, f.Detalle, DateTime.UtcNow))
+            .Reverse()
+            .ToList());
 }
 
 /// <summary>La clave correcta es una sola; cuenta cuántas veces se verificó una clave.</summary>

@@ -23,6 +23,14 @@ public static class DistribucionPagoCuotas
     /// <summary>Tolerancia de redondeo al comparar importes (medio céntimo).</summary>
     public const decimal Tolerancia = 0.005m;
 
+    /// <summary>
+    /// P-01 (10/12/2026): con cuotas marcadas, el monto cobrado tiene que ser igual a lo que se reparte entre ellas. Antes
+    /// el resto quedaba en el recibo sin rebajar ninguna cuota (la pantalla decía que amortizaba la deuda más antigua).
+    /// </summary>
+    public static string MensajeRepartoIncompleto(decimal cobrado, decimal repartido) =>
+        $"Está cobrando {cobrado:N2} y repartiendo {repartido:N2} entre las cuotas marcadas: el monto cobrado tiene que ser " +
+        "igual a lo repartido. Corrija el monto o lo que va a cada cuota (o no marque cuotas para repartirlo solo de la más antigua a la más nueva).";
+
     public const string CuotasYaNoPendientes =
         "Una o más cuotas elegidas ya no están pendientes en esta tienda (se cobraron en otro recibo): actualice la pantalla y vuelva a elegirlas.";
 
@@ -59,6 +67,11 @@ public static class DistribucionPagoCuotas
         // a) Importes indicados por el usuario, uno por cuota.
         if (asignaciones is { Count: > 0 })
         {
+            // P-01: lo que se reparte entre las cuotas marcadas tiene que ser el monto cobrado (nada queda suelto).
+            var repartido = asignaciones.Where(a => a.Monto > 0).Sum(a => a.Monto);
+            if (repartido > 0 && repartido < montoCobrado - Tolerancia)
+                throw new InvalidOperationException(MensajeRepartoIncompleto(montoCobrado, repartido));
+
             var porId = new Dictionary<int, CuotaSaldo>();
             foreach (var c in cuotas) porId[c.CuotaId] = c;
 

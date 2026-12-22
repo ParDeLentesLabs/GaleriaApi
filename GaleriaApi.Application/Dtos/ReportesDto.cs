@@ -182,3 +182,59 @@ public sealed class AcumuladoConceptoDto
     public decimal TotalDolares { get; init; }
     public int Cantidad { get; init; }
 }
+
+/// <summary>
+/// P-06/P-07 (10/12/2026): «Deuda y cobranza por mes». Por mes de la cuota y concepto (alquiler, mantenimiento, seguridad,
+/// energía, agua…): lo generado, lo descontado, lo cobrado de eso y lo que queda; y lo que entró a caja en el mes por ese
+/// concepto (fecha del pago). Con tienda, además, cada cuota del año con sus recibos y la fecha en que se canceló (FoxPro rdeuda).
+/// </summary>
+public sealed class DeudaCobranzaAnualDto
+{
+    public int Anio { get; init; }
+    public string? Tienda { get; init; }
+    public int? Reg { get; init; }
+    public string? Grupo { get; init; }
+    public IReadOnlyList<DeudaCobranzaMesDto> Meses { get; init; } = [];
+    public IReadOnlyList<DeudaCobranzaCuotaDto> Cuotas { get; init; } = [];
+}
+
+public sealed class DeudaCobranzaMesDto
+{
+    public int Mes { get; init; }
+    public string Grupo { get; init; } = string.Empty;
+    public string Concepto { get; init; } = string.Empty;
+    /// <summary>SOLES o DOLARES: nunca se suman juntas.</summary>
+    public string Moneda { get; init; } = "SOLES";
+    public int Cuotas { get; init; }
+    /// <summary>Lo generado: las cuotas de ese mes.</summary>
+    public decimal Generado { get; init; }
+    public decimal Descontado { get; init; }
+    /// <summary>Lo cobrado de las cuotas de ese mes (en cualquier fecha).</summary>
+    public decimal Cobrado { get; init; }
+    public decimal Saldo { get; init; }
+    /// <summary>Lo que entró a caja en ese mes por ese concepto, sea de la cuota que sea (fecha del pago).</summary>
+    public decimal CobradoEnElMes { get; init; }
+}
+
+public sealed class DeudaCobranzaCuotaDto
+{
+    public int CuotaId { get; init; }
+    public string Tienda { get; init; } = string.Empty;
+    public int? Reg { get; init; }
+    public string? Inquilino { get; init; }
+    public int Mes { get; init; }
+    public int Anno { get; init; }
+    public string Grupo { get; init; } = string.Empty;
+    public string Concepto { get; init; } = string.Empty;
+    public string Moneda { get; init; } = "SOLES";
+    public DateTime? Vence { get; init; }
+    public decimal Importe { get; init; }
+    public decimal Pagado { get; init; }
+    public decimal Descontado { get; init; }
+    public decimal Saldo { get; init; }
+    /// <summary>Los recibos que la pagaron (separados por coma).</summary>
+    public string? Recibos { get; init; }
+    /// <summary>Cuándo quedó cancelada (el último pago, si ya no debe nada).</summary>
+    public DateTime? FechaCancelacion { get; init; }
+}
+

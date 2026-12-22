@@ -440,6 +440,24 @@ internal static class EsquemaFase2
                   FROM dbo.Empresa e
                   JOIN sin_orden s ON s.EmpresaId = e.EmpresaId;';
         """,
+        // Migración 046 (S-32): versión de cada ficha que se edita en pantalla. SQL Server la cambia sola en cada UPDATE; al
+        // guardar, si ya no es la que se leyó, otra persona la cambió y no se pisa (409 FICHA_CAMBIADA).
+        ColumnaNueva("Padron", "RowVersion", "rowversion"),
+        ColumnaNueva("Inquilino", "RowVersion", "rowversion"),
+        ColumnaNueva("Tienda", "RowVersion", "rowversion"),
+        ColumnaNueva("Piso", "RowVersion", "rowversion"),
+        // Migración 047 (S-30): el rol es de la persona en UNA galería. NULL = vale en todas sus galerías (así quedaron los
+        // roles de antes y el de SuperAdmin); con galería, solo en esa. El token toma los roles de la galería elegida.
+        ColumnaNueva("UsuarioRoles", "EmpresaId", "int NULL"),
+        """
+        IF COL_LENGTH('dbo.UsuarioRoles', 'EmpresaId') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_UsuarioRoles_Usuario_Empresa' AND object_id = OBJECT_ID('dbo.UsuarioRoles'))
+            EXEC sp_executesql N'CREATE INDEX IX_UsuarioRoles_Usuario_Empresa ON dbo.UsuarioRoles (UsuarioId, EmpresaId) INCLUDE (RolId);';
+        """,
+        // Migración 048 (P-03): la nota del recibo de cobro (FoxPro la imprimía; la web la perdía) y lo que el contrato quedó
+        // debiendo en ese concepto después del cobro (FoxPro: CANCELADO si saldo − monto ≤ 0). Los recibos de antes quedan NULL.
+        ColumnaNueva("Movimiento", "Nota", "nvarchar(300) NULL"),
+        ColumnaNueva("Movimiento", "SaldoQueda", "decimal(18,2) NULL"),
     ];
 
     /// <summary>

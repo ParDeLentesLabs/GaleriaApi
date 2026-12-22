@@ -30,4 +30,7 @@ public sealed class LocalComercial
     public int? Orden { get; init; }
     public string? OrdenP { get; init; }
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>Versión de la fila al leerla (S-32): se devuelve al guardar para no pisar el cambio de otra persona.</summary>
+    public long? Version { get; init; }
 }

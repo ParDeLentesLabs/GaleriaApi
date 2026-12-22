@@ -41,8 +41,10 @@ public sealed class SesionActivaFilter(ISesionService sesiones, ILogger<SesionAc
         }
         catch (Exception ex)
         {
-            // Sin base no hay pedido que funcione igual: no se corta la sesión por un corte momentáneo.
+            // S-34: sin poder comprobarlo no se deja pasar (antes el pedido seguía). Es un 503, no un 401: la sesión no se corta
+            // por un corte momentáneo de la base, y la pantalla muestra la franja de «sin conexión» y reintenta.
             logger.LogWarning(ex, "No se pudo comprobar la sesión {SesionId}", sesionId);
+            context.Result = NoSePudoComprobar();
             return;
         }
 
@@ -53,4 +55,11 @@ public sealed class SesionActivaFilter(ISesionService sesiones, ILogger<SesionAc
 
     private static ObjectResult Rechazo(string codigo, string mensaje) =>
         new(new { message = mensaje, codigo }) { StatusCode = StatusCodes.Status401Unauthorized };
+
+    /// <summary>503 con código, para que el front lo trate como servidor no disponible (franja de aviso), no como sesión cerrada.</summary>
+    public static ObjectResult NoSePudoComprobar() =>
+        new(new { message = "No se pudo comprobar su sesión en este momento. Intente de nuevo en unos segundos.", codigo = "SESION_NO_VERIFICADA" })
+        {
+            StatusCode = StatusCodes.Status503ServiceUnavailable,
+        };
 }

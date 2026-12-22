@@ -84,6 +84,11 @@ public sealed class UsuariosAccesosController : ControllerBase
         return this.Resultado(await _accesosService.ActualizarEstadoUsuarioAsync(usuarioId, request.Estado, Actor));
     }
 
+    /// <summary>Los cambios de accesos de esa persona (S-33): el administrador de su galería ve quién hizo qué y cuándo.</summary>
+    [HttpGet("usuarios/{usuarioId:int}/historial")]
+    public async Task<ActionResult> ListarHistorialDeUsuario(int usuarioId)
+        => this.Resultado(await _accesosService.ListarHistorialDeUsuarioAsync(usuarioId, Actor));
+
     [HttpGet("usuarios/{usuarioId:int}/galerias")]
     public async Task<ActionResult> ListarGaleriasPorUsuario(int usuarioId)
         => this.Resultado(await _accesosService.ListarGaleriasPorUsuarioAsync(usuarioId, Actor));

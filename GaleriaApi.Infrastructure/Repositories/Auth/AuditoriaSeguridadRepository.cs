@@ -88,4 +88,39 @@ public sealed class AuditoriaSeguridadRepository : BaseRepository, IAuditoriaSeg
 
         return items;
     }
+
+    public async Task<List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>>
+        ListarDeEntidadAsync(string entidad, string entidadId, int take = 100)
+    {
+        var items = new List<(long id, int? actorUsuarioId, string accion, string entidad, string? entidadId, string? detalle, DateTime fechaUtc)>();
+        take = Math.Clamp(take, 1, 500);
+
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(
+            @"SELECT TOP (@Take) AuditoriaSeguridadId, ActorUsuarioId, Accion, Entidad, EntidadId, Detalle, FechaUtc
+              FROM dbo.AuditoriaSeguridad
+              WHERE Entidad = @Entidad AND EntidadId = @EntidadId
+                AND Accion LIKE 'ACCESOS.%' -- solo cambios de accesos: los ingresos (con su IP) no van aquí
+              ORDER BY FechaUtc DESC, AuditoriaSeguridadId DESC;",
+            connection);
+        command.Parameters.AddWithValue("@Take", take);
+        command.Parameters.AddWithValue("@Entidad", entidad);
+        command.Parameters.AddWithValue("@EntidadId", entidadId);
+
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            items.Add((
+                id: reader.GetInt64(0),
+                actorUsuarioId: reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                accion: reader.GetString(2),
+                entidad: reader.GetString(3),
+                entidadId: reader.IsDBNull(4) ? null : reader.GetString(4),
+                detalle: reader.IsDBNull(5) ? null : reader.GetString(5),
+                fechaUtc: reader.GetDateTime(6)));
+        }
+
+        return items;
+    }
 }

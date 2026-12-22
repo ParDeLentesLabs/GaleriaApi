@@ -85,6 +85,43 @@ public sealed class ModuloRepository : BaseRepository, IModuloRepository
         return modulos;
     }
 
+    /// <summary>
+    /// Como sp_Modulos_ListarPorUsuario, pero solo con los roles que tiene en esa galería: los de la galería y los que
+    /// valen en todas (EmpresaId NULL).
+    /// </summary>
+    public async Task<List<Modulo>> ListarPorUsuarioEnGaleriaAsync(int usuarioId, int? empresaId)
+    {
+        const string sql = """
+            SELECT DISTINCT
+                m.ModuloId, m.Nombre, m.ParentModuloId, m.Url, m.Icono, m.Orden, m.IsClickable, m.Habilitado,
+                CASE WHEN m.ParentModuloId IS NULL THEN m.ModuloId ELSE m.ParentModuloId END AS GrupoOrden,
+                CASE WHEN m.ParentModuloId IS NULL THEN 0 ELSE 1 END AS TipoOrden
+            FROM dbo.Modulos m
+            INNER JOIN dbo.RoleModulos rm ON m.ModuloId = rm.ModuloId
+            INNER JOIN dbo.UsuarioRoles ur ON rm.RoleId = ur.RolId
+            WHERE ur.UsuarioId = @UsuarioId
+              AND (@EmpresaId IS NULL OR ur.EmpresaId IS NULL OR ur.EmpresaId = @EmpresaId)
+              AND rm.PermiteVer = 1
+              AND m.Habilitado = 1
+            ORDER BY GrupoOrden, TipoOrden, m.Orden;
+            """;
+
+        var modulos = new List<Modulo>();
+        using var connection = CreateConnection();
+        using var command = new SqlCommand(sql, connection) { CommandType = CommandType.Text };
+        command.Parameters.AddWithValue("@UsuarioId", usuarioId);
+        command.Parameters.Add("@EmpresaId", SqlDbType.Int).Value = (object?)empresaId ?? DBNull.Value;
+
+        await connection.OpenAsync();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            modulos.Add(MapModuloFromReader(reader));
+        }
+
+        return modulos;
+    }
+
     public async Task<List<int>> ListarModuloIdsPorRolAsync(int roleId)
     {
         var moduloIds = new List<int>();

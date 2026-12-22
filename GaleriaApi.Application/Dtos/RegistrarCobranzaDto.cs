@@ -37,6 +37,10 @@ public sealed class RegistrarCobranzaDto
     public decimal MontoSoles { get; init; }
 
     public string? Obs { get; init; }
+
+    /// <summary>Nota del recibo (P-03): se guarda y se imprime, como la nota de FoxPro.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(300, ErrorMessage = "La nota del recibo admite hasta 300 caracteres.")]
+    public string? Nota { get; init; }
     public string? Dni { get; init; }
     public string? Inquilino { get; init; }
     public string? Piso { get; init; }

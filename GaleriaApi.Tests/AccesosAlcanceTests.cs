@@ -308,13 +308,13 @@ public sealed class AccesosAlcanceTests
         var e = new Entorno();
         e.Empresas.Dar(20, 4); // la cobradora de la 3 también trabaja en la 4, que el administrador no administra
 
+        // El rol sí: desde el 10/12 es por galería (S-30) y se cambia solo en la suya; ver las pruebas de abajo.
         var clave = await e.Servicio.RestablecerPasswordAsync(20, null, e.Admin);
-        var rol = await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, e.Admin);
         var estado = await e.Servicio.ActualizarEstadoUsuarioAsync(20, "Inactivo", e.Admin);
         var galerias = await e.Servicio.ReemplazarGaleriasDeUsuarioAsync(20, [], e.Admin);
         var quitar = await e.Servicio.RevocarGaleriaDeUsuarioAsync(20, 3, e.Admin);
 
-        foreach (var r in new[] { rol, estado, galerias, quitar })
+        foreach (var r in new[] { estado, galerias, quitar })
         {
             Assert.Equal(CodigosApiResponse.SinAlcance, r.Codigo);
             Assert.Equal(ReglasAlcanceGalerias.MensajeOtraGaleria, r.Message);
@@ -324,7 +324,99 @@ public sealed class AccesosAlcanceTests
         Assert.DoesNotContain(20, e.Usuarios.PasswordsCambiadas);
         Assert.Equal("Activo", e.Usuarios.Users[20].Estado);
         Assert.Equal([3, 4], e.Empresas.UsuarioEmpresas[20].Order());
-        Assert.DoesNotContain(RolAdmin, e.Roles.RolesDe[20]);
+    }
+
+    // ── S-30 de fondo (10/12/2026): el rol es de la persona en cada galería ─────────────────────────────────
+
+    [Fact]
+    public async Task UnAdministrador_CambiaElRolSoloEnSuGaleria_EnLaOtraConservaElQueTiene()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4); // cobradora en la 3 y en la 4; el administrador solo administra la 3
+        var admin = new ActorAccesos(10, EsSuperAdmin: false, EmpresaId: 3);
+
+        var dar = await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, admin);
+        var quitar = await e.Servicio.RevocarRolDeUsuarioAsync(20, RolCobranzas, admin);
+
+        Assert.True(dar.Success, dar.Message);
+        Assert.True(quitar.Success, quitar.Message);
+        Assert.Equal([RolAdmin], e.Roles.IdsEn(20, 3));
+        Assert.Equal([RolCobranzas], e.Roles.IdsEn(20, 4));
+        Assert.Contains(e.Auditoria.Filas, a => a.Accion == "ACCESOS.USUARIO.ROL.ASIGNAR" && a.Detalle!.Contains("EmpresaId=3"));
+    }
+
+    [Fact]
+    public async Task UnAdministrador_NoCambiaElRolDeQuienNoTrabajaEnSusGalerias()
+    {
+        var e = new Entorno();
+        var admin = new ActorAccesos(10, EsSuperAdmin: false, EmpresaId: 3);
+
+        var r = await e.Servicio.AsignarRolAUsuarioAsync(30, RolAdmin, admin); // la cobradora de la 4
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, r.Codigo);
+        Assert.Equal([RolCobranzas], e.Roles.IdsEn(30, null));
+    }
+
+    [Fact]
+    public async Task ConVariasGalerias_ElSuperAdminCambiaElRolEnLaGaleriaDondeEsta()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4);
+
+        var sinGaleria = await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, e.Super);
+        Assert.False(sinGaleria.Success);
+        Assert.Equal(ReglasAlcanceGalerias.MensajeElegirGaleria, sinGaleria.Message);
+
+        var enLa4 = await e.Servicio.AsignarRolAUsuarioAsync(20, RolAdmin, new ActorAccesos(1, EsSuperAdmin: true, EmpresaId: 4));
+        Assert.True(enLa4.Success, enLa4.Message);
+        Assert.Contains(RolAdmin, e.Roles.IdsEn(20, 4));
+        Assert.DoesNotContain(RolAdmin, e.Roles.IdsEn(20, 3));
+    }
+
+    [Fact]
+    public async Task AlCrearUnUsuario_ElRolQuedaEnCadaGaleriaElegida()
+    {
+        var e = new Entorno();
+
+        var r = await e.Servicio.CrearUsuarioAsync(Alta("nueva@galeria.test", RolCobranzas, 3, 4), e.Super);
+
+        Assert.True(r.Success, r.Message);
+        var id = r.Data!.UsuarioId;
+        Assert.Empty(e.Roles.RolesDe.GetValueOrDefault(id) ?? []);
+        Assert.Equal([(RolCobranzas, 3), (RolCobranzas, 4)], e.Roles.EnGaleria[id].OrderBy(p => p.Empresa));
+    }
+
+    [Fact]
+    public async Task AlDarleOtraGaleria_TomaElRolQueTieneEnLaGaleriaDeQuienSeLaDa_YAlQuitarlaSeVaElRol()
+    {
+        var e = new Entorno();
+        var super3 = new ActorAccesos(1, EsSuperAdmin: true, EmpresaId: 3);
+        var alta = await e.Servicio.CrearUsuarioAsync(Alta("nueva@galeria.test", RolCobranzas, 3), super3);
+        var id = alta.Data!.UsuarioId;
+
+        var dar = await e.Servicio.AsignarGaleriaAUsuarioAsync(id, 4, super3);
+        Assert.True(dar.Success, dar.Message);
+        Assert.Equal([RolCobranzas], e.Roles.IdsEn(id, 4));
+
+        var quitar = await e.Servicio.RevocarGaleriaDeUsuarioAsync(id, 3, super3);
+        Assert.True(quitar.Success, quitar.Message);
+        Assert.DoesNotContain(e.Roles.EnGaleria[id], p => p.Empresa == 3);
+    }
+
+    [Fact]
+    public async Task LaListaMuestraElRolDeCadaPersonaEnLaGaleriaDondeSeTrabaja()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4);
+        e.Roles.RolesDe[20].Remove(RolCobranzas);
+        e.Roles.DarEn(20, RolCobranzas, 3);
+        e.Roles.DarEn(20, RolAdmin, 4);
+
+        var en3 = await e.Servicio.ListarUsuariosAsync(new ActorAccesos(1, EsSuperAdmin: true, EmpresaId: 3));
+        var en4 = await e.Servicio.ListarUsuariosAsync(new ActorAccesos(1, EsSuperAdmin: true, EmpresaId: 4));
+
+        Assert.Equal(["Cobranzas"], en3.Data!.Single(u => u.UsuarioId == 20).Roles);
+        Assert.Equal(["AdminGaleria"], en4.Data!.Single(u => u.UsuarioId == 20).Roles);
     }
 
     [Fact]
@@ -366,6 +458,34 @@ public sealed class AccesosAlcanceTests
         Assert.True(galerias.Success);
         Assert.Equal([3], galerias.Data!.Select(g => g.EmpresaId));
         Assert.All((await e.Servicio.ListarUsuariosAsync(e.Super)).Data!, u => Assert.False(u.LaAdministraSuperAdmin));
+    }
+
+    // ── S-33 (10/12/2026): el administrador de la galería ve el historial de accesos de su personal ─────────────────
+
+    [Fact]
+    public async Task ElHistorialDeUnaPersona_LoVeElAdministradorDeSuGaleria_ConQuienLoHizo()
+    {
+        var e = new Entorno();
+        e.Empresas.Dar(20, 4); // también trabaja en la 4: el SuperAdmin le cambia la clave
+        await e.Servicio.RestablecerPasswordAsync(20, null, e.Super);
+
+        var historial = await e.Servicio.ListarHistorialDeUsuarioAsync(20, e.Admin);
+
+        Assert.True(historial.Success);
+        var fila = Assert.Single(historial.Data!);
+        Assert.Equal("ACCESOS.USUARIO.PASSWORD.RESTABLECER", fila.Accion);
+        Assert.Equal(1, fila.ActorUsuarioId);
+        Assert.Contains("super@galeria.test", fila.ActorNombre);
+    }
+
+    [Fact]
+    public async Task ElHistorialDeAlguienDeOtraGaleria_NoLoVeElAdministrador()
+    {
+        var e = new Entorno();
+
+        var ajeno = await e.Servicio.ListarHistorialDeUsuarioAsync(30, e.Admin);
+
+        Assert.Equal(CodigosApiResponse.SinAlcance, ajeno.Codigo);
     }
 
     [Theory]

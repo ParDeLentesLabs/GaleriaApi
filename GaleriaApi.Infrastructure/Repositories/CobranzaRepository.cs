@@ -117,9 +117,12 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default,
-        string? clavePedido = null)
+        string? clavePedido = null,
+        string? nota = null)
     {
         var clave = string.IsNullOrWhiteSpace(clavePedido) ? null : clavePedido.Trim();
+        nota = string.IsNullOrWhiteSpace(nota) ? null : nota.Trim();
+        if (nota is { Length: > 300 }) nota = nota[..300];
         if (clave is not null && await CobroPorClaveAsync(empresaId, clave, cancellationToken) is { } previo)
             return previo;
 
@@ -127,7 +130,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         {
             return await RegistrarPagoUnaVezAsync(
                 empresaId, tienda, reg, grupo, monto, moneda, tipoCambio, montoSoles, tipoCambioDiaId, obs, dni, afiliado, piso,
-                fInicio, fFinal, fechaMod, usuario, fecha, aceptarSinSaldo, deudaIds, asignaciones, clave, cancellationToken);
+                fInicio, fFinal, fechaMod, usuario, fecha, aceptarSinSaldo, deudaIds, asignaciones, clave, nota, cancellationToken);
         }
         catch (SqlException ex) when (clave is not null && ex.Number is 2627 or 2601)
         {
@@ -179,6 +182,7 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
         IReadOnlyList<int>? deudaIds,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones,
         string? clave,
+        string? nota,
         CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection();
@@ -300,12 +304,14 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                      MontoS, MontoD, TC, T_C, Soles, Moneda, Grupo, Reg, Piso,
                      FInicio, FFinal, FechaMod, Usuario,
                      RUC, RL, CCodigo, Serie, Neg, TipoCambioDiaId,
+                     Nota, SaldoQueda,
                      Estado, FechaCreacion)
                 VALUES
                     (@EmpresaId, @Recibo, @Fecha, 'I', @DNI, @Afiliado, @Concepto, @Codigo, @Obs,
                      @MontoS, @MontoD, @TC, @TC, @Soles, @Moneda, @Grupo, @Reg, @Piso,
                      @FInicio, @FFinal, @FechaMod, @Usuario,
                      @RUC, @RL, @CCodigo, @Serie, @Neg, @TipoCambioDiaId,
+                     @Nota, @SaldoQueda,
                      1, GETDATE());
                 SELECT CAST(SCOPE_IDENTITY() AS int);
                 """;
@@ -338,6 +344,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
             insertCmd.Parameters.AddWithValue("@CCodigo", ccodigo);
             insertCmd.Parameters.AddWithValue("@Serie", serie);
             insertCmd.Parameters.AddWithValue("@Neg", (object?)neg ?? DBNull.Value);
+            insertCmd.Parameters.AddWithValue("@Nota", (object?)nota ?? DBNull.Value);
+            // P-03: lo que queda debiendo el contrato en este concepto después del cobro (FoxPro: CANCELADO si llega a 0).
+            insertCmd.Parameters.AddWithValue("@SaldoQueda", Math.Round(deuda - monto, 2));
 
             var movimientoId = (int)(await insertCmd.ExecuteScalarAsync(cancellationToken))!;
 
@@ -1156,7 +1165,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                            WHERE pc.EmpresaId = m.EmpresaId
                              AND pc.CuotaId   = m.MovimientoId
                              AND pc.Anulado   = 0), 0) AS Pagado,
-                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto
+                   LTRIM(RTRIM(ISNULL(m.Concepto, ''))) AS Concepto,
+                   CAST(CASE WHEN {SqlVencimiento.CuotaVencida("m")} THEN 1 ELSE 0 END AS bit) AS Vencida
             FROM dbo.Movimiento m
             WHERE m.EmpresaId = @EmpresaId
               AND m.Codigo    = @Tienda
@@ -1193,7 +1203,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 Anno:         r.IsDBNull(8) ? null : (int.TryParse(r.GetValue(8)?.ToString(), out var anno) ? anno : (int?)null),
                 Monto:        r.IsDBNull(9)  ? 0m : r.GetDecimal(9),
                 Pagado:       r.IsDBNull(10) ? 0m : r.GetDecimal(10),
-                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11)
+                Concepto:     r.IsDBNull(11) ? string.Empty : r.GetString(11),
+                Vencida:      !r.IsDBNull(12) && r.GetBoolean(12)
             ));
         }
         return items;
@@ -2503,6 +2514,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                        FInicio, FFinal, Usuario, Estado, FechaCreacion
                 FROM dbo.Movimiento WITH (UPDLOCK, ROWLOCK)
                 WHERE EmpresaId = @EmpresaId AND LTRIM(RTRIM(Recibo)) = @Recibo
+                  -- AN-1: un gasto (op E) guarda el número de la factura del proveedor: no se confunde con un recibo.
+                  AND UPPER(LTRIM(RTRIM(ISNULL(Op, '')))) <> 'E'
                 ORDER BY CASE WHEN Serie IS NOT NULL THEN 0 ELSE 1 END, MovimientoId;
                 """;
 
@@ -3074,7 +3087,9 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                    CAST(ISNULL(r.Estado, 0) AS bit),
                    r.FechaAnu,
                    (SELECT MAX(pc.Fecha) FROM dbo.PagoCuota pc
-                    WHERE pc.EmpresaId = r.EmpresaId AND pc.ReciboId = r.MovimientoId)
+                    WHERE pc.EmpresaId = r.EmpresaId AND pc.ReciboId = r.MovimientoId),
+                   NULLIF(LTRIM(RTRIM(r.Nota)), ''),
+                   r.SaldoQueda
             FROM dbo.Movimiento r
             OUTER APPLY (
                 SELECT TOP 1 x.DNI, x.RUC, x.RepresentanteLegal, x.FechaInicio, x.FechaFin, x.NumeroMeses, x.PagoMensual
@@ -3139,6 +3154,8 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                     Anulado        = !r.GetBoolean(23),
                     FechaAnulacion = r.IsDBNull(24) ? null : r.GetDateTime(24),
                     FechaPago      = r.IsDBNull(25) ? null : r.GetDateTime(25),
+                    Nota           = r.IsDBNull(26) ? null : r.GetString(26),
+                    SaldoQueda     = r.IsDBNull(27) ? null : r.GetDecimal(27),
                 });
             }
         }
@@ -3204,6 +3221,37 @@ public sealed class CobranzaRepository : BaseRepository, ICobranzaRepository
                 .ToList();
             recibo.Periodo = string.Join(", ", ordenados.Select(x => $"{NombresMes[x.Mes - 1]} {x.Anno}"));
             recibo.LecturaHasta = ordenados.Last().Hasta;
+        }
+
+        // P-03: qué pagó cada recibo, cuota por cuota (mes, concepto e importe), para las dos copias del recibo. Con los
+        // pagos anulados, para que un recibo anulado se reimprima como fue.
+        await using (var cmd = new SqlCommand($"""
+            SELECT pc.ReciboId,
+                   TRY_CAST(m.Mes AS int),
+                   m.Anno,
+                   UPPER(LTRIM(RTRIM(COALESCE(NULLIF(m.Concepto, ''), m.Grupo, '')))),
+                   SUM(pc.Monto)
+            FROM dbo.PagoCuota pc
+            JOIN dbo.Movimiento m ON m.MovimientoId = pc.CuotaId AND m.EmpresaId = pc.EmpresaId
+            WHERE pc.EmpresaId = @EmpresaId
+              AND pc.ReciboId IN ({ids})
+            GROUP BY pc.ReciboId, m.MovimientoId, TRY_CAST(m.Mes AS int), m.Anno, m.FInicio,
+                     UPPER(LTRIM(RTRIM(COALESCE(NULLIF(m.Concepto, ''), m.Grupo, ''))))
+            ORDER BY pc.ReciboId, m.Anno, TRY_CAST(m.Mes AS int), m.FInicio, m.MovimientoId;
+            """, conn))
+        {
+            cmd.Parameters.AddWithValue("@EmpresaId", empresaId);
+            var porId = recibos.ToDictionary(x => x.MovimientoId);
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                if (!porId.TryGetValue(r.GetInt32(0), out var recibo)) continue;
+                recibo.Detalle.Add(new ReciboImpresionLinea(
+                    r.IsDBNull(1) ? null : r.GetInt32(1),
+                    r.IsDBNull(2) ? null : r.GetInt32(2),
+                    r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                    r.IsDBNull(4) ? 0m : r.GetDecimal(4)));
+            }
         }
 
         return recibos;

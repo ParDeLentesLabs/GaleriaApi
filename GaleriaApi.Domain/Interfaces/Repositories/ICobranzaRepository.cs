@@ -31,7 +31,8 @@ public interface ICobranzaRepository
         IReadOnlyList<int>? deudaIds = null,
         IReadOnlyList<PagoCuotaAsignacion>? asignaciones = null,
         CancellationToken cancellationToken = default,
-        string? clavePedido = null);
+        string? clavePedido = null,
+        string? nota = null);
 
     /// <summary>
     /// Deudas mensuales pendientes de cobro (Movimiento con Recibo IS NULL, Estado=0, Op='I').

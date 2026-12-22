@@ -101,10 +101,13 @@ public sealed class ReportesController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<AcumuladoConceptoDto>>> AcumuladoEgresosConceptos(
         [FromQuery] int anio,
         [FromQuery] string? grupo = null,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct));
+        try { return Ok(await _service.ObtenerAcumuladoEgresosConceptoAsync(empresaId, anio, grupo, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     /// <summary>Vencimientos mensuales de alquiler («ALQUILERES» de FoxPro).</summary>
@@ -156,20 +159,50 @@ public sealed class ReportesController : ControllerBase
     [HttpGet("acumulado-ingresos")]
     public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoIngresos(
         [FromQuery] int? anio,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct));
+        try { return Ok(await _service.ObtenerAcumuladoIngresosAsync(empresaId, anio, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
+    /// <summary>
+    /// P-06/P-07: «Deuda y cobranza por mes». Lo generado y lo cobrado por mes de la cuota y concepto, y lo que entró a caja
+    /// en el mes por concepto; con tienda, también cuota por cuota con recibos y fecha de cancelación (FoxPro rdeuda).
+    /// </summary>
+    [HttpGet("deuda-cobranza")]
+    [Modulo(4029)]
+    public async Task<ActionResult<DeudaCobranzaAnualDto>> DeudaCobranza(
+        [FromQuery] int? anio,
+        [FromQuery] string? tienda,
+        [FromQuery] int? reg,
+        [FromQuery] string? grupo,
+        CancellationToken ct = default)
+    {
+        if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
+        try
+        {
+            return Ok(await _service.ObtenerDeudaCobranzaAnualAsync(empresaId, anio, tienda, reg, grupo, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     /// <summary>Acumulado de egresos agrupado por mes y grupo (FoxPro: acumulado.scx).</summary>
     [HttpGet("acumulado-egresos")]
     public async Task<ActionResult<IReadOnlyList<AcumuladoMesDto>>> AcumuladoEgresos(
         [FromQuery] int? anio,
+        [FromQuery] string? desde = null,
+        [FromQuery] string? hasta = null,
         CancellationToken ct = default)
     {
         if (!TryGetEmpresaId(out var empresaId)) return Unauthorized();
-        return Ok(await _service.ObtenerAcumuladoEgresosAsync(empresaId, anio, ct));
+        try { return Ok(await _service.ObtenerAcumuladoEgresosAsync(empresaId, anio, ct, desde, hasta)); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
     }
 
     private bool TryGetEmpresaId(out int empresaId)

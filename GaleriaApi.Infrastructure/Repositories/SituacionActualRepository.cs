@@ -291,7 +291,7 @@ public sealed class SituacionActualRepository : BaseRepository, ISituacionActual
             SELECT c.PadronId,
                    TRY_CAST(m.Mes AS int)                                     AS Mes,
                    m.Anno,
-                   COALESCE(m.FechaVen1, m.FInicio, m.Fecha)                  AS Vence,
+                   {SqlVencimiento.FechaVencimientoCuota("m")}                  AS Vence,
                    m.FInicio,
                    m.FFinal,
                    CAST({SqlMontos.Cuota("m")} AS decimal(18,2))              AS Importe,

@@ -134,7 +134,8 @@ public sealed class CobranzaService : ICobranzaService
             deudaIds: dto.DeudaIds,
             asignaciones: asignaciones,
             cancellationToken: cancellationToken,
-            clavePedido: dto.ClavePedido);
+            clavePedido: dto.ClavePedido,
+            nota: dto.Nota);
 
         if (motivoCaja is not null)
             await _caja.RegistrarReaperturaAsync(empresaId, fecha, "COBRO", recibo, motivoCaja, usuarioId, usuario, cancellationToken);
@@ -184,7 +185,7 @@ public sealed class CobranzaService : ICobranzaService
         return items.Select(d => new DeudaPendienteDto(
             d.MovimientoId, d.Fecha, d.FInicio, d.FFinal,
             d.MontoS, d.MontoD, d.Moneda, d.Mes, d.Anno,
-            d.Monto, d.Pagado, d.Saldo, d.Concepto
+            d.Monto, d.Pagado, d.Saldo, d.Concepto, d.Vencida
         )).ToList();
     }
 
@@ -559,6 +560,10 @@ public sealed class CobranzaService : ICobranzaService
             Periodo        = r.Periodo,
             LecturaHasta   = r.LecturaHasta,
             FechaPago      = r.FechaPago,
+            Nota           = r.Nota,
+            SaldoQueda     = r.SaldoQueda,
+            Cancelado      = r.SaldoQueda is null ? null : r.SaldoQueda <= 0.005m,
+            Detalle        = r.Detalle.Select(x => new ReciboImpresionLineaDto(x.Mes, x.Anno, x.Concepto, x.Monto)).ToList(),
         }).ToList();
     }
 

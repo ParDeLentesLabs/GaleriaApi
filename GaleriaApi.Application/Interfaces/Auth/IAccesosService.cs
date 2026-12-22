@@ -30,6 +30,9 @@ public interface IAccesosService
     Task<ApiResponse<PasswordRestablecidaDto>> RestablecerPasswordAsync(int usuarioId, string? password, ActorAccesos actor);
 
     Task<ApiResponse<List<EmpresaDto>>> ListarGaleriasPorUsuarioAsync(int usuarioId, ActorAccesos actor);
+
+    /// <summary>Los cambios de accesos de una persona (clave, rol, estado, galerías, sesiones): quién y cuándo (S-33).</summary>
+    Task<ApiResponse<List<AuditoriaSeguridadDto>>> ListarHistorialDeUsuarioAsync(int usuarioId, ActorAccesos actor);
     Task<ApiResponse<string>> ReemplazarGaleriasDeUsuarioAsync(int usuarioId, IReadOnlyCollection<int> empresaIds, ActorAccesos actor);
     Task<ApiResponse<string>> AsignarGaleriaAUsuarioAsync(int usuarioId, int empresaId, ActorAccesos actor);
     Task<ApiResponse<string>> RevocarGaleriaDeUsuarioAsync(int usuarioId, int empresaId, ActorAccesos actor);

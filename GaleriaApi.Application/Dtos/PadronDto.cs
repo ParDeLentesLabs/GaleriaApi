@@ -37,4 +37,7 @@ public sealed class PadronDto
     public bool Activo { get; init; }
     public int? TiendaId { get; init; }
     public int? InquilinoId { get; init; }
+
+    /// <summary>Versión de la fila al leerla (S-32): se devuelve al guardar para no pisar el cambio de otra persona.</summary>
+    public long? Version { get; init; }
 }

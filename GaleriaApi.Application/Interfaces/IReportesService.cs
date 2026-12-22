@@ -23,7 +23,7 @@ public interface IReportesService
 
     /// <summary>Egresos del año agrupados por concepto.</summary>
     Task<IReadOnlyList<AcumuladoConceptoDto>> ObtenerAcumuladoEgresosConceptoAsync(
-        int empresaId, int anio, string? grupo, CancellationToken ct = default);
+        int empresaId, int anio, string? grupo, CancellationToken ct = default, string? desde = null, string? hasta = null);
 
     /// <summary>Vencimientos mensuales de alquiler dentro del horizonte de días elegido.</summary>
     Task<IReadOnlyList<VencimientoAlquilerDto>> ObtenerVencimientosAlquilerAsync(
@@ -42,8 +42,11 @@ public interface IReportesService
         int empresaId, string? fechaDesde, string? fechaHasta, string? concepto, CancellationToken ct = default);
 
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoIngresosAsync(
-        int empresaId, int? anio, CancellationToken ct = default);
+        int empresaId, int? anio, CancellationToken ct = default, string? desde = null, string? hasta = null);
+
+    Task<DeudaCobranzaAnualDto> ObtenerDeudaCobranzaAnualAsync(
+        int empresaId, int? anio, string? tienda, int? reg, string? grupo, CancellationToken ct = default);
 
     Task<IReadOnlyList<AcumuladoMesDto>> ObtenerAcumuladoEgresosAsync(
-        int empresaId, int? anio, CancellationToken ct = default);
+        int empresaId, int? anio, CancellationToken ct = default, string? desde = null, string? hasta = null);
 }

@@ -68,4 +68,7 @@ public sealed class LocalComercialSaveDto
 
     [MaxLength(20)]
     public string? OrdenP { get; init; }
+
+    /// <summary>La versión que trajo la ficha al abrirla (S-32). Sin ella se guarda como antes.</summary>
+    public long? Version { get; init; }
 }

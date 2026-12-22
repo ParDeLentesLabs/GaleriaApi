@@ -146,6 +146,7 @@ public sealed class LocalComercialService : ILocalComercialService
         Orden = dto.Orden,
         OrdenP = dto.OrdenP?.Trim(),
         CreatedAt = DateTime.UtcNow,
+        Version = dto.Version,
     };
 
     private static LocalComercialDto MapToDto(LocalComercial l) => new()
@@ -178,6 +179,7 @@ public sealed class LocalComercialService : ILocalComercialService
         Orden = l.Orden,
         OrdenP = l.OrdenP,
         CreatedAt = l.CreatedAt,
+        Version = l.Version,
     };
 
     // ── Propietarios ──────────────────────────────────────────────────────────

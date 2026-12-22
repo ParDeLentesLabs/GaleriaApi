@@ -131,15 +131,17 @@ public sealed class UsuarioNoActivoTests
     }
 
     [Fact]
-    public async Task Filtro_SiLaBaseFalla_NoCortaLaSesion()
+    public async Task Filtro_SiLaBaseFalla_NoDejaPasar_PeroNoCortaLaSesion()
     {
+        // S-34: sin poder comprobar el estado no se deja pasar; es un 503 (reintentar), no un 401 (sesión cerrada).
         var usuarios = new UsuariosFalsos("Activo") { Falla = true };
         var contexto = Contexto(7);
 
         await new EstadoUsuarioFilter(usuarios, new EstadoUsuarioCache(new RelojFijo()), NullLogger<EstadoUsuarioFilter>.Instance)
             .OnAuthorizationAsync(contexto);
 
-        Assert.Null(contexto.Result);
+        var resultado = Assert.IsType<Microsoft.AspNetCore.Mvc.ObjectResult>(contexto.Result);
+        Assert.Equal(503, resultado.StatusCode);
     }
 
     [Theory]
