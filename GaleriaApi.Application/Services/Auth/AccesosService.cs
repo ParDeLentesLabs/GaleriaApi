@@ -1259,10 +1259,22 @@ public sealed class AccesosService : IAccesosService
 
     // ── Reglas de alcance y de SuperAdmin ──────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Las galerías que administra quien hace el cambio: solo aquellas donde tiene el rol AdminGaleria (o SuperAdmin). Con
+    /// roles por galería, tener una galería no basta: quien es administrador en una y cobrador en otra no administra a la
+    /// gente de la segunda (si contaran todas, desde la primera podría cambiarle la clave a un administrador de la segunda).
+    /// </summary>
     private async Task<List<int>> GaleriasDelActorAsync(ActorAccesos actor)
     {
         if (actor.UsuarioId is null) return [];
-        return (await _empresaRepository.ListarPorUsuarioAsync(actor.UsuarioId.Value)).Select(e => e.EmpresaId).ToList();
+        var administradas = new List<int>();
+        foreach (var empresa in await _empresaRepository.ListarPorUsuarioAsync(actor.UsuarioId.Value))
+        {
+            var roles = await _rolRepository.ListarPorUsuarioEnGaleriaAsync(actor.UsuarioId.Value, empresa.EmpresaId);
+            if (roles.Any(r => ReglasAlcanceGalerias.EsRolQueAdministra(r.Name))) administradas.Add(empresa.EmpresaId);
+        }
+
+        return administradas;
     }
 
     /// <summary>

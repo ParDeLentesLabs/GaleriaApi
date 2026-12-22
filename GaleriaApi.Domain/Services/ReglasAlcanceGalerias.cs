@@ -16,6 +16,11 @@ public static class ReglasAlcanceGalerias
 
     public const string MensajeSinGaleriaPropia = "Ese usuario no pertenece a ninguna de sus galerías.";
 
+    /// <summary>Los roles que administran una galería: AdminGaleria y SuperAdmin.</summary>
+    public static bool EsRolQueAdministra(string? nombreDelRol)
+        => string.Equals(nombreDelRol?.Trim(), "AdminGaleria", StringComparison.OrdinalIgnoreCase)
+           || ReglasSuperAdmin.EsElRolSuperAdmin(nombreDelRol);
+
     /// <summary>true si todas las galerías de la persona son del administrador (y tiene al menos una).</summary>
     public static bool PuedeAdministrar(IReadOnlyCollection<int> galeriasDelAdministrador, IReadOnlyCollection<int> galeriasDeLaPersona)
         => galeriasDeLaPersona.Count > 0 && galeriasDeLaPersona.All(galeriasDelAdministrador.Contains);
